@@ -8,20 +8,23 @@ import {
   Scripts,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useState, type ReactNode } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useAuth } from "@/lib/auth";
 
 import appCss from "../styles.css?url";
+import { CRITICAL_CSS } from "@/lib/critical-css";
 import { StoreProvider } from "@/lib/store";
 import { AuthProvider } from "@/lib/auth";
 import { AnnouncementBar, Header } from "@/components/site/Header";
 import { BottomNav, Footer } from "@/components/site/Footer";
-import { Toaster } from "@/components/ui/sonner";
-import { IntroAnimation } from "@/components/site/IntroAnimation";
 import { Button } from "@/components/ui/button";
 import { PageTransition } from "@/components/ui/page-transition";
 import { accountDestination, gateNeedsRedirect } from "@/lib/welcome";
+
+const LazyToaster = lazy(() =>
+  import("@/components/ui/sonner").then((m) => ({ default: m.Toaster })),
+);
 import {
   DEFAULT_OG_IMAGE_PATH,
   DEFAULT_SITE_DESCRIPTION,
@@ -133,10 +136,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       links: [
         { rel: "preconnect", href: "https://fonts.googleapis.com" },
         { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-        {
-          rel: "stylesheet",
-          href: appCss,
-        },
+        ...(import.meta.env.DEV
+          ? [{ rel: "stylesheet", href: appCss }]
+          : [{ rel: "preload", as: "style", href: appCss }]),
         { rel: "icon", href: "/favicon.png", type: "image/png" },
         { rel: "apple-touch-icon", href: "/favicon.png" },
         { rel: "manifest", href: "/site.webmanifest" },
@@ -160,15 +162,26 @@ function RootShell({ children }: { children: ReactNode }) {
     <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
+        {!import.meta.env.DEV && (
+          <style id="caven-critical-css" dangerouslySetInnerHTML={{ __html: CRITICAL_CSS }} />
+        )}
         <link rel="preload" as="style" href={GOOGLE_FONTS_URL} />
         <noscript>
+          {!import.meta.env.DEV && <link rel="stylesheet" href={appCss} />}
           <link rel="stylesheet" href={GOOGLE_FONTS_URL} />
         </noscript>
-        {/* Non-blocking font stylesheet injection + pre-paint reduced-motion & auth-check gate */}
+        {/* Non-blocking stylesheet & font injection + pre-paint auth-check gate */}
         <script
           dangerouslySetInnerHTML={{
             __html: `(function(){
   try{
+    if(!document.getElementById('caven-app-css')&&!${JSON.stringify(import.meta.env.DEV)}){
+      var ac=document.createElement('link');
+      ac.id='caven-app-css';
+      ac.rel='stylesheet';
+      ac.href=${JSON.stringify(appCss)};
+      document.head.appendChild(ac);
+    }
     if(!document.getElementById('caven-gfonts')){
       var gf=document.createElement('link');
       gf.id='caven-gfonts';
@@ -187,15 +200,6 @@ function RootShell({ children }: { children: ReactNode }) {
       }catch(_ls){}
       if(hasHint||hasLs){document.documentElement.setAttribute('data-auth-checking','1');}
     }
-    var skip=function(){
-      var i=document.querySelector('[data-intro]');
-      if(i){ i.setAttribute('data-intro-skipped','true'); i.style.display='none'; }
-    };
-    if(window.matchMedia('(prefers-reduced-motion: reduce)').matches){
-      if(document.readyState==='loading'){
-        document.addEventListener('DOMContentLoaded', skip);
-      } else { skip(); }
-    }
   }catch(_e){}
 })();`,
           }}
@@ -211,6 +215,19 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const [toasterReady, setToasterReady] = useState(false);
+
+  useEffect(() => {
+    const enable = () => setToasterReady(true);
+    const id = setTimeout(enable, 1500);
+    window.addEventListener("pointerdown", enable, { once: true, passive: true });
+    window.addEventListener("keydown", enable, { once: true, passive: true });
+    return () => {
+      clearTimeout(id);
+      window.removeEventListener("pointerdown", enable);
+      window.removeEventListener("keydown", enable);
+    };
+  }, []);
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -218,8 +235,11 @@ function RootComponent() {
       <AuthProvider>
         <StoreProvider>
           <AuthGate />
-          <Toaster position="top-center" />
-          <IntroAnimation />
+          {toasterReady && (
+            <Suspense fallback={null}>
+              <LazyToaster position="top-center" />
+            </Suspense>
+          )}
         </StoreProvider>
       </AuthProvider>
     </QueryClientProvider>
@@ -234,6 +254,7 @@ function AuthGate() {
     welcomeSeen,
     welcomeError,
     retryWelcome,
+    ensureAuthClient,
     signOut,
     profileCompleted,
     profileChecking,
@@ -283,6 +304,12 @@ function AuthGate() {
   // Stream real SSR storefront HTML on public routes when unauthenticated;
   // pre-paint [data-auth-checking="1"] hides storefront whenever a local/cookie session hint exists.
   const canRenderPublicSsr = isPublicSsrRoute && !user && !checked;
+
+  useEffect(() => {
+    if (!isPublicSsrRoute || path === "/login") {
+      ensureAuthClient();
+    }
+  }, [isPublicSsrRoute, path, ensureAuthClient]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;

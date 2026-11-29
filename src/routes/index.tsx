@@ -26,15 +26,36 @@ export const Route = createFileRoute("/")({
       return { products: [] };
     }
   },
-  head: () =>
-    buildSeoHead({
+  head: () => {
+    const seo = buildSeoHead({
       title: "CAVENHUSRT — Urban Motion | Heavyweight Streetwear & Essentials",
       description:
         "Modern fits. Premium comfort. Designed for the city. Shop heavyweight oversized tees, brushed fleece hoodies, graphic prints, and fan edition drops from CAVENHUSRT across India.",
       path: "/",
       rawTitle: true,
       jsonLd: websiteJsonLd(),
-    }),
+    });
+    return {
+      ...seo,
+      links: [
+        ...(seo.links ?? []),
+        {
+          rel: "preload",
+          as: "image",
+          href: heroSm,
+          media: "(max-width: 767px)",
+          fetchPriority: "high",
+        },
+        {
+          rel: "preload",
+          as: "image",
+          href: hero,
+          media: "(min-width: 768px)",
+          fetchPriority: "high",
+        },
+      ],
+    };
+  },
   component: Home,
   pendingComponent: () => <RouteLoadingSkeleton variant="home" />,
 });
@@ -53,22 +74,23 @@ function Home() {
   return (
     <>
       <section className="relative overflow-hidden">
-        <img
-          src={hero}
-          alt="Model wearing the CAVENHUSRT Urban Motion hoodie"
-          width={1600}
-          height={1008}
-          loading="eager"
-          fetchPriority="high"
-          decoding="async"
-          className="absolute inset-0 h-full w-full object-cover object-[70%_center]"
-        />
+        <picture>
+          <source media="(max-width: 767px)" srcSet={heroSm} width={800} height={504} />
+          <img
+            src={hero}
+            alt="Model wearing the CAVENHUSRT Urban Motion hoodie"
+            width={1600}
+            height={1008}
+            loading="eager"
+            fetchPriority="high"
+            decoding="sync"
+            className="absolute inset-0 h-full w-full object-cover object-[70%_center]"
+          />
+        </picture>
         <div className="absolute inset-0 bg-hero-gradient" />
         <div className="relative mx-auto flex h-[78vh] min-h-[560px] max-h-[760px] max-w-7xl flex-col justify-center px-4 py-20">
-          <p className="font-heading text-xs uppercase tracking-brand text-silver animate-in fade-in slide-in-from-bottom-2 duration-700">
-            CAVENHUSRT
-          </p>
-          <h1 className="mt-4 font-heading text-6xl sm:text-8xl lg:text-9xl font-bold uppercase tracking-tight leading-[0.88] animate-in fade-in slide-in-from-bottom-4 duration-700">
+          <p className="font-heading text-xs uppercase tracking-brand text-silver">CAVENHUSRT</p>
+          <h1 className="mt-4 font-heading text-6xl sm:text-8xl lg:text-9xl font-bold uppercase tracking-tight leading-[0.88]">
             Urban
             <br />
             Motion
@@ -80,7 +102,7 @@ function Home() {
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">
             <Link
               to="/shop"
-              className="inline-flex w-fit items-center gap-3 rounded-md bg-primary px-7 py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.16em] text-primary-foreground transition hover:gap-4 shadow-xl"
+              className="inline-flex w-fit items-center gap-3 rounded-md bg-primary px-7 py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.16em] text-primary-foreground transition-[transform,opacity] hover:opacity-95 active:scale-95 shadow-xl"
             >
               Explore Collection <ArrowRight className="h-4 w-4" />
             </Link>
@@ -110,7 +132,7 @@ function Home() {
         </div>
       </section>
 
-      <section className="mx-auto max-w-7xl px-4 py-16">
+      <section className="cv-auto mx-auto max-w-7xl px-4 py-16">
         <SectionTitle>Shop by Collection</SectionTitle>
         <div className="mt-8 grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-5">
           {collections.map((c) => (
@@ -141,7 +163,7 @@ function Home() {
         </div>
       </section>
 
-      <section className="mx-auto max-w-7xl px-4 pb-16">
+      <section className="cv-auto mx-auto max-w-7xl px-4 pb-16">
         <div className="flex items-end justify-between">
           <h2 className="font-heading text-2xl sm:text-3xl font-bold uppercase tracking-wider text-foreground">
             NEW ARRIVALS
@@ -162,7 +184,7 @@ function Home() {
         </div>
       </section>
 
-      <section className="relative overflow-hidden border-y border-border">
+      <section className="cv-auto relative overflow-hidden border-y border-border">
         <img
           src={fabric}
           srcSet={`${fabricSm} 800w, ${fabric} 1600w`}
@@ -177,7 +199,10 @@ function Home() {
         />
         <div className="relative mx-auto grid max-w-7xl items-center gap-8 px-4 py-20 md:grid-cols-2">
           <div className="hidden justify-center md:flex">
-            <WingMark className="h-32 w-auto text-silver drop-shadow-2xl" />
+            <WingMark
+              sizes="(min-width: 768px) 240px, 72px"
+              className="h-32 w-auto text-silver drop-shadow-2xl"
+            />
           </div>
           <div className="md:border-l md:border-border md:pl-10">
             <p className="font-heading text-xs font-bold uppercase tracking-brand text-silver">
@@ -202,7 +227,7 @@ function Home() {
         </div>
       </section>
 
-      <section className="bg-paper text-paper-foreground">
+      <section className="cv-auto bg-paper text-paper-foreground">
         <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 py-16 md:grid-cols-2">
           <img
             src={hero}

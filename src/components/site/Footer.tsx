@@ -1,7 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Heart, Home, Layers, LayoutGrid, User, Instagram, Youtube, Facebook } from "lucide-react";
 import { useState } from "react";
-import { toast } from "sonner";
 import { Logo } from "./Logo";
 import { useAuth } from "@/lib/auth";
 import { subscribeNewsletterServerFn } from "@/server/customers";
@@ -10,7 +9,7 @@ export function Footer() {
   const [email, setEmail] = useState("");
   const { user, sessionToken } = useAuth();
   return (
-    <footer className="border-t border-border bg-navy-deep pb-24 lg:pb-0">
+    <footer className="cv-auto border-t border-border bg-navy-deep pb-24 lg:pb-0">
       <div className="mx-auto grid max-w-7xl gap-10 px-4 py-14 md:grid-cols-2 lg:grid-cols-5">
         <div className="min-w-0 lg:col-span-2">
           <Logo />
@@ -22,6 +21,7 @@ export function Footer() {
             className="mt-6 flex w-full max-w-sm gap-2"
             onSubmit={async (e) => {
               e.preventDefault();
+              const { toast } = await import("sonner");
               const v = email.trim().toLowerCase();
               if (!/^\S+@\S+\.\S+$/.test(v) || v.length > 255) {
                 toast.error("Enter a valid email");

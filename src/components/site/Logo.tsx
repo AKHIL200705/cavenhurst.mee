@@ -1,12 +1,18 @@
 import wolfLogo from "@/assets/wolf-logo.webp";
 import wolfLogoSm from "@/assets/wolf-logo-sm.webp";
 
-export function WingMark({ className = "h-6 w-auto" }: { className?: string }) {
+export function WingMark({
+  className = "h-6 w-auto",
+  sizes = "(max-width: 640px) 64px, 72px",
+}: {
+  className?: string;
+  sizes?: string;
+}) {
   return (
     <img
       src={wolfLogo}
-      srcSet={`${wolfLogoSm} 220w, ${wolfLogo} 549w`}
-      sizes="(max-width: 640px) 36px, 72px"
+      srcSet={`${wolfLogoSm} 130w, ${wolfLogo} 549w`}
+      sizes={sizes}
       alt=""
       aria-hidden
       width={549}

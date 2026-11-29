@@ -5,10 +5,10 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
-import { supabase } from "@/integrations/supabase/client";
 import { persistWelcome } from "./welcome";
 import {
   checkProfileCompletionServerFn,
@@ -16,6 +16,29 @@ import {
   getWelcomeStatusServerFn,
 } from "@/server/customers";
 import { checkGoogleSessionServerFn, logoutSessionServerFn } from "@/server/auth";
+
+function isAuthSensitiveRoutePath(pathname: string): boolean {
+  return (
+    pathname.startsWith("/account") ||
+    pathname.startsWith("/checkout") ||
+    pathname.startsWith("/admin") ||
+    pathname === "/welcome" ||
+    pathname === "/complete-profile" ||
+    pathname === "/login"
+  );
+}
+
+function hasOAuthCallbackInUrl(): boolean {
+  if (typeof window === "undefined") return false;
+  const search = window.location.search || "";
+  const hash = window.location.hash || "";
+  return (
+    hash.includes("access_token=") ||
+    hash.includes("refresh_token=") ||
+    search.includes("code=") ||
+    search.includes("error_description=")
+  );
+}
 
 export interface AuthUser {
   id: string;
@@ -53,6 +76,7 @@ type Auth = {
   retryWelcome: () => void;
   completeWelcome: () => Promise<void>;
   setGoogleSession: (user: AuthUser, sessionToken: string) => void;
+  ensureAuthClient: () => void;
   signOut: () => Promise<void>;
 };
 
@@ -72,6 +96,7 @@ const Ctx = (g.__cavenAuthCtx ??= createContext<Auth>({
   retryWelcome: () => {},
   completeWelcome: async () => {},
   setGoogleSession: () => {},
+  ensureAuthClient: () => {},
   signOut: async () => {},
 }));
 
@@ -85,17 +110,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profileCompleted, setProfileCompleted] = useState<boolean>(false);
   const [profileChecking, setProfileChecking] = useState<boolean>(true);
   const [attempt, setAttempt] = useState(0);
+  const supabaseSubscribedRef = useRef(false);
+  const googleCheckInFlightRef = useRef(false);
+  const authSubscriptionRef = useRef<{ unsubscribe: () => void } | null>(null);
 
-  // Initialize session on mount (always verify persisted session tokens server-side)
-  useEffect(() => {
-    let active = true;
-    let googleCheckInFlight = false;
-
-    const verifyStoredGoogleSession = async (): Promise<boolean> => {
+  const verifyStoredGoogleSession = useCallback(
+    async (isActive: () => boolean = () => true): Promise<boolean> => {
       try {
         // 1. Prefer server HttpOnly session cookie (no sensitive token exposure to JS)
         const cookieCheck = await checkGoogleSessionServerFn({ data: {} });
-        if (!active) return true;
+        if (!isActive()) return true;
         if (cookieCheck.valid && cookieCheck.user) {
           setUser(cookieCheck.user as unknown as AuthUser);
           setSessionToken(null);
@@ -123,7 +147,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const checked = await checkGoogleSessionServerFn({
           data: { sessionToken: parsed.sessionToken },
         });
-        if (!active) return true;
+        if (!isActive()) return true;
         if (checked.valid && checked.user) {
           setUser(checked.user as unknown as AuthUser);
           setSessionToken(parsed.sessionToken);
@@ -138,7 +162,95 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Ignore storage / network errors and allow fallback
       }
       return false;
-    };
+    },
+    [],
+  );
+
+  const attachSupabaseSubscription = useCallback(
+    async (isActive: () => boolean = () => true, hydrateInitialSession = false) => {
+      if (supabaseSubscribedRef.current) return;
+      supabaseSubscribedRef.current = true;
+      try {
+        const { supabase } = await import("@/integrations/supabase/client");
+        if (!isActive()) {
+          supabaseSubscribedRef.current = false;
+          return;
+        }
+        if (hydrateInitialSession) {
+          try {
+            const {
+              data: { session },
+            } = await supabase.auth.getSession();
+            if (!isActive()) return;
+            if (session?.user) {
+              setUser((session.user as unknown as AuthUser) ?? null);
+              setSessionToken(session.access_token ?? null);
+            }
+            setReady(true);
+          } catch {
+            if (isActive()) setReady(true);
+          }
+        }
+        const { data } = supabase.auth.onAuthStateChange((_e, s) => {
+          if (!isActive()) return;
+
+          if (_e === "SIGNED_OUT") {
+            try {
+              if (typeof window !== "undefined") {
+                localStorage.removeItem(GOOGLE_SESSION_STORAGE_KEY);
+              }
+            } catch {
+              /* ignore */
+            }
+            setUser(null);
+            setSessionToken(null);
+            setReady(true);
+            return;
+          }
+
+          if (s?.user) {
+            try {
+              if (typeof window !== "undefined") {
+                localStorage.removeItem(GOOGLE_SESSION_STORAGE_KEY);
+              }
+            } catch {
+              /* ignore */
+            }
+            setUser((s.user as unknown as AuthUser) ?? null);
+            setSessionToken(s.access_token ?? null);
+            setReady(true);
+            return;
+          }
+
+          if (!googleCheckInFlightRef.current) {
+            void verifyStoredGoogleSession(isActive).then((restored) => {
+              if (!isActive() || restored) return;
+              setUser(null);
+              setSessionToken(null);
+              setReady(true);
+            });
+          }
+        });
+        authSubscriptionRef.current = data.subscription;
+      } catch {
+        supabaseSubscribedRef.current = false;
+        if (isActive()) setReady(true);
+      }
+    },
+    [verifyStoredGoogleSession],
+  );
+
+  const ensureAuthClient = useCallback(() => {
+    if (typeof window === "undefined") return;
+    if (!supabaseSubscribedRef.current) {
+      void attachSupabaseSubscription(() => true, false);
+    }
+  }, [attachSupabaseSubscription]);
+
+  // Initialize session on mount without pulling Supabase client onto anonymous public pages
+  useEffect(() => {
+    let active = true;
+    const isActive = () => active;
 
     // Failsafe timer: auth initialization must never leave the screen stuck as blank
     const authInitTimer = setTimeout(() => {
@@ -167,134 +279,59 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })();
 
     const currentPath = typeof window !== "undefined" ? window.location.pathname : "/";
-    const isAuthSensitivePath =
-      currentPath.startsWith("/account") ||
-      currentPath.startsWith("/checkout") ||
-      currentPath.startsWith("/admin") ||
-      currentPath === "/welcome" ||
-      currentPath === "/complete-profile" ||
-      currentPath === "/login";
-    const alreadyProbedCookie = (() => {
-      try {
-        return (
-          typeof window !== "undefined" && Boolean(sessionStorage.getItem("cavenhusrt_hc_probed"))
-        );
-      } catch {
-        return false;
-      }
-    })();
+    const isAuthSensitivePath = isAuthSensitiveRoutePath(currentPath);
+    const hasOAuthParams = hasOAuthCallbackInUrl();
 
     if (hasCookieHint || hasStoredGoogle) {
-      googleCheckInFlight = true;
-      void verifyStoredGoogleSession()
+      googleCheckInFlightRef.current = true;
+      void verifyStoredGoogleSession(isActive)
         .then((restored) => {
-          googleCheckInFlight = false;
-          if (!active || restored) return;
-          if (!hasSupabaseStorageToken) {
+          googleCheckInFlightRef.current = false;
+          if (!active) return;
+          if (restored) {
             clearTimeout(authInitTimer);
-            setReady(true);
+            void attachSupabaseSubscription(isActive, false);
             return;
           }
-          supabase.auth
-            .getSession()
-            .then(({ data: { session } }) => {
-              if (!active) return;
-              if (session?.user) {
-                setUser((session.user as unknown as AuthUser) ?? null);
-                setSessionToken(session.access_token ?? null);
-              }
-              clearTimeout(authInitTimer);
-              setReady(true);
-            })
-            .catch(() => {
-              if (active) setReady(true);
-            });
-        })
-        .catch(() => {
-          googleCheckInFlight = false;
-          if (active) setReady(true);
-        });
-    } else if (hasSupabaseStorageToken) {
-      supabase.auth
-        .getSession()
-        .then(({ data: { session } }) => {
-          if (!active) return;
-          if (session?.user) {
-            setUser((session.user as unknown as AuthUser) ?? null);
-            setSessionToken(session.access_token ?? null);
+          if (!hasSupabaseStorageToken && !hasOAuthParams) {
+            clearTimeout(authInitTimer);
+            setReady(true);
+            if (isAuthSensitivePath) {
+              void attachSupabaseSubscription(isActive, false);
+            }
+            return;
           }
           clearTimeout(authInitTimer);
-          setReady(true);
+          void attachSupabaseSubscription(isActive, true);
         })
         .catch(() => {
+          googleCheckInFlightRef.current = false;
           if (active) setReady(true);
         });
+    } else if (hasSupabaseStorageToken || hasOAuthParams) {
+      clearTimeout(authInitTimer);
+      void attachSupabaseSubscription(isActive, true);
     } else {
-      // Anonymous browser without local or hint-cookie tokens: mark ready immediately
+      // Anonymous visitor on public pages: ready immediately with zero blocking network or Supabase JS
       clearTimeout(authInitTimer);
       setReady(true);
-      // One-time non-blocking check on sensitive pages or first session visit for pre-deploy HttpOnly cookies
-      if (isAuthSensitivePath || !alreadyProbedCookie) {
-        try {
-          sessionStorage.setItem("cavenhusrt_hc_probed", "1");
-        } catch {
-          /* ignore */
-        }
-        googleCheckInFlight = true;
-        void verifyStoredGoogleSession().finally(() => {
-          googleCheckInFlight = false;
+      if (isAuthSensitivePath) {
+        googleCheckInFlightRef.current = true;
+        void verifyStoredGoogleSession(isActive).finally(() => {
+          googleCheckInFlightRef.current = false;
         });
+        void attachSupabaseSubscription(isActive, false);
       }
     }
-
-    // Active listener for Supabase authentication state
-    const { data } = supabase.auth.onAuthStateChange((_e, s) => {
-      if (!active) return;
-
-      if (_e === "SIGNED_OUT") {
-        try {
-          if (typeof window !== "undefined") {
-            localStorage.removeItem(GOOGLE_SESSION_STORAGE_KEY);
-          }
-        } catch {
-          /* ignore */
-        }
-        setUser(null);
-        setSessionToken(null);
-        setReady(true);
-        return;
-      }
-
-      if (s?.user) {
-        try {
-          if (typeof window !== "undefined") {
-            localStorage.removeItem(GOOGLE_SESSION_STORAGE_KEY);
-          }
-        } catch {
-          /* ignore */
-        }
-        setUser((s.user as unknown as AuthUser) ?? null);
-        setSessionToken(s.access_token ?? null);
-        setReady(true);
-        return;
-      }
-
-      if (!googleCheckInFlight) {
-        void verifyStoredGoogleSession().then((restored) => {
-          if (!active || restored) return;
-          setUser(null);
-          setSessionToken(null);
-          setReady(true);
-        });
-      }
-    });
 
     return () => {
       active = false;
       clearTimeout(authInitTimer);
-      data.subscription.unsubscribe();
+      authSubscriptionRef.current?.unsubscribe();
+      authSubscriptionRef.current = null;
+      supabaseSubscribedRef.current = false;
     };
-  }, []);
+  }, [attachSupabaseSubscription, verifyStoredGoogleSession]);
 
   // Welcome state check — strictly read from immutable server/DB row (never browser storage)
   useEffect(() => {
@@ -486,6 +523,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     try {
+      const { supabase } = await import("@/integrations/supabase/client");
       await supabase.auth.signOut();
     } catch {
       /* ignore */
@@ -514,6 +552,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       retryWelcome,
       completeWelcome,
       setGoogleSession,
+      ensureAuthClient,
       signOut,
     }),
     [
@@ -527,6 +566,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       retryWelcome,
       completeWelcome,
       setGoogleSession,
+      ensureAuthClient,
       signOut,
     ],
   );

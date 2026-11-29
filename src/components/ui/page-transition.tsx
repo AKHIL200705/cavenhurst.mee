@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 interface PageTransitionProps {
@@ -9,8 +9,14 @@ interface PageTransitionProps {
 }
 
 export function PageTransition({ children, transitionKey, className }: PageTransitionProps) {
+  const initialKeyRef = useRef(transitionKey);
+  const isNavChange = transitionKey !== undefined && transitionKey !== initialKeyRef.current;
+
   return (
-    <div key={transitionKey} className={cn("page-transition", className)}>
+    <div
+      key={transitionKey}
+      className={cn("page-transition", isNavChange && "page-transition-nav", className)}
+    >
       {children}
     </div>
   );

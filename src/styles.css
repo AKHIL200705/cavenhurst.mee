@@ -1,10 +1,55 @@
 @import "tailwindcss" source(none);
 @source "../src";
-@import "tw-animate-css";
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
+  --animate-in: enter var(--tw-duration, 150ms) var(--tw-ease, ease) 0s 1 normal both;
+  --animate-out: exit var(--tw-duration, 150ms) var(--tw-ease, ease) 0s 1 normal both;
+  --animate-accordion-down: accordion-down 0.2s ease-out;
+  --animate-accordion-up: accordion-up 0.2s ease-out;
+  --animate-caret-blink: caret-blink 1.25s ease-out infinite;
+  @keyframes enter {
+    from {
+      opacity: var(--tw-enter-opacity, 1);
+      transform: translate3d(var(--tw-enter-translate-x, 0), var(--tw-enter-translate-y, 0), 0)
+        scale3d(var(--tw-enter-scale, 1), var(--tw-enter-scale, 1), 1);
+    }
+  }
+  @keyframes exit {
+    to {
+      opacity: var(--tw-exit-opacity, 1);
+      transform: translate3d(var(--tw-exit-translate-x, 0), var(--tw-exit-translate-y, 0), 0)
+        scale3d(var(--tw-exit-scale, 1), var(--tw-exit-scale, 1), 1);
+    }
+  }
+  @keyframes accordion-down {
+    from {
+      height: 0;
+    }
+    to {
+      height: var(--radix-accordion-content-height, auto);
+    }
+  }
+  @keyframes accordion-up {
+    from {
+      height: var(--radix-accordion-content-height, auto);
+    }
+    to {
+      height: 0;
+    }
+  }
+  @keyframes caret-blink {
+    0%,
+    70%,
+    100% {
+      opacity: 1;
+    }
+    20%,
+    50% {
+      opacity: 0;
+    }
+  }
   --font-serif: "Oswald", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-heading: "Oswald", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-sans: "Montserrat", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -116,7 +161,8 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     background-image: radial-gradient(ellipse at top, oklch(0.27 0.065 254 / 50%), transparent 60%);
-    background-attachment: fixed;
+    background-repeat: no-repeat;
+    background-size: 100% 720px;
   }
 }
 
@@ -156,24 +202,33 @@
 }
 @keyframes page-reveal {
   from {
-    opacity: 0;
-    transform: translateY(8px);
+    opacity: 1;
+    transform: translate3d(0, 6px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 }
-@keyframes image-reveal {
+@keyframes page-reveal-nav {
   from {
-    opacity: 0.45;
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
   }
   to {
     opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
 .page-transition {
-  animation: page-reveal 300ms var(--ease-store) both;
+  animation: page-reveal 260ms var(--ease-store) both;
+}
+.page-transition-nav {
+  animation: page-reveal-nav 280ms var(--ease-store) both;
+}
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 480px;
 }
 [data-auth-checking-overlay] {
   display: none;
@@ -202,7 +257,7 @@ html[data-auth-checking="1"] [data-auth-checking-overlay] {
 .glass-paper {
   border-color: var(--glass-border);
   box-shadow: var(--shadow-glass);
-  backdrop-filter: blur(16px);
+  backdrop-filter: blur(10px);
 }
 .glass-navigation {
   background: var(--glass-navigation);
@@ -236,7 +291,6 @@ html[data-auth-checking="1"] [data-auth-checking-overlay] {
     box-shadow 380ms var(--ease-store);
 }
 .product-image {
-  animation: image-reveal 300ms ease-out both;
   transition: transform 650ms var(--ease-store);
 }
 .navigation-motion a,
@@ -297,6 +351,7 @@ html[data-auth-checking="1"] [data-auth-checking-overlay] {
 @media (prefers-reduced-motion: reduce) {
   .welcome-reveal,
   .page-transition,
+  .page-transition-nav,
   .luxury-skeleton::after,
   .product-image,
   .animate-heart-pop,
@@ -390,6 +445,69 @@ html[data-auth-checking="1"] [data-auth-checking-overlay] {
   animation: shimmer-sweep 2.4s infinite;
 }
 
+@utility fade-in {
+  --tw-enter-opacity: 0;
+}
+@utility fade-in-* {
+  --tw-enter-opacity: calc(--value(integer) / 100);
+}
+@utility fade-out {
+  --tw-exit-opacity: 0;
+}
+@utility fade-out-* {
+  --tw-exit-opacity: calc(--value(integer) / 100);
+}
+@utility zoom-in-* {
+  --tw-enter-scale: calc(--value(integer) * 1%);
+}
+@utility zoom-out {
+  --tw-exit-scale: 0;
+}
+@utility zoom-out-* {
+  --tw-exit-scale: calc(--value(integer) * 1%);
+}
+@utility slide-in-from-top {
+  --tw-enter-translate-y: -100%;
+}
+@utility slide-in-from-top-* {
+  --tw-enter-translate-y: calc(--value(integer) * var(--spacing) * -1);
+}
+@utility slide-in-from-bottom {
+  --tw-enter-translate-y: 100%;
+}
+@utility slide-in-from-bottom-* {
+  --tw-enter-translate-y: calc(--value(integer) * var(--spacing));
+}
+@utility slide-in-from-left {
+  --tw-enter-translate-x: -100%;
+}
+@utility slide-in-from-left-* {
+  --tw-enter-translate-x: calc(--value(integer) * var(--spacing) * -1);
+}
+@utility slide-in-from-right {
+  --tw-enter-translate-x: 100%;
+}
+@utility slide-in-from-right-* {
+  --tw-enter-translate-x: calc(--value(integer) * var(--spacing));
+}
+@utility slide-out-to-top {
+  --tw-exit-translate-y: -100%;
+}
+@utility slide-out-to-bottom {
+  --tw-exit-translate-y: 100%;
+}
+@utility slide-out-to-left {
+  --tw-exit-translate-x: -100%;
+}
+@utility slide-out-to-left-* {
+  --tw-exit-translate-x: calc(--value(integer) * var(--spacing) * -1);
+}
+@utility slide-out-to-right {
+  --tw-exit-translate-x: 100%;
+}
+@utility slide-out-to-right-* {
+  --tw-exit-translate-x: calc(--value(integer) * var(--spacing));
+}
 @utility tracking-brand {
   letter-spacing: 0.22em;
 }

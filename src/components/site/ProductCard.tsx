@@ -1,7 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Check, Eye, Heart, ShoppingBag } from "lucide-react";
-import { memo, useState } from "react";
-import { toast } from "sonner";
+import { Suspense, lazy, memo, useEffect, useState, type ComponentType } from "react";
 import { useStore } from "@/lib/store";
 import {
   SIZES,
@@ -15,7 +14,30 @@ import {
 import { discountPercent, formatINR } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import type { ProductQuickViewDialogProps } from "./ProductQuickViewDialog";
+
+let CachedQuickView: ComponentType<ProductQuickViewDialogProps> | null = null;
+let quickViewPreloadPromise: Promise<void> | null = null;
+
+function preloadQuickView(): Promise<void> {
+  if (CachedQuickView) return Promise.resolve();
+  if (!quickViewPreloadPromise) {
+    quickViewPreloadPromise = import("./ProductQuickViewDialog").then((m) => {
+      CachedQuickView = m.default;
+    });
+  }
+  return quickViewPreloadPromise;
+}
+
+const ProductQuickViewDialog = lazy(() => import("./ProductQuickViewDialog"));
+
+function notifyToast(type: "default" | "success" | "error", msg: string) {
+  void import("sonner").then(({ toast }) => {
+    if (type === "success") toast.success(msg);
+    else if (type === "error") toast.error(msg);
+    else toast(msg);
+  });
+}
 
 export const ProductCard = memo(function ProductCard({
   p,
@@ -33,6 +55,14 @@ export const ProductCard = memo(function ProductCard({
   const [heartPopping, setHeartPopping] = useState(false);
   const [justAdded, setJustAdded] = useState(false);
   const [quickViewOpen, setQuickViewOpen] = useState(false);
+  const [mountQuickView, setMountQuickView] = useState(false);
+
+  useEffect(() => {
+    const id = setTimeout(() => {
+      void preloadQuickView();
+    }, 50);
+    return () => clearTimeout(id);
+  }, []);
   const [quickSize, setQuickSize] = useState<Size | null>(
     () =>
       SIZES.find((s) => (p.stock[s] ?? 0) > 0 && s === "M") ??
@@ -53,13 +83,13 @@ export const ProductCard = memo(function ProductCard({
     e.stopPropagation();
     setHeartPopping(true);
     const added = toggleWish(p.slug);
-    toast(added ? "Saved to wishlist" : "Removed from wishlist");
+    notifyToast("default", added ? "Saved to wishlist" : "Removed from wishlist");
     setTimeout(() => setHeartPopping(false), 380);
   };
 
   const handleAddToBag = (chosenSize: Size | null, chosenColor: string) => {
     if (!chosenSize || (p.stock[chosenSize] ?? 0) <= 0) {
-      toast.error("Out of stock");
+      notifyToast("error", "Out of stock");
       return false;
     }
 
@@ -77,12 +107,12 @@ export const ProductCard = memo(function ProductCard({
       })
     ) {
       setJustAdded(true);
-      toast.success(`${p.name} (${chosenSize}) added to bag`);
+      notifyToast("success", `${p.name} (${chosenSize}) added to bag`);
       setTimeout(() => setJustAdded(false), 750);
       return true;
     }
 
-    toast.error("No more stock in that size");
+    notifyToast("error", "No more stock in that size");
     return false;
   };
 
@@ -164,7 +194,7 @@ export const ProductCard = memo(function ProductCard({
             title={wished ? "Remove from wishlist" : "Add to wishlist"}
             onClick={handleWishlistClick}
             className={cn(
-              "glass-paper h-8 w-8 rounded-full border border-border text-paper-foreground hover:bg-paper transition-transform active:scale-90 sm:h-9 sm:w-9",
+              "h-8 w-8 rounded-full border border-border bg-paper/95 text-paper-foreground shadow-sm hover:bg-paper transition-transform active:scale-90 sm:h-9 sm:w-9",
               heartPopping && "animate-heart-pop",
             )}
           >
@@ -184,9 +214,13 @@ export const ProductCard = memo(function ProductCard({
             title={`Quick view ${p.name}`}
             onClick={(e) => {
               e.stopPropagation();
+              setMountQuickView(true);
               setQuickViewOpen(true);
             }}
-            className="glass-paper h-8 w-8 rounded-full border border-border text-paper-foreground opacity-90 hover:bg-paper sm:h-9 sm:w-9 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+            onMouseEnter={() => {
+              void preloadQuickView();
+            }}
+            className="h-8 w-8 rounded-full border border-border bg-paper/95 text-paper-foreground opacity-90 shadow-sm hover:bg-paper sm:h-9 sm:w-9 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
           >
             <Eye className="h-4 w-4" />
           </Button>
@@ -268,123 +302,41 @@ export const ProductCard = memo(function ProductCard({
         </div>
       </div>
 
-      {/* Quick View Modal */}
-      <Dialog open={quickViewOpen} onOpenChange={setQuickViewOpen}>
-        <DialogContent className="w-[calc(100vw-2rem)] max-w-xl bg-background p-4 sm:p-6">
-          <DialogTitle className="font-heading text-xl font-bold uppercase tracking-tight text-foreground">
-            {p.name}
-          </DialogTitle>
-          <div className="mt-2 grid gap-5 sm:grid-cols-2">
-            <div className="aspect-[4/5] overflow-hidden rounded-xl bg-paper">
-              <img
-                src={primarySrc}
-                alt={`${p.name} in ${color}`}
-                width={800}
-                height={1008}
-                loading="lazy"
-                decoding="async"
-                className="h-full w-full object-cover"
-              />
-            </div>
-            <div className="flex flex-col font-sans">
-              <div className="flex flex-wrap items-baseline gap-2">
-                <span className="text-xl font-black text-foreground">{formatINR(p.price)}</span>
-                {off > 0 && (
-                  <span className="text-xs text-muted-foreground line-through">
-                    {formatINR(p.mrp)}
-                  </span>
-                )}
-              </div>
-              <p className="mt-2 text-xs text-muted-foreground line-clamp-3 leading-relaxed">
-                {p.description}
-              </p>
-
-              {/* Color Picker */}
-              <div className="mt-4">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                  Color: <strong className="text-foreground">{color}</strong>
-                </span>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {p.colors.map((c) => (
-                    <button
-                      type="button"
-                      key={c.name}
-                      aria-label={c.name}
-                      onClick={() => setColor(c.name)}
-                      className={cn(
-                        "h-7 w-7 rounded-full border border-border",
-                        color === c.name &&
-                          "ring-2 ring-electric ring-offset-2 ring-offset-background",
-                      )}
-                      style={{ backgroundColor: c.hex }}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              {/* Size Picker */}
-              <div className="mt-4">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                  Size
-                </span>
-                <div className="mt-2 grid grid-cols-3 gap-1.5">
-                  {SIZES.map((s) => {
-                    const out = (p.stock[s] ?? 0) <= 0;
-                    return (
-                      <button
-                        type="button"
-                        key={s}
-                        disabled={out}
-                        onClick={() => setQuickSize(s)}
-                        className={cn(
-                          "rounded-md border border-border py-1.5 text-xs font-semibold transition",
-                          quickSize === s && "bg-primary text-primary-foreground",
-                          out &&
-                            "cursor-not-allowed border-red-500/40 text-red-400/80 line-through",
-                        )}
-                      >
-                        {s}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="mt-auto space-y-2 pt-5">
-                {!available || quickStock <= 0 ? (
-                  <Button
-                    type="button"
-                    disabled
-                    className="w-full border border-red-500/80 bg-red-500/15 font-bold uppercase tracking-[0.14em] text-red-400 opacity-100"
-                  >
-                    Out of Stock
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    onClick={() => {
-                      if (handleAddToBag(quickSize, color)) {
-                        setQuickViewOpen(false);
-                      }
-                    }}
-                    className="w-full font-bold uppercase tracking-[0.14em]"
-                  >
-                    Add to Bag — {quickSize}
-                  </Button>
-                )}
-                <Link
-                  to="/product/$slug"
-                  params={{ slug: p.slug }}
-                  onClick={() => setQuickViewOpen(false)}
-                  className="block text-center text-xs font-semibold text-silver underline-offset-4 hover:underline"
-                >
-                  View Full Product Details
-                </Link>
-              </div>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+      {/* Quick View Modal (lazy-loaded after paint, cached for synchronous open) */}
+      {mountQuickView &&
+        (CachedQuickView ? (
+          <CachedQuickView
+            p={p}
+            open={quickViewOpen}
+            onOpenChange={setQuickViewOpen}
+            primarySrc={primarySrc}
+            color={color}
+            onColorChange={setColor}
+            quickSize={quickSize}
+            onQuickSizeChange={setQuickSize}
+            off={off}
+            available={available}
+            quickStock={quickStock}
+            onAddToBag={handleAddToBag}
+          />
+        ) : (
+          <Suspense fallback={null}>
+            <ProductQuickViewDialog
+              p={p}
+              open={quickViewOpen}
+              onOpenChange={setQuickViewOpen}
+              primarySrc={primarySrc}
+              color={color}
+              onColorChange={setColor}
+              quickSize={quickSize}
+              onQuickSizeChange={setQuickSize}
+              off={off}
+              available={available}
+              quickStock={quickStock}
+              onAddToBag={handleAddToBag}
+            />
+          </Suspense>
+        ))}
     </>
   );
 });
