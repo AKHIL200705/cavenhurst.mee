@@ -379,11 +379,7 @@ function AuthGate() {
     );
   if (path === "/welcome") return <Outlet />;
   if (path === "/admin") {
-    return (
-      <PageTransition transitionKey={path} className="min-h-screen bg-[#031323]">
-        <Outlet />
-      </PageTransition>
-    );
+    return <Outlet />;
   }
   return (
     <>

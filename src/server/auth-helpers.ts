@@ -655,7 +655,44 @@ export async function getAuthenticatedCustomerId(passedToken?: string | null): P
       };
     }
 
-    // 2. Supabase JWT verification (fast cached JWKS via getClaims, automatic getUser fallback for HS256)
+    // 2. Direct Supabase GoTrue verification using publishable key (does not require service_role key)
+    try {
+      const supabaseUrl = (
+        process.env["SUPABASE_URL"] ||
+        process.env["VITE_SUPABASE_URL"] ||
+        ""
+      ).replace(/\/+$/, "");
+      const apiKey = (
+        process.env["SUPABASE_PUBLISHABLE_KEY"] ||
+        process.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ||
+        process.env["SUPABASE_SERVICE_ROLE_KEY"] ||
+        ""
+      ).trim();
+
+      if (supabaseUrl && apiKey) {
+        const res = await fetch(`${supabaseUrl}/auth/v1/user`, {
+          headers: {
+            apikey: apiKey,
+            Authorization: `Bearer ${token}`,
+          },
+        });
+        if (res.ok) {
+          const user = (await res.json()) as { id: string; email?: string | null };
+          if (user?.id) {
+            const customerUuid = await lookupCustomerUuid(user.id, user.email || undefined);
+            return {
+              id: user.id,
+              customerUuid,
+              email: user.email || undefined,
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall through to next checks
+    }
+
+    // 3. Supabase JWT verification (fast cached JWKS via getClaims, automatic getUser fallback for HS256)
     try {
       const { data: claimsData, error: claimsErr } = await supabaseAdmin.auth.getClaims(token);
       const claims = claimsData?.claims as { sub?: string; email?: string } | undefined;

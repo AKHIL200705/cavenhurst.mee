@@ -475,24 +475,39 @@ export const submitProductReviewServerFn = createServerFn({ method: "POST" })
       throw new Error("Please enter a review before submitting.");
     }
 
-    const { data: prod } = await supabaseAdmin
-      .from("products")
-      .select("id")
-      .eq("slug", data.productSlug)
-      .maybeSingle();
+    let prodId: string | null = null;
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [p] = await sql<{ id: string }[]>`
+          SELECT id FROM public.products WHERE slug = ${data.productSlug} LIMIT 1
+        `;
+        if (p?.id) prodId = p.id;
+      } catch {
+        // Fallback to REST
+      }
+    }
 
-    if (!prod?.id) throw new Error("Product not found");
+    if (!prodId) {
+      const { data: prod } = await supabaseAdmin
+        .from("products")
+        .select("id")
+        .eq("slug", data.productSlug)
+        .maybeSingle();
+      prodId = prod?.id || null;
+    }
+
+    if (!prodId) throw new Error("Product not found");
 
     // Check if the authenticated customer previously ordered this product
     let isVerifiedPurchase = false;
-    const sql = getDb();
     if (sql) {
       try {
         const [purchased] = await sql<{ id: string }[]>`
           SELECT oi.id
           FROM public.order_items oi
           JOIN public.orders o ON o.id = oi.order_id
-          WHERE oi.product_id = ${prod.id}::uuid
+          WHERE oi.product_id = ${prodId}::uuid
             AND (o.user_id = ${auth.id} OR (${auth.customerUuid ? sql`o.customer_id = ${auth.customerUuid}::uuid` : sql`false`}))
             AND o.status NOT IN ('cancelled', 'failed')
           LIMIT 1
@@ -501,12 +516,41 @@ export const submitProductReviewServerFn = createServerFn({ method: "POST" })
       } catch {
         isVerifiedPurchase = false;
       }
+
+      try {
+        const custUuid =
+          auth.customerUuid &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(auth.customerUuid)
+            ? auth.customerUuid
+            : null;
+        const [inserted] = await sql<{ id: string }[]>`
+          INSERT INTO public.product_reviews (
+            product_id, customer_id, customer_name, customer_auth_uid,
+            rating, title, review_text, is_verified_purchase, status
+          ) VALUES (
+            ${prodId}::uuid,
+            ${custUuid ? sql`${custUuid}::uuid` : null},
+            ${data.customerName.trim().slice(0, 100) || "Verified Customer"},
+            ${auth.id},
+            ${Math.min(5, Math.max(1, Math.round(data.rating)))},
+            ${data.title?.trim().slice(0, 120) || null},
+            ${reviewText.slice(0, 2000)},
+            ${isVerifiedPurchase},
+            'pending'
+          ) RETURNING id
+        `;
+        if (inserted?.id) {
+          return { success: true, id: inserted.id, status: "pending" as const };
+        }
+      } catch (dbErr) {
+        console.warn("[Submit Review] Direct DB notice, falling back to REST:", dbErr);
+      }
     }
 
     const { data: inserted, error } = await supabaseAdmin
       .from("product_reviews")
       .insert({
-        product_id: prod.id,
+        product_id: prodId,
         customer_id: auth.customerUuid || null,
         customer_name: data.customerName.trim().slice(0, 100) || "Verified Customer",
         customer_auth_uid: auth.id,
@@ -527,6 +571,18 @@ export const submitProductReviewServerFn = createServerFn({ method: "POST" })
  * Returns active store promotional banners.
  */
 export const getStoreBannersServerFn = createServerFn({ method: "GET" }).handler(async () => {
+  const sql = getDb();
+  if (sql) {
+    try {
+      const rows = await sql`
+        SELECT * FROM public.banners WHERE is_active = true ORDER BY sort_order ASC
+      `;
+      if (rows) return Array.from(rows);
+    } catch {
+      // Fallback to REST
+    }
+  }
+
   try {
     const { data: banners, error } = await supabaseAdmin
       .from("banners")

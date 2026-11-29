@@ -18,8 +18,9 @@ import {
   AlertCircle,
   ChevronLeft,
   ChevronRight,
+  Trash2,
 } from "lucide-react";
-import { getAdminCustomerDetailsServerFn } from "@/server/admin";
+import { getAdminCustomerDetailsServerFn, deleteAdminCustomerServerFn } from "@/server/admin";
 import type { Tables } from "@/integrations/supabase/types";
 import { toast } from "sonner";
 
@@ -73,6 +74,8 @@ export function CustomersTab({ customers, loading, onRefresh, authToken }: Custo
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [customerDetails, setCustomerDetails] = useState<CustomerDetailsState | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Filter customers based on search query and status dropdown
   const filtered = useMemo(() => {
@@ -174,6 +177,26 @@ export function CustomersTab({ customers, loading, onRefresh, authToken }: Custo
       setSelectedCustomerId(null);
     } finally {
       setLoadingDetails(false);
+    }
+  };
+
+  const handleDeleteCustomer = async (authUid: string, name: string) => {
+    // First click: show confirm state
+    if (confirmDeleteId !== authUid) {
+      setConfirmDeleteId(authUid);
+      return;
+    }
+    // Second click: proceed with deletion
+    setDeletingId(authUid);
+    setConfirmDeleteId(null);
+    try {
+      await deleteAdminCustomerServerFn({ data: { authToken, authUid } });
+      toast.success(`Customer "${name}" has been permanently deleted.`);
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to delete customer");
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -379,12 +402,35 @@ export function CustomersTab({ customers, loading, onRefresh, authToken }: Custo
 
                       {/* Actions */}
                       <td className="p-3.5 text-center">
-                        <button
-                          onClick={() => handleViewDetails(c.id)}
-                          className="flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] font-semibold hover:bg-accent text-primary"
-                        >
-                          <Eye className="h-3 w-3" /> Details
-                        </button>
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            onClick={() => handleViewDetails(c.id)}
+                            className="flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] font-semibold hover:bg-accent text-primary"
+                          >
+                            <Eye className="h-3 w-3" /> Details
+                          </button>
+                          <button
+                            onClick={() => handleDeleteCustomer(c.authUid || c.id, c.name)}
+                            disabled={deletingId === (c.authUid || c.id)}
+                            title={
+                              confirmDeleteId === (c.authUid || c.id)
+                                ? "Click again to confirm permanent deletion"
+                                : "Delete customer account permanently"
+                            }
+                            className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition ${
+                              confirmDeleteId === (c.authUid || c.id)
+                                ? "border-destructive bg-destructive/10 text-destructive hover:bg-destructive/20"
+                                : "border-border text-muted-foreground hover:border-destructive hover:text-destructive hover:bg-destructive/10"
+                            }`}
+                          >
+                            {deletingId === (c.authUid || c.id) ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3 w-3" />
+                            )}
+                            {confirmDeleteId === (c.authUid || c.id) ? "Confirm?" : "Delete"}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

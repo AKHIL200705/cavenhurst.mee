@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { getDb } from "@/server/db";
 import type { Json, Database } from "@/integrations/supabase/types";
 
 type OrderUpdate = Database["public"]["Tables"]["orders"]["Update"];
@@ -234,11 +235,45 @@ export async function createShipMaxxShipment(
   const packageType = params.packageType || SHIPMAXX_DEFAULTS.DEFAULT_PACKAGE_TYPE;
 
   // 1. Prevent duplicate bookings: check if shipment already exists with an AWB
-  const { data: existingShipment } = await supabaseAdmin
-    .from("shipments")
-    .select("id, awb_number, courier_partner, status, shipping_label_url")
-    .eq("order_id", params.orderId)
-    .maybeSingle();
+  const sql = getDb();
+  let existingShipment: {
+    id: string;
+    awb_number: string | null;
+    courier_partner: string | null;
+    status: string;
+    shipping_label_url: string | null;
+  } | null = null;
+
+  if (sql) {
+    try {
+      const [row] = await sql<
+        Array<{
+          id: string;
+          awb_number: string | null;
+          courier_partner: string | null;
+          status: string;
+          shipping_label_url: string | null;
+        }>
+      >`
+        SELECT id, awb_number, courier_partner, status, shipping_label_url
+        FROM public.shipments
+        WHERE order_id = ${params.orderId}::uuid
+        LIMIT 1
+      `;
+      existingShipment = row || null;
+    } catch (dbErr) {
+      console.warn("[ShipMaxx360] Direct DB existing check notice:", dbErr);
+    }
+  }
+
+  if (!existingShipment && !sql) {
+    const { data: restExisting } = await supabaseAdmin
+      .from("shipments")
+      .select("id, awb_number, courier_partner, status, shipping_label_url")
+      .eq("order_id", params.orderId)
+      .maybeSingle();
+    existingShipment = restExisting;
+  }
 
   if (existingShipment && existingShipment.awb_number) {
     return {
@@ -333,7 +368,86 @@ export async function createShipMaxxShipment(
     const labelUrl = data.label_url || null;
 
     // 4. Record real verified shipment in Supabase
-    const { data: createdShipment, error: insertErr } = await supabaseAdmin
+    let createdShipment: { id: string } | null = null;
+    if (sql) {
+      try {
+        const [inserted] = await sql<{ id: string }[]>`
+          INSERT INTO public.shipments (
+            order_id, user_id, provider, shipmaxx_shipment_id, order_number, awb_number,
+            courier_partner, payment_mode, cod_amount, pickup_pincode, delivery_pincode,
+            package_weight_grams, package_type, status, shipping_label_url, raw_response
+          ) VALUES (
+            ${params.orderId}::uuid,
+            ${params.userId || null},
+            'shipmaxx360',
+            ${shipmaxxShipmentId},
+            ${params.orderNumber},
+            ${awbNumber},
+            ${courierPartner},
+            ${params.paymentMode},
+            ${params.paymentMode === "cod" ? params.codAmount || 0 : 0},
+            ${pickupPincode},
+            ${params.address.pincode},
+            ${weightGrams},
+            ${packageType},
+            'created',
+            ${labelUrl},
+            ${sql.json(data as unknown as Json)}
+          ) RETURNING id
+        `;
+        createdShipment = inserted || null;
+
+        await sql`
+          UPDATE public.orders
+          SET shipment_status = 'shipment_created',
+              shipmaxx_shipment_id = ${shipmaxxShipmentId},
+              awb_number = ${awbNumber},
+              courier_partner = ${courierPartner},
+              updated_at = now()
+          WHERE id = ${params.orderId}::uuid
+        `;
+
+        if (awbNumber) {
+          await sql`
+            INSERT INTO public.shipment_tracking_events (
+              shipment_id, order_id, awb_number, status, location, details, raw_event
+            ) VALUES (
+              ${createdShipment?.id || null},
+              ${params.orderId}::uuid,
+              ${awbNumber},
+              'Manifest Created',
+              ${`Dispatch Hub (${pickupPincode})`},
+              'Shipment registered with carrier. Manifest generated, awaiting courier pickup.',
+              ${sql.json(data as unknown as Json)}
+            )
+          `.catch(() => {});
+        }
+
+        await sql`
+          INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
+          VALUES (
+            ${params.orderId}::uuid,
+            'processing',
+            ${`Shipment booked with ShipMaxx360. AWB: ${awbNumber || "Pending"}, Courier: ${courierPartner || "Carrier"}`},
+            'shipmaxx_system'
+          )
+        `.catch(() => {});
+
+        return {
+          success: true,
+          shipmentId: createdShipment?.id || undefined,
+          awbNumber: awbNumber || undefined,
+          courierPartner: courierPartner || undefined,
+          labelUrl: labelUrl || undefined,
+          status: "created",
+          providerStatus: "connected",
+        };
+      } catch (dbErr) {
+        console.warn("[ShipMaxx360] Direct DB shipment record notice, falling back to REST:", dbErr);
+      }
+    }
+
+    const { data: restCreatedShipment, error: insertErr } = await supabaseAdmin
       .from("shipments")
       .insert({
         order_id: params.orderId,
@@ -359,6 +473,7 @@ export async function createShipMaxxShipment(
     if (insertErr) {
       console.error("[ShipMaxx360] Database insert failed for shipment:", insertErr);
     }
+    createdShipment = restCreatedShipment;
 
     // 5. Update order with verified shipment reference
     await supabaseAdmin
@@ -429,13 +544,32 @@ export async function cancelShipMaxxShipment(params: {
   providerStatus: "connected" | "pending_credentials";
   message: string;
 }> {
-  const { data: shipment } = await supabaseAdmin
-    .from("shipments")
-    .select("id, awb_number, status")
-    .eq("order_id", params.orderId)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  const sql = getDb();
+  let shipment: { id: string; awb_number: string | null; status: string } | null = null;
+  if (sql) {
+    try {
+      const [row] = await sql<Array<{ id: string; awb_number: string | null; status: string }>>`
+        SELECT id, awb_number, status
+        FROM public.shipments
+        WHERE order_id = ${params.orderId}::uuid
+        ORDER BY created_at DESC
+        LIMIT 1
+      `;
+      shipment = row || null;
+    } catch (dbErr) {
+      console.warn("[ShipMaxx360 Cancel] Direct DB lookup notice:", dbErr);
+    }
+  }
+  if (!shipment && !sql) {
+    const { data: restShipment } = await supabaseAdmin
+      .from("shipments")
+      .select("id, awb_number, status")
+      .eq("order_id", params.orderId)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    shipment = restShipment;
+  }
 
   if (!shipment) {
     return {
@@ -495,6 +629,26 @@ export async function cancelShipMaxxShipment(params: {
     }
   }
 
+  if (sql) {
+    await sql`
+      UPDATE public.shipments SET status = 'cancelled', updated_at = now() WHERE id = ${shipment.id}::uuid
+    `.catch(() => {});
+    await sql`
+      UPDATE public.orders SET shipment_status = 'cancelled', updated_at = now() WHERE id = ${params.orderId}::uuid
+    `.catch(() => {});
+    if (shipment.awb_number) {
+      await sql`
+        INSERT INTO public.shipment_tracking_events (shipment_id, order_id, awb_number, status, location, details)
+        VALUES (${shipment.id}::uuid, ${params.orderId}::uuid, ${shipment.awb_number}, 'CANCELLED', 'Store Operations', ${carrierMessage})
+      `.catch(() => {});
+    }
+    return {
+      success: true,
+      providerStatus: isShipMaxxConfigured() ? "connected" : "pending_credentials",
+      message: carrierMessage,
+    };
+  }
+
   await supabaseAdmin
     .from("shipments")
     .update({
@@ -550,22 +704,20 @@ export async function trackShipMaxxShipment(identifier: string) {
   const selectFields =
     "id, order_id, order_number, awb_number, courier_partner, status, pickup_pincode, delivery_pincode, created_at, updated_at";
 
-  let { data: shipment } = await supabaseAdmin
-    .from("shipments")
-    .select(selectFields)
-    .eq("awb_number", safeId)
-    .maybeSingle();
+  type TrackedShipmentRow = {
+    id: string;
+    order_id: string | null;
+    order_number: string | null;
+    awb_number: string | null;
+    courier_partner: string | null;
+    status: string;
+    pickup_pincode: string | null;
+    delivery_pincode: string | null;
+    created_at: string;
+    updated_at: string;
+  };
+  let shipment: TrackedShipmentRow | null = null;
 
-  if (!shipment) {
-    const { data: byOrderNumber } = await supabaseAdmin
-      .from("shipments")
-      .select(selectFields)
-      .eq("order_number", safeId)
-      .maybeSingle();
-    shipment = byOrderNumber;
-  }
-
-  // 2. Fetch tracking event history from canonical shipment_tracking_events
   let trackingHistory: Array<{
     current_status: string;
     status_location: string | null;
@@ -573,29 +725,112 @@ export async function trackShipMaxxShipment(identifier: string) {
     activity: string | null;
   }> = [];
 
-  if (shipment?.awb_number) {
-    const { data: canonicalEvents } = await supabaseAdmin
-      .from("shipment_tracking_events")
-      .select("status, location, event_time, details")
-      .eq("awb_number", shipment.awb_number)
-      .order("event_time", { ascending: false });
+  const sql = getDb();
+  if (sql) {
+    try {
+      const [byAwb] = await sql<TrackedShipmentRow[]>`
+        SELECT id, order_id, order_number, awb_number, courier_partner, status, pickup_pincode, delivery_pincode, created_at, updated_at
+        FROM public.shipments
+        WHERE awb_number = ${safeId}
+        LIMIT 1
+      `;
+      shipment = byAwb || null;
 
-    if (canonicalEvents && canonicalEvents.length > 0) {
-      trackingHistory = canonicalEvents.map((ev) => ({
-        current_status: ev.status,
-        status_location: ev.location,
-        status_time: ev.event_time,
-        activity: ev.details,
-      }));
-    } else {
-      // Legacy read fallback for pre-unification tracking rows
-      const { data: legacyEvents } = await supabaseAdmin
-        .from("shipping_tracking")
-        .select("current_status, status_location, status_time, activity")
+      if (!shipment) {
+        const [byOrderNum] = await sql<TrackedShipmentRow[]>`
+          SELECT id, order_id, order_number, awb_number, courier_partner, status, pickup_pincode, delivery_pincode, created_at, updated_at
+          FROM public.shipments
+          WHERE order_number = ${safeId}
+          LIMIT 1
+        `;
+        shipment = byOrderNum || null;
+      }
+
+      if (shipment?.awb_number) {
+        const canonicalEvents = await sql<
+          Array<{
+            status: string;
+            location: string | null;
+            event_time: string | null;
+            details: string | null;
+          }>
+        >`
+          SELECT status, location, event_time, details
+          FROM public.shipment_tracking_events
+          WHERE awb_number = ${shipment.awb_number}
+          ORDER BY event_time DESC
+        `;
+        if (canonicalEvents && canonicalEvents.length > 0) {
+          trackingHistory = canonicalEvents.map((ev) => ({
+            current_status: ev.status,
+            status_location: ev.location,
+            status_time: ev.event_time,
+            activity: ev.details,
+          }));
+        } else {
+          const legacyEvents = await sql<
+            Array<{
+              current_status: string;
+              status_location: string | null;
+              status_time: string | null;
+              activity: string | null;
+            }>
+          >`
+            SELECT current_status, status_location, status_time, activity
+            FROM public.shipping_tracking
+            WHERE awb_number = ${shipment.awb_number}
+            ORDER BY status_time DESC
+          `.catch(() => []);
+          trackingHistory = Array.from(legacyEvents || []);
+        }
+      }
+    } catch (dbErr) {
+      console.warn("[ShipMaxx360 Track] Direct DB notice, falling back to REST:", dbErr);
+    }
+  }
+
+  if (!sql) {
+    let { data: restShipment } = await supabaseAdmin
+      .from("shipments")
+      .select(selectFields)
+      .eq("awb_number", safeId)
+      .maybeSingle();
+
+    if (!restShipment) {
+      const { data: byOrderNumber } = await supabaseAdmin
+        .from("shipments")
+        .select(selectFields)
+        .eq("order_number", safeId)
+        .maybeSingle();
+      restShipment = byOrderNumber;
+    }
+    shipment = restShipment;
+
+    // 2. Fetch tracking event history from canonical shipment_tracking_events
+    if (shipment?.awb_number) {
+      const { data: canonicalEvents } = await supabaseAdmin
+        .from("shipment_tracking_events")
+        .select("status, location, event_time, details")
         .eq("awb_number", shipment.awb_number)
-        .order("status_time", { ascending: false });
+        .order("event_time", { ascending: false });
 
-      if (legacyEvents) trackingHistory = legacyEvents;
+      if (canonicalEvents && canonicalEvents.length > 0) {
+        trackingHistory = canonicalEvents.map((ev) => ({
+          current_status: ev.status,
+          status_location: ev.location,
+          status_time: ev.event_time,
+          activity: ev.details,
+        }));
+      } else {
+        // Legacy read fallback for pre-unification tracking rows
+        const { data: legacyEvents } = await supabaseAdmin
+          .from("shipping_tracking")
+          .select("current_status, status_location, status_time, activity")
+          .eq("awb_number", shipment.awb_number)
+          .order("status_time", { ascending: false });
+
+        if (legacyEvents) trackingHistory = legacyEvents;
+      }
     }
   }
 
@@ -710,6 +945,132 @@ export async function processShipMaxxWebhook(
     `sm_${payload.event || "update"}_${payload.awb}_${payload.status}`;
 
   // Idempotency: log to shipping_webhook_events
+  const sql = getDb();
+  if (sql) {
+    try {
+      await sql`
+        INSERT INTO public.shipping_webhook_events (event_id, provider, event_type, awb_number, payload, processed)
+        VALUES (
+          ${eventId},
+          'shipmaxx360',
+          ${payload.event || "status_update"},
+          ${payload.awb},
+          ${sql.json(payload as unknown as Json)},
+          false
+        )
+      `;
+    } catch (err: unknown) {
+      const pgErr = err as { code?: string; message?: string };
+      if (pgErr?.code === "23505") {
+        return { processed: true, duplicate: true };
+      }
+      console.error("[ShipMaxx360 Webhook] Direct DB log error:", err);
+      throw new Error(`Shipping webhook log failed: ${pgErr?.message || "Database error"}`);
+    }
+
+    const statusMap: Record<string, string> = {
+      PICKED_UP: "shipped",
+      IN_TRANSIT: "in_transit",
+      OUT_FOR_DELIVERY: "out_for_delivery",
+      DELIVERED: "delivered",
+      UNDELIVERED: "in_transit",
+      RTO_INITIATED: "rto_initiated",
+      RTO_DELIVERED: "rto_delivered",
+      RETURN_REQUESTED: "return_requested",
+      RETURNED: "returned",
+    };
+
+    const canonicalStatus = statusMap[payload.status.toUpperCase()] || payload.status.toLowerCase();
+
+    const [matchedOrder] = await sql<
+      Array<{
+        id: string;
+        status: string;
+        payment_method: string | null;
+        payment_status: string | null;
+        total: number;
+      }>
+    >`
+      SELECT id, status, payment_method, payment_status, total
+      FROM public.orders
+      WHERE awb_number = ${payload.awb}
+      LIMIT 1
+    `;
+
+    await sql`
+      UPDATE public.shipments SET status = ${canonicalStatus}, updated_at = now()
+      WHERE awb_number = ${payload.awb}
+    `;
+
+    let nextOrderStatus: string | null = null;
+    let deliveredAt: Date | null = null;
+    let nextPaymentStatus: string | null = null;
+    let returnRequestedAt: Date | null = null;
+
+    if (canonicalStatus === "delivered") {
+      deliveredAt = new Date();
+      if (matchedOrder && !["cancelled", "refunded"].includes(matchedOrder.status)) {
+        nextOrderStatus = "delivered";
+      }
+      if (matchedOrder?.payment_method === "cod" && matchedOrder.payment_status !== "paid") {
+        nextPaymentStatus = "paid";
+        await sql`
+          UPDATE public.payments SET status = 'captured', updated_at = now()
+          WHERE order_id = ${matchedOrder.id}::uuid
+        `.catch(() => {});
+      }
+    } else if (canonicalStatus === "shipped" || canonicalStatus === "in_transit") {
+      if (matchedOrder?.status === "processing") {
+        nextOrderStatus = "shipped";
+      }
+    } else if (canonicalStatus === "return_requested") {
+      returnRequestedAt = new Date();
+    }
+
+    await sql`
+      UPDATE public.orders
+      SET shipment_status = ${canonicalStatus},
+          status = COALESCE(${nextOrderStatus}, status),
+          delivered_at = COALESCE(${deliveredAt}, delivered_at),
+          payment_status = COALESCE(${nextPaymentStatus}, payment_status),
+          return_requested_at = COALESCE(${returnRequestedAt}, return_requested_at),
+          updated_at = now()
+      WHERE awb_number = ${payload.awb}
+    `;
+
+    const eventTime = payload.timestamp ? new Date(payload.timestamp) : new Date();
+    await sql`
+      INSERT INTO public.shipment_tracking_events (order_id, awb_number, status, location, details, event_time, raw_event)
+      VALUES (
+        ${matchedOrder?.id || null},
+        ${payload.awb},
+        ${payload.status},
+        ${payload.location || null},
+        ${payload.activity || `Shipment status updated to ${payload.status}`},
+        ${eventTime},
+        ${sql.json(payload as unknown as Json)}
+      )
+    `.catch(() => {});
+
+    if (matchedOrder) {
+      await sql`
+        INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
+        VALUES (
+          ${matchedOrder.id}::uuid,
+          ${nextOrderStatus || canonicalStatus},
+          ${payload.activity || `Shipment status: ${canonicalStatus} (${payload.location || "Carrier Hub"})`},
+          'shipmaxx_webhook'
+        )
+      `.catch(() => {});
+    }
+
+    await sql`
+      UPDATE public.shipping_webhook_events SET processed = true WHERE event_id = ${eventId}
+    `.catch(() => {});
+
+    return { processed: true };
+  }
+
   const { error: insertErr } = await supabaseAdmin.from("shipping_webhook_events").insert({
     event_id: eventId,
     provider: "shipmaxx360",

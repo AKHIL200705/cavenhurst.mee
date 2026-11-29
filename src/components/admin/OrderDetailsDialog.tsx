@@ -532,12 +532,18 @@ export function OrderDetailsDialog({
                 className="max-w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs outline-none focus:border-electric"
               >
                 <option value="pending_payment">Pending Payment</option>
-                <option value="paid">Paid</option>
+                <option value="confirmed">Confirmed</option>
                 <option value="processing">Processing</option>
+                <option value="packed">Packed</option>
                 <option value="shipped">Shipped</option>
+                <option value="in_transit">In Transit</option>
+                <option value="out_for_delivery">Out for Delivery</option>
                 <option value="delivered">Delivered</option>
-                <option value="cancelled">Cancelled</option>
+                <option value="return_requested">Return Requested</option>
                 <option value="returned">Returned</option>
+                <option value="rto">RTO</option>
+                <option value="cancelled">Cancelled</option>
+                <option value="refunded">Refunded</option>
               </select>
 
               <label className="text-xs font-semibold text-silver sm:ml-2">Logistics:</label>

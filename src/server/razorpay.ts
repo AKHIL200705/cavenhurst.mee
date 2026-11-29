@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { getDb } from "@/server/db";
 import { commitOrderInventory, releaseOrderInventoryReservations } from "./inventory";
 import { logStructuredServerError } from "./logger";
 import type { Json } from "@/integrations/supabase/types";
@@ -159,6 +160,64 @@ async function upsertOrderPaymentLedger(params: {
   status: "captured" | "failed";
   payload?: Json | undefined;
 }) {
+  const sql = getDb();
+  if (sql) {
+    try {
+      const [byOrder] = await sql<Array<{ id: string }>>`
+        SELECT id FROM public.payments
+        WHERE order_id = ${params.orderId}::uuid
+        ORDER BY created_at DESC
+        LIMIT 1
+      `;
+      let existingId = byOrder?.id;
+      if (!existingId && params.razorpayPaymentId) {
+        const [byPay] = await sql<Array<{ id: string }>>`
+          SELECT id FROM public.payments
+          WHERE razorpay_payment_id = ${params.razorpayPaymentId}
+          LIMIT 1
+        `;
+        existingId = byPay?.id;
+      }
+
+      if (existingId) {
+        await sql`
+          UPDATE public.payments
+          SET status = ${params.status},
+              razorpay_order_id = COALESCE(${params.razorpayOrderId ?? null}, razorpay_order_id),
+              razorpay_payment_id = COALESCE(${params.razorpayPaymentId ?? null}, razorpay_payment_id),
+              razorpay_signature = COALESCE(${params.razorpaySignature ?? null}, razorpay_signature),
+              payload = COALESCE(${params.payload !== undefined ? sql.json(params.payload) : null}, payload),
+              updated_at = now()
+          WHERE id = ${existingId}::uuid
+        `;
+        return;
+      }
+
+      await sql`
+        INSERT INTO public.payments (
+          order_id, user_id, gateway, payment_method, razorpay_order_id,
+          razorpay_payment_id, razorpay_signature, amount, amount_paise, currency, status, payload
+        ) VALUES (
+          ${params.orderId}::uuid,
+          ${params.userId || null},
+          'razorpay',
+          'online',
+          ${params.razorpayOrderId || null},
+          ${params.razorpayPaymentId || null},
+          ${params.razorpaySignature || null},
+          ${params.amount},
+          ${Math.round(params.amount * 100)},
+          'INR',
+          ${params.status},
+          ${params.payload !== undefined ? sql.json(params.payload) : null}
+        )
+      `;
+      return;
+    } catch (dbErr) {
+      console.warn("[Razorpay Ledger] Direct DB notice, falling back to REST:", dbErr);
+    }
+  }
+
   const { data: byOrder } = await supabaseAdmin
     .from("payments")
     .select("id")
@@ -214,14 +273,39 @@ async function upsertOrderPaymentLedger(params: {
  * ensures captured status, prevents duplicate processing, and marks order as paid in Supabase.
  */
 export async function confirmVerifiedPayment(input: VerifyPaymentInput) {
-  // 1. Fetch current order from Supabase
-  const { data: existingOrder, error: orderFetchErr } = await supabaseAdmin
-    .from("orders")
-    .select("id, order_number, status, payment_status, total, razorpay_order_id, user_id")
-    .eq("id", input.orderId)
-    .single();
+  const sql = getDb();
+  let existingOrder: {
+    id: string;
+    order_number: string | null;
+    status: string;
+    payment_status: string | null;
+    total: number;
+    razorpay_order_id: string | null;
+    user_id: string | null;
+  } | null = null;
 
-  if (orderFetchErr || !existingOrder) {
+  if (sql) {
+    const [row] = await sql<Array<NonNullable<typeof existingOrder>>>`
+      SELECT id, order_number, status, payment_status, total, razorpay_order_id, user_id
+      FROM public.orders
+      WHERE id = ${input.orderId}::uuid
+      LIMIT 1
+    `.catch(() => []);
+    existingOrder = row || null;
+  }
+
+  if (!existingOrder && !sql) {
+    const { data: restOrder, error: orderFetchErr } = await supabaseAdmin
+      .from("orders")
+      .select("id, order_number, status, payment_status, total, razorpay_order_id, user_id")
+      .eq("id", input.orderId)
+      .single();
+    if (!orderFetchErr && restOrder) {
+      existingOrder = restOrder;
+    }
+  }
+
+  if (!existingOrder) {
     return { success: false, error: "Associated order could not be found." };
   }
 
@@ -261,22 +345,43 @@ export async function confirmVerifiedPayment(input: VerifyPaymentInput) {
       },
     });
     // Record failed verification attempt in payments ledger
-    await supabaseAdmin.from("payments").insert({
-      order_id: input.orderId,
-      user_id: input.userId || existingOrder.user_id || null,
-      gateway: "razorpay",
-      payment_method: "online",
-      razorpay_order_id: input.razorpayOrderId,
-      razorpay_payment_id: input.razorpayPaymentId,
-      razorpay_signature: input.razorpaySignature,
-      amount: 0,
-      amount_paise: 0,
-      currency: "INR",
-      status: "failed",
-      error_code: "INVALID_SIGNATURE",
-      error_description: "Cryptographic HMAC SHA256 signature verification failed.",
-      payload: input as unknown as Json,
-    });
+    if (sql) {
+      await sql`
+        INSERT INTO public.payments (
+          order_id, user_id, gateway, payment_method, razorpay_order_id,
+          razorpay_payment_id, razorpay_signature, amount, amount_paise, currency,
+          status, error_code, error_description, payload
+        ) VALUES (
+          ${input.orderId}::uuid,
+          ${input.userId || existingOrder.user_id || null},
+          'razorpay',
+          'online',
+          ${input.razorpayOrderId},
+          ${input.razorpayPaymentId},
+          ${input.razorpaySignature},
+          0, 0, 'INR', 'failed', 'INVALID_SIGNATURE',
+          'Cryptographic HMAC SHA256 signature verification failed.',
+          ${sql.json(input as unknown as Json)}
+        )
+      `.catch(() => {});
+    } else {
+      await supabaseAdmin.from("payments").insert({
+        order_id: input.orderId,
+        user_id: input.userId || existingOrder.user_id || null,
+        gateway: "razorpay",
+        payment_method: "online",
+        razorpay_order_id: input.razorpayOrderId,
+        razorpay_payment_id: input.razorpayPaymentId,
+        razorpay_signature: input.razorpaySignature,
+        amount: 0,
+        amount_paise: 0,
+        currency: "INR",
+        status: "failed",
+        error_code: "INVALID_SIGNATURE",
+        error_description: "Cryptographic HMAC SHA256 signature verification failed.",
+        payload: input as unknown as Json,
+      });
+    }
 
     return {
       success: false,
@@ -390,6 +495,71 @@ export async function confirmVerifiedPayment(input: VerifyPaymentInput) {
   });
 
   // 7. Update order state to paid & confirmed (never touch shipment_status!)
+  if (sql) {
+    await sql`
+      UPDATE public.orders
+      SET status = 'confirmed',
+          payment_status = 'paid',
+          razorpay_order_id = ${input.razorpayOrderId},
+          razorpay_payment_id = ${input.razorpayPaymentId},
+          updated_at = now()
+      WHERE id = ${input.orderId}::uuid
+    `;
+
+    await sql`
+      INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
+      VALUES (
+        ${input.orderId}::uuid,
+        'confirmed',
+        ${`Payment of ₹${existingOrder.total} verified and captured via Razorpay (${input.razorpayPaymentId})`},
+        ${input.userId || "razorpay_gateway"}
+      )
+    `.catch(() => {});
+
+    try {
+      const orderItems = await sql<
+        Array<{
+          product_id: string | null;
+          variant_id: string | null;
+          product_slug: string;
+          name: string;
+          size: string;
+          color: string;
+          qty: number;
+        }>
+      >`
+        SELECT product_id, variant_id, product_slug, name, size, color, qty
+        FROM public.order_items
+        WHERE order_id = ${input.orderId}::uuid
+      `;
+
+      if (orderItems && orderItems.length > 0) {
+        await commitOrderInventory(
+          input.orderId,
+          existingOrder.order_number || input.orderId,
+          orderItems.map((oi) => ({
+            productId: oi.product_id || "",
+            variantId: oi.variant_id || undefined,
+            slug: oi.product_slug,
+            name: oi.name,
+            size: oi.size,
+            color: oi.color,
+            qty: oi.qty,
+          })),
+          input.userId || existingOrder.user_id,
+        );
+      }
+    } catch (invErr) {
+      console.error("[Razorpay Confirmation] Inventory commit error:", invErr);
+    }
+
+    return {
+      success: true,
+      alreadyProcessed: false,
+      orderNumber: existingOrder.order_number || input.orderId,
+    };
+  }
+
   const { error: ordUpdateErr } = await supabaseAdmin
     .from("orders")
     .update({
@@ -490,6 +660,201 @@ export async function processRazorpayWebhook(
     `rzp_${eventType}_${razorpayPaymentId || razorpayOrderId}`;
 
   // Idempotency check: record event in payment_webhook_events
+  const sql = getDb();
+  if (sql) {
+    try {
+      await sql`
+        INSERT INTO public.payment_webhook_events (event_id, event_type, gateway, payload, processed)
+        VALUES (
+          ${eventId},
+          ${eventType},
+          'razorpay',
+          ${sql.json(eventPayload as unknown as Json)},
+          false
+        )
+      `;
+    } catch (err: unknown) {
+      const pgErr = err as { code?: string; message?: string };
+      if (pgErr?.code === "23505") {
+        return { processed: true, duplicate: true };
+      }
+      console.error("[Razorpay Webhook] Direct DB persistence failed:", err);
+      throw new Error(`Webhook event persistence error: ${pgErr?.message || "Database error"}`);
+    }
+
+    if (eventType === "payment.captured" || eventType === "order.paid") {
+      const [order] = await sql<
+        Array<{
+          id: string;
+          order_number: string | null;
+          payment_status: string | null;
+          total: number;
+          user_id: string | null;
+          razorpay_order_id: string | null;
+        }>
+      >`
+        SELECT id, order_number, payment_status, total, user_id, razorpay_order_id
+        FROM public.orders
+        WHERE razorpay_order_id = ${razorpayOrderId}
+        LIMIT 1
+      `;
+
+      if (order && order.payment_status !== "paid") {
+        if (typeof paymentEntity?.amount === "number") {
+          const expectedPaise = Math.round(order.total * 100);
+          if (paymentEntity.amount !== expectedPaise) {
+            console.error(
+              `[Webhook Amount Mismatch] Order total ${order.total} does not match payment ${paymentEntity.amount / 100}`,
+            );
+            await sql`
+              UPDATE public.payment_webhook_events
+              SET processed = false,
+                  error = ${`Amount mismatch: expected ${expectedPaise}, received ${paymentEntity.amount}`}
+              WHERE event_id = ${eventId}
+            `.catch(() => {});
+            return { processed: false, error: "Payment amount mismatch in webhook payload" };
+          }
+        }
+
+        await upsertOrderPaymentLedger({
+          orderId: order.id,
+          userId: order.user_id,
+          razorpayOrderId: order.razorpay_order_id || razorpayOrderId,
+          razorpayPaymentId: razorpayPaymentId || null,
+          amount: order.total,
+          status: "captured",
+          payload: eventPayload as unknown as Json,
+        });
+
+        await sql`
+          UPDATE public.orders
+          SET status = 'confirmed',
+              payment_status = 'paid',
+              razorpay_payment_id = ${razorpayPaymentId || null},
+              updated_at = now()
+          WHERE id = ${order.id}::uuid
+        `;
+
+        await sql`
+          INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
+          VALUES (
+            ${order.id}::uuid,
+            'confirmed',
+            ${`Payment confirmed and captured via Razorpay Webhook (${razorpayPaymentId || "verified"}). Inventory committed.`},
+            'razorpay_webhook'
+          )
+        `.catch(() => {});
+
+        try {
+          const orderItems = await sql<
+            Array<{
+              product_id: string | null;
+              variant_id: string | null;
+              product_slug: string;
+              name: string;
+              size: string;
+              color: string;
+              qty: number;
+            }>
+          >`
+            SELECT product_id, variant_id, product_slug, name, size, color, qty
+            FROM public.order_items
+            WHERE order_id = ${order.id}::uuid
+          `;
+
+          if (orderItems && orderItems.length > 0) {
+            const commitRes = await commitOrderInventory(
+              order.id,
+              order.order_number || order.id,
+              orderItems.map((oi) => ({
+                productId: oi.product_id || "",
+                variantId: oi.variant_id || undefined,
+                slug: oi.product_slug,
+                name: oi.name,
+                size: oi.size,
+                color: oi.color,
+                qty: oi.qty,
+              })),
+            );
+            if (!commitRes.success) {
+              await logStructuredServerError({
+                source: "payment",
+                action: "webhook_commit_inventory",
+                targetId: order.id,
+                error: commitRes.error || "Inventory commit failed during payment webhook",
+              });
+            }
+          }
+        } catch (invErr) {
+          console.error("[Webhook Payment Captured] Inventory commit error:", invErr);
+        }
+      }
+    } else if (eventType === "payment.failed") {
+      const [order] = await sql<
+        Array<{
+          id: string;
+          payment_status: string | null;
+          total: number;
+          user_id: string | null;
+          razorpay_order_id: string | null;
+        }>
+      >`
+        SELECT id, payment_status, total, user_id, razorpay_order_id
+        FROM public.orders
+        WHERE razorpay_order_id = ${razorpayOrderId}
+        LIMIT 1
+      `;
+
+      if (order && order.payment_status === "pending") {
+        await upsertOrderPaymentLedger({
+          orderId: order.id,
+          userId: order.user_id,
+          razorpayOrderId: order.razorpay_order_id || razorpayOrderId,
+          razorpayPaymentId: razorpayPaymentId || null,
+          amount: order.total,
+          status: "failed",
+          payload: eventPayload as unknown as Json,
+        });
+
+        await sql`
+          UPDATE public.orders
+          SET status = 'cancelled', payment_status = 'failed', updated_at = now()
+          WHERE id = ${order.id}::uuid
+        `;
+
+        await sql`
+          INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
+          VALUES (
+            ${order.id}::uuid,
+            'cancelled',
+            'Online payment failed via Razorpay Webhook. Stock reservations released.',
+            'razorpay_webhook'
+          )
+        `.catch(() => {});
+
+        await releaseOrderInventoryReservations(order.id);
+        const [redemption] = await sql<Array<{ id: string; coupon_id: string }>>`
+          SELECT id, coupon_id FROM public.coupon_redemptions WHERE order_id = ${order.id}::uuid LIMIT 1
+        `.catch(() => []);
+        if (redemption) {
+          await sql`
+            UPDATE public.coupons SET times_used = GREATEST(0, COALESCE(times_used, 0) - 1)
+            WHERE id = ${redemption.coupon_id}::uuid
+          `.catch(() => {});
+          await sql`
+            DELETE FROM public.coupon_redemptions WHERE id = ${redemption.id}::uuid
+          `.catch(() => {});
+        }
+      }
+    }
+
+    await sql`
+      UPDATE public.payment_webhook_events SET processed = true WHERE event_id = ${eventId}
+    `.catch(() => {});
+
+    return { processed: true };
+  }
+
   const { error: eventErr } = await supabaseAdmin.from("payment_webhook_events").insert({
     event_id: eventId,
     event_type: eventType,

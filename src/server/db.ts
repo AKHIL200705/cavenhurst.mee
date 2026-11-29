@@ -29,9 +29,13 @@ function resolveDbUrl(): string {
       const envPath = path.resolve(process.cwd(), ".env");
       if (fs.existsSync(envPath)) {
         const content = fs.readFileSync(envPath, "utf8");
-        const match = content.match(/^DATABASE_URL=["']?([^"'\r\n]+)["']?/m);
-        if (match && match[1]) {
-          dbUrl = match[1].trim();
+        const matchDirect = content.match(/^DIRECT_URL=["']?([^"'\r\n]+)["']?/m);
+        const matchDb = content.match(/^DATABASE_URL=["']?([^"'\r\n]+)["']?/m);
+        if (matchDirect && matchDirect[1]) {
+          dbUrl = matchDirect[1].trim();
+          process.env["DIRECT_URL"] = dbUrl;
+        } else if (matchDb && matchDb[1]) {
+          dbUrl = matchDb[1].trim();
           process.env["DATABASE_URL"] = dbUrl;
         }
       }

@@ -190,6 +190,90 @@ async function resolveCartItemStock(
  * Reads full cart items from Supabase cart_items joined with products.
  */
 async function getCartItemsFromDb(cartId: string): Promise<CartItemData[]> {
+  interface CartItemJoinRow {
+    id: string;
+    product_id: string | null;
+    product_slug: string | null;
+    size: string | null;
+    color: string | null;
+    quantity: number;
+    unit_price: number | null;
+    products: {
+      id: string;
+      slug: string;
+      name: string;
+      price: number;
+      stock: unknown;
+      colors: unknown;
+      images: string[] | null;
+    } | null;
+  }
+
+  const sql = getDb();
+  if (sql) {
+    try {
+      const rows = await sql<CartItemJoinRow[]>`
+        SELECT
+          ci.id,
+          ci.product_id,
+          ci.variant_id,
+          ci.product_slug,
+          ci.size,
+          ci.color,
+          ci.quantity,
+          ci.unit_price,
+          json_build_object(
+            'id', p.id,
+            'slug', p.slug,
+            'name', p.name,
+            'price', p.price,
+            'stock', p.stock,
+            'colors', p.colors,
+            'images', p.images
+          ) as products
+        FROM public.cart_items ci
+        LEFT JOIN public.products p ON p.id = ci.product_id OR p.slug = ci.product_slug
+        WHERE ci.cart_id = ${cartId}
+        ORDER BY ci.added_at ASC
+      `;
+      if (rows) {
+        return await Promise.all(
+          rows.map(async (row) => {
+            const prod = row.products;
+            const sizeKey = row.size || "M";
+            const parsedStock = parseStockMap(prod?.stock);
+            const maxStock = prod?.id
+              ? await resolveCartItemStock(prod.id, prod.stock, sizeKey, row.color || undefined)
+              : (parsedStock[sizeKey] ?? 0);
+            const qty = Math.max(1, Math.min(row.quantity, maxStock > 0 ? maxStock : row.quantity));
+            const rawColors = Array.isArray(prod?.colors) ? prod.colors : [];
+            const availableColors = rawColors
+              .map((c) =>
+                typeof c === "object" && c && "name" in c ? String((c as { name: unknown }).name) : "",
+              )
+              .filter(Boolean);
+
+            return {
+              id: row.id,
+              slug: row.product_slug || prod?.slug || "",
+              size: (row.size as Size) || "M",
+              color: row.color || "Default",
+              qty,
+              name: prod?.name || "Apparel Item",
+              price: row.unit_price || prod?.price || 0,
+              image: prod?.images?.[0] ? resolveProductAsset(prod.images[0]) : null,
+              maxStock,
+              availableColors: availableColors.length > 0 ? availableColors : undefined,
+              sizeStock: Object.keys(parsedStock).length > 0 ? parsedStock : undefined,
+            };
+          }),
+        );
+      }
+    } catch (err) {
+      console.warn("[Cart] Direct SQL error, trying PostgREST fallback:", err);
+    }
+  }
+
   const { data: items, error } = await supabaseAdmin
     .from("cart_items")
     .select(
@@ -219,25 +303,6 @@ async function getCartItemsFromDb(cartId: string): Promise<CartItemData[]> {
   if (error || !items) {
     console.error("[Cart] Error fetching cart items:", error);
     return [];
-  }
-
-  interface CartItemJoinRow {
-    id: string;
-    product_id: string | null;
-    product_slug: string | null;
-    size: string | null;
-    color: string | null;
-    quantity: number;
-    unit_price: number | null;
-    products: {
-      id: string;
-      slug: string;
-      name: string;
-      price: number;
-      stock: unknown;
-      colors: unknown;
-      images: string[] | null;
-    } | null;
   }
 
   return await Promise.all(
@@ -277,6 +342,24 @@ async function getCartItemsFromDb(cartId: string): Promise<CartItemData[]> {
  * Reads wishlist slugs from Supabase wishlist_items.
  */
 async function getWishlistFromDb(wishlistId: string): Promise<string[]> {
+  const sql = getDb();
+  if (sql) {
+    try {
+      const rows = await sql<{ slug: string | null; product_id: string }[]>`
+        SELECT p.slug, wi.product_id
+        FROM public.wishlist_items wi
+        LEFT JOIN public.products p ON p.id = wi.product_id
+        WHERE wi.wishlist_id = ${wishlistId}
+        ORDER BY wi.added_at ASC
+      `;
+      if (rows) {
+        return rows.map((r) => r.slug || r.product_id).filter(Boolean);
+      }
+    } catch (err) {
+      console.warn("[Wishlist] Direct SQL error, trying PostgREST fallback:", err);
+    }
+  }
+
   const { data: items, error } = await supabaseAdmin
     .from("wishlist_items")
     .select(
@@ -313,6 +396,65 @@ export const syncCartServerFn = createServerFn({ method: "POST" })
 
     const cartId = await getOrCreateActiveCart(auth.customerUuid, auth.id);
     const wishlistId = await getOrCreateWishlist(auth.customerUuid, auth.id);
+
+    const sql = getDb();
+    if (sql) {
+      if (data.guestCart && data.guestCart.length > 0) {
+        for (const item of data.guestCart) {
+          if (!item.slug || item.qty <= 0) continue;
+          try {
+            const [prod] = await sql<{ id: string; slug: string; price: number; stock: unknown }[]>`
+              SELECT id, slug, price, stock FROM public.products WHERE slug = ${item.slug} AND is_published = true LIMIT 1
+            `;
+            if (!prod) continue;
+            const available = await resolveCartItemStock(prod.id, prod.stock, item.size, item.color);
+            if (available <= 0) continue;
+
+            const [existing] = await sql<{ id: string; quantity: number }[]>`
+              SELECT id, quantity FROM public.cart_items
+              WHERE cart_id = ${cartId} AND product_id = ${prod.id} AND size = ${item.size} AND color = ${item.color}
+              LIMIT 1
+            `;
+            if (existing) {
+              const newQty = Math.min(existing.quantity + item.qty, available);
+              await sql`
+                UPDATE public.cart_items SET quantity = ${newQty}, unit_price = ${prod.price}, updated_at = now()
+                WHERE id = ${existing.id}
+              `;
+            } else {
+              const qty = Math.min(item.qty, available);
+              await sql`
+                INSERT INTO public.cart_items (cart_id, product_id, product_slug, size, color, quantity, unit_price, updated_at)
+                VALUES (${cartId}, ${prod.id}, ${prod.slug}, ${item.size}, ${item.color}, ${qty}, ${prod.price}, now())
+              `;
+            }
+          } catch {}
+        }
+      }
+
+      if (data.guestWishlist && data.guestWishlist.length > 0) {
+        for (const slug of data.guestWishlist) {
+          try {
+            const [prod] = await sql<{ id: string }[]>`
+              SELECT id FROM public.products WHERE slug = ${slug} LIMIT 1
+            `;
+            if (prod) {
+              await sql`
+                INSERT INTO public.wishlist_items (wishlist_id, product_id)
+                VALUES (${wishlistId}, ${prod.id})
+                ON CONFLICT (wishlist_id, product_id) DO NOTHING
+              `;
+            }
+          } catch {}
+        }
+      }
+
+      const [cartItems, wishItems] = await Promise.all([
+        getCartItemsFromDb(cartId),
+        getWishlistFromDb(wishlistId),
+      ]);
+      return { cart: cartItems, wishlist: wishItems };
+    }
 
     // Merge guest cart if items provided
     if (data.guestCart && data.guestCart.length > 0) {
@@ -409,6 +551,100 @@ export const updateCartItemServerFn = createServerFn({ method: "POST" })
     }
 
     const cartId = await getOrCreateActiveCart(auth.customerUuid, auth.id);
+
+    const sql = getDb();
+    if (sql) {
+      if (data.action === "clear") {
+        await sql`DELETE FROM public.cart_items WHERE cart_id = ${cartId}`;
+        return { success: true, cart: [] };
+      }
+
+      if (data.action === "add" && data.item) {
+        const item = data.item;
+        const [prod] = await sql<{ id: string; slug: string; price: number; stock: unknown }[]>`
+          SELECT id, slug, price, stock FROM public.products WHERE slug = ${item.slug} AND is_published = true LIMIT 1
+        `;
+        if (!prod) throw new Error("Product unavailable.");
+        const available = await resolveCartItemStock(prod.id, prod.stock, item.size, item.color);
+        if (available <= 0) throw new Error("Item is out of stock in this size.");
+
+        const [existing] = await sql<{ id: string; quantity: number }[]>`
+          SELECT id, quantity FROM public.cart_items
+          WHERE cart_id = ${cartId} AND product_id = ${prod.id} AND size = ${item.size} AND color = ${item.color}
+          LIMIT 1
+        `;
+        if (existing) {
+          const newQty = Math.min(existing.quantity + item.qty, available);
+          await sql`
+            UPDATE public.cart_items SET quantity = ${newQty}, unit_price = ${prod.price}, updated_at = now()
+            WHERE id = ${existing.id}
+          `;
+        } else {
+          const qty = Math.min(item.qty, available);
+          await sql`
+            INSERT INTO public.cart_items (cart_id, product_id, product_slug, size, color, quantity, unit_price, updated_at)
+            VALUES (${cartId}, ${prod.id}, ${prod.slug}, ${item.size}, ${item.color}, ${qty}, ${prod.price}, now())
+          `;
+        }
+      } else if (data.action === "setQty" && data.item) {
+        const item = data.item;
+        const [prod] = await sql<{ id: string; stock: unknown }[]>`
+          SELECT id, stock FROM public.products WHERE slug = ${item.slug} LIMIT 1
+        `;
+        const available = prod?.id ? await resolveCartItemStock(prod.id, prod.stock, item.size, item.color) : 0;
+        const clampedQty = Math.max(1, Math.min(item.qty, available > 0 ? available : item.qty));
+        await sql`
+          UPDATE public.cart_items SET quantity = ${clampedQty}, updated_at = now()
+          WHERE cart_id = ${cartId} AND size = ${item.size} AND color = ${item.color}
+            AND (${item.id ? sql`id = ${item.id}` : sql`product_slug = ${item.slug}`})
+        `;
+      } else if (data.action === "remove" && data.item) {
+        const item = data.item;
+        await sql`
+          DELETE FROM public.cart_items
+          WHERE cart_id = ${cartId} AND size = ${item.size} AND color = ${item.color}
+            AND (${item.id ? sql`id = ${item.id}` : sql`product_slug = ${item.slug}`})
+        `;
+      } else if (data.action === "updateVariant" && data.item) {
+        const item = data.item;
+        const [prod] = await sql<{ id: string; price: number; stock: unknown }[]>`
+          SELECT id, price, stock FROM public.products WHERE slug = ${item.slug} AND is_published = true LIMIT 1
+        `;
+        if (prod) {
+          const prevSize = data.prevSize || item.size;
+          const prevColor = data.prevColor || item.color;
+          const available = await resolveCartItemStock(prod.id, prod.stock, item.size, item.color);
+          const safeQty = Math.max(1, Math.min(item.qty, available > 0 ? available : item.qty));
+
+          const [sourceRow] = await sql<{ id: string; quantity: number }[]>`
+            SELECT id, quantity FROM public.cart_items
+            WHERE cart_id = ${cartId} AND product_id = ${prod.id} AND size = ${prevSize} AND color = ${prevColor}
+            LIMIT 1
+          `;
+          const [targetRow] = await sql<{ id: string; quantity: number }[]>`
+            SELECT id, quantity FROM public.cart_items
+            WHERE cart_id = ${cartId} AND product_id = ${prod.id} AND size = ${item.size} AND color = ${item.color}
+            LIMIT 1
+          `;
+          if (targetRow && sourceRow && targetRow.id !== sourceRow.id) {
+            const mergedQty = Math.min(targetRow.quantity + safeQty, available > 0 ? available : targetRow.quantity + safeQty);
+            await sql`
+              UPDATE public.cart_items SET quantity = ${mergedQty}, unit_price = ${prod.price}, updated_at = now()
+              WHERE id = ${targetRow.id}
+            `;
+            await sql`DELETE FROM public.cart_items WHERE id = ${sourceRow.id}`;
+          } else if (sourceRow) {
+            await sql`
+              UPDATE public.cart_items SET size = ${item.size}, color = ${item.color}, quantity = ${safeQty}, unit_price = ${prod.price}, updated_at = now()
+              WHERE id = ${sourceRow.id}
+            `;
+          }
+        }
+      }
+
+      const updated = await getCartItemsFromDb(cartId);
+      return { success: true, cart: updated };
+    }
 
     if (data.action === "clear") {
       await supabaseAdmin.from("cart_items").delete().eq("cart_id", cartId);
@@ -580,6 +816,38 @@ export const toggleWishlistServerFn = createServerFn({ method: "POST" })
     }
 
     const wishlistId = await getOrCreateWishlist(auth.customerUuid, auth.id);
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [prod] = await sql<{ id: string }[]>`
+          SELECT id FROM public.products WHERE slug = ${data.productSlug} LIMIT 1
+        `;
+        if (!prod) {
+          const current = await getWishlistFromDb(wishlistId);
+          return { success: false, wishlist: current };
+        }
+        const [existing] = await sql<{ id: string }[]>`
+          SELECT id FROM public.wishlist_items WHERE wishlist_id = ${wishlistId} AND product_id = ${prod.id} LIMIT 1
+        `;
+        let inWishlist: boolean;
+        if (existing) {
+          await sql`DELETE FROM public.wishlist_items WHERE id = ${existing.id}`;
+          inWishlist = false;
+        } else {
+          await sql`
+            INSERT INTO public.wishlist_items (wishlist_id, product_id)
+            VALUES (${wishlistId}, ${prod.id})
+            ON CONFLICT (wishlist_id, product_id) DO NOTHING
+          `;
+          inWishlist = true;
+        }
+        const updated = await getWishlistFromDb(wishlistId);
+        return { success: true, wishlist: updated };
+      } catch (err) {
+        console.warn("[Wishlist] Direct SQL toggle notice:", err);
+      }
+    }
 
     const { data: prod } = await supabaseAdmin
       .from("products")

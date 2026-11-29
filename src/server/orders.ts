@@ -95,6 +95,37 @@ async function getServerSessionUser(): Promise<{
       // Continue to Supabase check
     }
 
+    // Try public GoTrue auth lookup with publishable key before falling back to supabaseAdmin
+    const supabaseUrl = (
+      process.env["SUPABASE_URL"] ||
+      process.env["VITE_SUPABASE_URL"] ||
+      ""
+    ).replace(/\/+$/, "");
+    const apiKey = (
+      process.env["SUPABASE_PUBLISHABLE_KEY"] ||
+      process.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ||
+      process.env["SUPABASE_SERVICE_ROLE_KEY"] ||
+      ""
+    ).trim();
+
+    if (supabaseUrl && apiKey) {
+      const res = await fetch(`${supabaseUrl}/auth/v1/user`, {
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (res.ok) {
+        const user = (await res.json()) as { id?: string; email?: string | null };
+        if (user?.id) {
+          return {
+            id: user.id,
+            email: user.email || undefined,
+          };
+        }
+      }
+    }
+
     const {
       data: { user },
       error,
@@ -144,20 +175,17 @@ async function calculateOrderTotals(cart: CheckoutCartItemInput[], couponCode: s
   await releaseExpiredInventoryReservations(false);
 
   const uniqueSlugs = [...new Set(cart.map((item) => item.slug).filter(Boolean))];
-  const { data: dbProducts, error: prodBatchErr } = await supabaseAdmin
-    .from("products")
-    .select("id, slug, name, price, stock, is_published, images")
-    .in("slug", uniqueSlugs)
-    .eq("is_published", true);
+  const sql = getDb();
 
-  if (prodBatchErr) {
-    throw new Error("Could not load products for checkout right now. Please try again.");
-  }
-
-  const productBySlug = new Map((dbProducts || []).map((p) => [p.slug, p]));
-  const productIds = (dbProducts || []).map((p) => p.id);
-
-  // Batch fetch variants and inventory across all cart products cleanly in parallel
+  let dbProducts: Array<{
+    id: string;
+    slug: string;
+    name: string;
+    price: number;
+    stock: Json;
+    is_published: boolean | null;
+    images: string[] | null;
+  }> = [];
   const variantsByProductId = new Map<
     string,
     Array<{ id: string; size: string; color: string | null; stock_quantity: number | null }>
@@ -167,33 +195,112 @@ async function calculateOrderTotals(cart: CheckoutCartItemInput[], couponCode: s
     { stock_quantity: number | null; reserved_quantity: number | null }
   >();
 
-  if (productIds.length > 0) {
-    const [{ data: allVariants }, { data: allInv }] = await Promise.all([
-      supabaseAdmin
-        .from("product_variants")
-        .select("id, product_id, size, color, stock_quantity")
-        .in("product_id", productIds),
-      supabaseAdmin
-        .from("inventory")
-        .select("variant_id, stock_quantity, reserved_quantity")
-        .in("product_id", productIds),
-    ]);
+  if (sql) {
+    try {
+      const prods = uniqueSlugs.length
+        ? await sql<typeof dbProducts>`
+            SELECT id, slug, name, price, stock, is_published, images
+            FROM public.products
+            WHERE slug = ANY(${uniqueSlugs}) AND is_published = true
+          `
+        : [];
+      dbProducts = Array.from(prods || []);
+      const productIds = dbProducts.map((p) => p.id);
+      if (productIds.length > 0) {
+        const [allVariants, allInv] = await Promise.all([
+          sql<
+            Array<{
+              id: string;
+              product_id: string | null;
+              size: string;
+              color: string | null;
+              stock_quantity: number | null;
+            }>
+          >`
+            SELECT id, product_id, size, color, stock_quantity
+            FROM public.product_variants
+            WHERE product_id = ANY(${productIds})
+          `,
+          sql<
+            Array<{
+              variant_id: string | null;
+              stock_quantity: number | null;
+              reserved_quantity: number | null;
+            }>
+          >`
+            SELECT variant_id, stock_quantity, reserved_quantity
+            FROM public.inventory
+            WHERE product_id = ANY(${productIds})
+          `,
+        ]);
 
-    for (const v of allVariants || []) {
-      if (!v.product_id) continue;
-      const list = variantsByProductId.get(v.product_id) || [];
-      list.push(v);
-      variantsByProductId.set(v.product_id, list);
-    }
+        for (const v of allVariants || []) {
+          if (!v.product_id) continue;
+          const list = variantsByProductId.get(v.product_id) || [];
+          list.push(v);
+          variantsByProductId.set(v.product_id, list);
+        }
 
-    for (const inv of allInv || []) {
-      if (!inv.variant_id) continue;
-      inventoryByVariantId.set(inv.variant_id, {
-        stock_quantity: inv.stock_quantity,
-        reserved_quantity: inv.reserved_quantity,
-      });
+        for (const inv of allInv || []) {
+          if (!inv.variant_id) continue;
+          inventoryByVariantId.set(inv.variant_id, {
+            stock_quantity: inv.stock_quantity,
+            reserved_quantity: inv.reserved_quantity,
+          });
+        }
+      }
+    } catch (dbErr) {
+      console.warn("[Checkout Totals] Direct DB notice, falling back to REST:", dbErr);
+      dbProducts = [];
+      variantsByProductId.clear();
+      inventoryByVariantId.clear();
     }
   }
+
+  if (dbProducts.length === 0 && !sql) {
+    const { data: restProducts, error: prodBatchErr } = await supabaseAdmin
+      .from("products")
+      .select("id, slug, name, price, stock, is_published, images")
+      .in("slug", uniqueSlugs)
+      .eq("is_published", true);
+
+    if (prodBatchErr) {
+      throw new Error("Could not load products for checkout right now. Please try again.");
+    }
+
+    dbProducts = restProducts || [];
+    const productIds = dbProducts.map((p) => p.id);
+
+    if (productIds.length > 0) {
+      const [{ data: allVariants }, { data: allInv }] = await Promise.all([
+        supabaseAdmin
+          .from("product_variants")
+          .select("id, product_id, size, color, stock_quantity")
+          .in("product_id", productIds),
+        supabaseAdmin
+          .from("inventory")
+          .select("variant_id, stock_quantity, reserved_quantity")
+          .in("product_id", productIds),
+      ]);
+
+      for (const v of allVariants || []) {
+        if (!v.product_id) continue;
+        const list = variantsByProductId.get(v.product_id) || [];
+        list.push(v);
+        variantsByProductId.set(v.product_id, list);
+      }
+
+      for (const inv of allInv || []) {
+        if (!inv.variant_id) continue;
+        inventoryByVariantId.set(inv.variant_id, {
+          stock_quantity: inv.stock_quantity,
+          reserved_quantity: inv.reserved_quantity,
+        });
+      }
+    }
+  }
+
+  const productBySlug = new Map(dbProducts.map((p) => [p.slug, p]));
 
   for (const item of cart) {
     const dbProd = productBySlug.get(item.slug);
@@ -255,21 +362,53 @@ async function calculateOrderTotals(cart: CheckoutCartItemInput[], couponCode: s
   const cleanCode = couponCode?.trim().toUpperCase() || null;
 
   if (cleanCode) {
-    const { data: couponRow, error: couponErr } = await supabaseAdmin
-      .from("coupons")
-      .select("*")
-      .ilike("code", cleanCode)
-      .eq("is_active", true)
-      .maybeSingle();
+    let couponRow: {
+      code: string;
+      discount_type: string;
+      discount_value: number;
+      min_order_value: number | null;
+      max_discount: number | null;
+      expires_at: string | null;
+      usage_limit: number | null;
+      times_used: number | null;
+    } | null = null;
 
-    if (couponErr) {
-      await logStructuredServerError({
-        source: "checkout",
-        action: "load_coupon",
-        targetId: cleanCode,
-        error: couponErr,
-      });
-      throw new Error("Could not verify coupon code right now. Please try again.");
+    if (sql) {
+      try {
+        const [row] = await sql<Array<NonNullable<typeof couponRow>>>`
+          SELECT code, discount_type, discount_value, min_order_value, max_discount, expires_at, usage_limit, times_used
+          FROM public.coupons
+          WHERE upper(code) = ${cleanCode} AND is_active = true
+          LIMIT 1
+        `;
+        couponRow = row || null;
+      } catch (couponErr) {
+        await logStructuredServerError({
+          source: "checkout",
+          action: "load_coupon",
+          targetId: cleanCode,
+          error: couponErr,
+        });
+        throw new Error("Could not verify coupon code right now. Please try again.");
+      }
+    } else {
+      const { data: restCoupon, error: couponErr } = await supabaseAdmin
+        .from("coupons")
+        .select("*")
+        .ilike("code", cleanCode)
+        .eq("is_active", true)
+        .maybeSingle();
+
+      if (couponErr) {
+        await logStructuredServerError({
+          source: "checkout",
+          action: "load_coupon",
+          targetId: cleanCode,
+          error: couponErr,
+        });
+        throw new Error("Could not verify coupon code right now. Please try again.");
+      }
+      couponRow = restCoupon;
     }
 
     if (!couponRow) {
@@ -336,26 +475,64 @@ export const validateCouponServerFn = createServerFn({ method: "POST" })
       };
     }
 
-    const { data: couponRow, error } = await supabaseAdmin
-      .from("coupons")
-      .select("*")
-      .ilike("code", cleanCode)
-      .eq("is_active", true)
-      .maybeSingle();
+    let couponRow: {
+      code: string;
+      discount_type: string;
+      discount_value: number;
+      min_order_value: number | null;
+      max_discount: number | null;
+      expires_at: string | null;
+      usage_limit: number | null;
+      times_used: number | null;
+    } | null = null;
 
-    if (error) {
-      await logStructuredServerError({
-        source: "checkout",
-        action: "validate_coupon",
-        targetId: cleanCode,
-        error,
-      });
-      return {
-        valid: false as const,
-        code: cleanCode,
-        rule: null,
-        message: "Unable to verify coupon right now. Please try again.",
-      };
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [row] = await sql<Array<NonNullable<typeof couponRow>>>`
+          SELECT code, discount_type, discount_value, min_order_value, max_discount, expires_at, usage_limit, times_used
+          FROM public.coupons
+          WHERE upper(code) = ${cleanCode} AND is_active = true
+          LIMIT 1
+        `;
+        couponRow = row || null;
+      } catch (err) {
+        await logStructuredServerError({
+          source: "checkout",
+          action: "validate_coupon",
+          targetId: cleanCode,
+          error: err,
+        });
+        return {
+          valid: false as const,
+          code: cleanCode,
+          rule: null,
+          message: "Unable to verify coupon right now. Please try again.",
+        };
+      }
+    } else {
+      const { data: restCoupon, error } = await supabaseAdmin
+        .from("coupons")
+        .select("*")
+        .ilike("code", cleanCode)
+        .eq("is_active", true)
+        .maybeSingle();
+
+      if (error) {
+        await logStructuredServerError({
+          source: "checkout",
+          action: "validate_coupon",
+          targetId: cleanCode,
+          error,
+        });
+        return {
+          valid: false as const,
+          code: cleanCode,
+          rule: null,
+          message: "Unable to verify coupon right now. Please try again.",
+        };
+      }
+      couponRow = restCoupon;
     }
 
     if (!couponRow) {
@@ -470,21 +647,37 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
     const verifiedUserEmail = (tokenAuth?.email ?? headerAuth?.email)?.toLowerCase().trim() || null;
     let customerUuid: string | null = tokenAuth?.customerUuid ?? null;
 
+    const sql = getDb();
+
     if (!customerUuid && verifiedUserId) {
-      const { data: c } = await supabaseAdmin
-        .from("customers")
-        .select("id")
-        .eq("auth_provider_uid", verifiedUserId)
-        .maybeSingle();
-      if (c) customerUuid = c.id;
+      if (sql) {
+        const [c] = await sql<{ id: string }[]>`
+          SELECT id FROM public.customers WHERE auth_provider_uid = ${verifiedUserId} LIMIT 1
+        `.catch(() => []);
+        if (c) customerUuid = c.id;
+      } else {
+        const { data: c } = await supabaseAdmin
+          .from("customers")
+          .select("id")
+          .eq("auth_provider_uid", verifiedUserId)
+          .maybeSingle();
+        if (c) customerUuid = c.id;
+      }
     }
     if (!customerUuid && verifiedUserId && verifiedUserEmail) {
-      const { data: c } = await supabaseAdmin
-        .from("customers")
-        .select("id")
-        .ilike("email", verifiedUserEmail)
-        .maybeSingle();
-      if (c) customerUuid = c.id;
+      if (sql) {
+        const [c] = await sql<{ id: string }[]>`
+          SELECT id FROM public.customers WHERE lower(email) = ${verifiedUserEmail} LIMIT 1
+        `.catch(() => []);
+        if (c) customerUuid = c.id;
+      } else {
+        const { data: c } = await supabaseAdmin
+          .from("customers")
+          .select("id")
+          .ilike("email", verifiedUserEmail)
+          .maybeSingle();
+        if (c) customerUuid = c.id;
+      }
     }
 
     // 3. Server-side price calculation directly from Supabase database (integer paise)
@@ -508,15 +701,40 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
 
     // 3b. Idempotency check to block duplicate order creation on double-click or retry
     if (cleanIdemKey) {
-      const { data: existingOrder } = await supabaseAdmin
-        .from("orders")
-        .select(
-          "id, order_number, status, payment_method, payment_status, total, razorpay_order_id, awb_number, courier_partner",
-        )
-        .filter("shipping->>idempotencyKey", "eq", cleanIdemKey)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      type ExistingOrderIdemRow = {
+        id: string;
+        order_number: string | null;
+        status: string;
+        payment_method: string | null;
+        payment_status: string | null;
+        total: number;
+        razorpay_order_id: string | null;
+        awb_number: string | null;
+        courier_partner: string | null;
+      };
+      let existingOrder: ExistingOrderIdemRow | null = null;
+      if (sql) {
+        const [row] = await sql<ExistingOrderIdemRow[]>`
+          SELECT id, order_number, status, payment_method, payment_status, total,
+                 razorpay_order_id, awb_number, courier_partner
+          FROM public.orders
+          WHERE shipping->>'idempotencyKey' = ${cleanIdemKey}
+          ORDER BY created_at DESC
+          LIMIT 1
+        `.catch(() => []);
+        existingOrder = row || null;
+      } else {
+        const { data: restExisting } = await supabaseAdmin
+          .from("orders")
+          .select(
+            "id, order_number, status, payment_method, payment_status, total, razorpay_order_id, awb_number, courier_partner",
+          )
+          .filter("shipping->>idempotencyKey", "eq", cleanIdemKey)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        existingOrder = restExisting;
+      }
 
       if (existingOrder) {
         if (existingOrder.payment_status === "paid") {
@@ -589,161 +807,316 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
 
     const orderNumber = generateOrderNumber();
 
-    // 5. Insert order into Supabase
-    const { data: order, error: orderErr } = await supabaseAdmin
-      .from("orders")
-      .insert({
-        user_id: verifiedUserId,
-        customer_id: customerUuid,
-        order_number: orderNumber,
-        customer_name: customer.name.trim(),
-        customer_email: customer.email.trim(),
-        customer_phone: customer.phone.replace(/\D/g, ""),
-        items: itemsWithDetails as unknown as Json,
-        subtotal,
-        discount,
-        shipping_fee: shippingFee,
-        taxes,
-        total,
-        status: paymentMethod === "cod" ? "confirmed" : "pending_payment",
-        payment_method: paymentMethod,
-        payment_status: "pending",
-        shipment_status: "unfulfilled",
-        shipping: {
-          address: customer.address.trim(),
-          ...(customer.landmark?.trim() ? { landmark: customer.landmark.trim() } : {}),
-          city: customer.city.trim(),
-          state: customer.state.trim(),
-          pincode: customer.pin.trim(),
-          country: "India",
-          checkoutMode,
-          ...(cleanIdemKey ? { idempotencyKey: cleanIdemKey } : {}),
-        } as unknown as Json,
-      })
-      .select("id")
-      .single();
-
-    if (orderErr || !order) {
-      await logStructuredServerError({
-        source: "checkout",
-        action: "create_order",
-        targetId: orderNumber,
-        actorEmail: customer.email.trim(),
-        error: orderErr || new Error("Order insert returned null"),
-        context: { checkoutMode, paymentMethod, total },
-      });
-      throw new Error("Failed to create order record. Please try again.");
-    }
-
-    const orderId = order.id;
-
-    // 6. Insert line items into order_items with product_id & variant_id
-    const orderItemsToInsert = itemsWithDetails.map((item) => ({
-      order_id: orderId,
-      product_id: item.productId || null,
-      variant_id: item.variantId || null,
-      product_slug: item.slug,
-      name: item.name,
-      size: item.size,
-      color: item.color,
-      price: item.price,
-      qty: item.qty,
-      image: item.image,
-    }));
-    const { error: itemsErr } = await supabaseAdmin.from("order_items").insert(orderItemsToInsert);
-    if (itemsErr) {
-      await supabaseAdmin.from("orders").delete().eq("id", orderId);
-      throw new Error("Failed to record order items. Please try again.");
-    }
-
-    // 7. Insert immutable order address snapshot into order_addresses
-    const { error: oaErr } = await supabaseAdmin.from("order_addresses").insert({
-      order_id: orderId,
-      address_type: "shipping",
-      full_name: customer.name.trim(),
-      phone: customer.phone.replace(/\D/g, ""),
-      email: customer.email.trim(),
-      address_line1: customer.address.trim(),
-      address_line2: customer.landmark?.trim() || null,
-      city: customer.city.trim(),
-      state: customer.state.trim(),
-      postal_code: customer.pin.trim(),
-      country: "India",
-    });
-    if (oaErr) {
-      await supabaseAdmin.from("orders").delete().eq("id", orderId);
-      throw new Error("Failed to record delivery address. Please try again.");
-    }
-
-    // Also write to shipping_addresses for backwards compatibility
-    const { error: saErr } = await supabaseAdmin.from("shipping_addresses").insert({
-      order_id: orderId,
-      user_id: verifiedUserId,
-      full_name: customer.name.trim(),
-      phone: customer.phone.replace(/\D/g, ""),
-      email: customer.email.trim(),
-      address_line1: customer.address.trim(),
-      address_line2: customer.landmark?.trim() || null,
+    const shippingJson = {
+      address: customer.address.trim(),
+      ...(customer.landmark?.trim() ? { landmark: customer.landmark.trim() } : {}),
       city: customer.city.trim(),
       state: customer.state.trim(),
       pincode: customer.pin.trim(),
       country: "India",
-    });
-    if (saErr) {
-      console.warn("[Shipping Address Snapshot] Write warning:", saErr.message);
-    }
+      checkoutMode,
+      ...(cleanIdemKey ? { idempotencyKey: cleanIdemKey } : {}),
+    } as unknown as Json;
 
-    // Save to customer account address book strictly when authenticated, requested, and non-duplicate
-    if (
-      verifiedUserId &&
+    const validCustUuid =
       customerUuid &&
-      !customer.selectedAddressId &&
-      customer.saveAddress !== false
-    ) {
-      try {
-        const cleanPhone = customer.phone.replace(/\D/g, "").slice(-10);
-        const cleanLine1 = customer.address.trim();
-        const cleanPin = customer.pin.trim();
-        const { data: existingDup } = await supabaseAdmin
-          .from("customer_addresses")
-          .select("id")
-          .eq("customer_id", customerUuid)
-          .eq("postal_code", cleanPin)
-          .ilike("address_line1", cleanLine1)
-          .limit(1)
-          .maybeSingle();
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(customerUuid)
+        ? customerUuid
+        : null;
 
-        if (!existingDup) {
-          await supabaseAdmin.from("customer_addresses").insert({
-            customer_id: customerUuid,
-            customer_auth_uid: verifiedUserId,
-            address_type: "shipping",
-            is_default: false,
-            full_name: customer.name.trim(),
-            phone: cleanPhone,
-            address_line1: cleanLine1,
-            address_line2: customer.landmark?.trim() || null,
-            city: customer.city.trim(),
-            state: customer.state.trim(),
-            postal_code: cleanPin,
-            country: "India",
-          });
-        }
-      } catch (addrErr) {
-        console.warn("[Customer Address Book] Note: could not save address:", addrErr);
+    const removeOrderById = async (targetOrderId: string) => {
+      if (sql) {
+        await sql`DELETE FROM public.orders WHERE id = ${targetOrderId}::uuid`.catch(() => {});
+      } else {
+        await supabaseAdmin.from("orders").delete().eq("id", targetOrderId);
       }
-    }
+    };
 
-    // 8. Order status history audit trail
-    await supabaseAdmin.from("order_status_history").insert({
-      order_id: orderId,
-      status: paymentMethod === "cod" ? "confirmed" : "pending_payment",
-      comment:
-        paymentMethod === "cod"
-          ? "Order placed and confirmed with Cash on Delivery (COD)"
-          : "Order created; awaiting Razorpay payment confirmation",
-      changed_by: verifiedUserId || "customer",
-    });
+    // 5. Insert order into Supabase
+    let orderId = "";
+    if (sql) {
+      try {
+        const [insertedOrder] = await sql<{ id: string }[]>`
+          INSERT INTO public.orders (
+            user_id, customer_id, order_number, customer_name, customer_email, customer_phone,
+            items, subtotal, discount, shipping_fee, taxes, total,
+            status, payment_method, payment_status, shipment_status, shipping
+          ) VALUES (
+            ${verifiedUserId},
+            ${validCustUuid ? sql`${validCustUuid}::uuid` : null},
+            ${orderNumber},
+            ${customer.name.trim()},
+            ${customer.email.trim()},
+            ${customer.phone.replace(/\D/g, "")},
+            ${sql.json(itemsWithDetails as unknown as Json)},
+            ${subtotal},
+            ${discount},
+            ${shippingFee},
+            ${taxes},
+            ${total},
+            ${paymentMethod === "cod" ? "confirmed" : "pending_payment"},
+            ${paymentMethod},
+            'pending',
+            'unfulfilled',
+            ${sql.json(shippingJson)}
+          ) RETURNING id
+        `;
+        if (!insertedOrder?.id) {
+          throw new Error("Order insert returned null");
+        }
+        orderId = insertedOrder.id;
+      } catch (orderErr) {
+        await logStructuredServerError({
+          source: "checkout",
+          action: "create_order",
+          targetId: orderNumber,
+          actorEmail: customer.email.trim(),
+          error: orderErr,
+          context: { checkoutMode, paymentMethod, total },
+        });
+        throw new Error("Failed to create order record. Please try again.");
+      }
+
+      // 6. Insert line items into order_items
+      try {
+        for (const item of itemsWithDetails) {
+          await sql`
+            INSERT INTO public.order_items (
+              order_id, product_id, variant_id, product_slug, name, size, color, price, qty, image
+            ) VALUES (
+              ${orderId}::uuid,
+              ${item.productId ? sql`${item.productId}::uuid` : null},
+              ${item.variantId ? sql`${item.variantId}::uuid` : null},
+              ${item.slug},
+              ${item.name},
+              ${item.size},
+              ${item.color},
+              ${item.price},
+              ${item.qty},
+              ${item.image}
+            )
+          `;
+        }
+      } catch {
+        await removeOrderById(orderId);
+        throw new Error("Failed to record order items. Please try again.");
+      }
+
+      // 7. Insert immutable order address snapshot into order_addresses & shipping_addresses
+      try {
+        await sql`
+          INSERT INTO public.order_addresses (
+            order_id, address_type, full_name, phone, email, address_line1, address_line2, city, state, postal_code, country
+          ) VALUES (
+            ${orderId}::uuid, 'shipping', ${customer.name.trim()}, ${customer.phone.replace(/\D/g, "")},
+            ${customer.email.trim()}, ${customer.address.trim()}, ${customer.landmark?.trim() || null},
+            ${customer.city.trim()}, ${customer.state.trim()}, ${customer.pin.trim()}, 'India'
+          )
+        `;
+      } catch {
+        await removeOrderById(orderId);
+        throw new Error("Failed to record delivery address. Please try again.");
+      }
+
+      await sql`
+        INSERT INTO public.shipping_addresses (
+          order_id, user_id, full_name, phone, email, address_line1, address_line2, city, state, pincode, country
+        ) VALUES (
+          ${orderId}::uuid, ${verifiedUserId}, ${customer.name.trim()}, ${customer.phone.replace(/\D/g, "")},
+          ${customer.email.trim()}, ${customer.address.trim()}, ${customer.landmark?.trim() || null},
+          ${customer.city.trim()}, ${customer.state.trim()}, ${customer.pin.trim()}, 'India'
+        )
+      `.catch((saErr) => {
+        console.warn("[Shipping Address Snapshot] Write warning:", saErr);
+      });
+
+      if (verifiedUserId && validCustUuid && !customer.selectedAddressId && customer.saveAddress !== false) {
+        try {
+          const cleanPhone = customer.phone.replace(/\D/g, "").slice(-10);
+          const cleanLine1 = customer.address.trim();
+          const cleanPin = customer.pin.trim();
+          const [existingDup] = await sql<{ id: string }[]>`
+            SELECT id FROM public.customer_addresses
+            WHERE customer_id = ${validCustUuid}::uuid
+              AND postal_code = ${cleanPin}
+              AND lower(address_line1) = lower(${cleanLine1})
+            LIMIT 1
+          `;
+          if (!existingDup) {
+            await sql`
+              INSERT INTO public.customer_addresses (
+                customer_id, customer_auth_uid, address_type, is_default, full_name, phone, address_line1, address_line2, city, state, postal_code, country
+              ) VALUES (
+                ${validCustUuid}::uuid, ${verifiedUserId}, 'shipping', false, ${customer.name.trim()},
+                ${cleanPhone}, ${cleanLine1}, ${customer.landmark?.trim() || null},
+                ${customer.city.trim()}, ${customer.state.trim()}, ${cleanPin}, 'India'
+              )
+            `;
+          }
+        } catch (addrErr) {
+          console.warn("[Customer Address Book] Note: could not save address:", addrErr);
+        }
+      }
+
+      // 8. Order status history audit trail
+      await sql`
+        INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
+        VALUES (
+          ${orderId}::uuid,
+          ${paymentMethod === "cod" ? "confirmed" : "pending_payment"},
+          ${paymentMethod === "cod"
+            ? "Order placed and confirmed with Cash on Delivery (COD)"
+            : "Order created; awaiting Razorpay payment confirmation"},
+          ${verifiedUserId || "customer"}
+        )
+      `.catch(() => {});
+    } else {
+      const { data: order, error: orderErr } = await supabaseAdmin
+        .from("orders")
+        .insert({
+          user_id: verifiedUserId,
+          customer_id: customerUuid,
+          order_number: orderNumber,
+          customer_name: customer.name.trim(),
+          customer_email: customer.email.trim(),
+          customer_phone: customer.phone.replace(/\D/g, ""),
+          items: itemsWithDetails as unknown as Json,
+          subtotal,
+          discount,
+          shipping_fee: shippingFee,
+          taxes,
+          total,
+          status: paymentMethod === "cod" ? "confirmed" : "pending_payment",
+          payment_method: paymentMethod,
+          payment_status: "pending",
+          shipment_status: "unfulfilled",
+          shipping: shippingJson,
+        })
+        .select("id")
+        .single();
+
+      if (orderErr || !order) {
+        await logStructuredServerError({
+          source: "checkout",
+          action: "create_order",
+          targetId: orderNumber,
+          actorEmail: customer.email.trim(),
+          error: orderErr || new Error("Order insert returned null"),
+          context: { checkoutMode, paymentMethod, total },
+        });
+        throw new Error("Failed to create order record. Please try again.");
+      }
+
+      orderId = order.id;
+
+      // 6. Insert line items into order_items with product_id & variant_id
+      const orderItemsToInsert = itemsWithDetails.map((item) => ({
+        order_id: orderId,
+        product_id: item.productId || null,
+        variant_id: item.variantId || null,
+        product_slug: item.slug,
+        name: item.name,
+        size: item.size,
+        color: item.color,
+        price: item.price,
+        qty: item.qty,
+        image: item.image,
+      }));
+      const { error: itemsErr } = await supabaseAdmin.from("order_items").insert(orderItemsToInsert);
+      if (itemsErr) {
+        await supabaseAdmin.from("orders").delete().eq("id", orderId);
+        throw new Error("Failed to record order items. Please try again.");
+      }
+
+      // 7. Insert immutable order address snapshot into order_addresses
+      const { error: oaErr } = await supabaseAdmin.from("order_addresses").insert({
+        order_id: orderId,
+        address_type: "shipping",
+        full_name: customer.name.trim(),
+        phone: customer.phone.replace(/\D/g, ""),
+        email: customer.email.trim(),
+        address_line1: customer.address.trim(),
+        address_line2: customer.landmark?.trim() || null,
+        city: customer.city.trim(),
+        state: customer.state.trim(),
+        postal_code: customer.pin.trim(),
+        country: "India",
+      });
+      if (oaErr) {
+        await supabaseAdmin.from("orders").delete().eq("id", orderId);
+        throw new Error("Failed to record delivery address. Please try again.");
+      }
+
+      // Also write to shipping_addresses for backwards compatibility
+      const { error: saErr } = await supabaseAdmin.from("shipping_addresses").insert({
+        order_id: orderId,
+        user_id: verifiedUserId,
+        full_name: customer.name.trim(),
+        phone: customer.phone.replace(/\D/g, ""),
+        email: customer.email.trim(),
+        address_line1: customer.address.trim(),
+        address_line2: customer.landmark?.trim() || null,
+        city: customer.city.trim(),
+        state: customer.state.trim(),
+        pincode: customer.pin.trim(),
+        country: "India",
+      });
+      if (saErr) {
+        console.warn("[Shipping Address Snapshot] Write warning:", saErr.message);
+      }
+
+      // Save to customer account address book strictly when authenticated, requested, and non-duplicate
+      if (
+        verifiedUserId &&
+        customerUuid &&
+        !customer.selectedAddressId &&
+        customer.saveAddress !== false
+      ) {
+        try {
+          const cleanPhone = customer.phone.replace(/\D/g, "").slice(-10);
+          const cleanLine1 = customer.address.trim();
+          const cleanPin = customer.pin.trim();
+          const { data: existingDup } = await supabaseAdmin
+            .from("customer_addresses")
+            .select("id")
+            .eq("customer_id", customerUuid)
+            .eq("postal_code", cleanPin)
+            .ilike("address_line1", cleanLine1)
+            .limit(1)
+            .maybeSingle();
+
+          if (!existingDup) {
+            await supabaseAdmin.from("customer_addresses").insert({
+              customer_id: customerUuid,
+              customer_auth_uid: verifiedUserId,
+              address_type: "shipping",
+              is_default: false,
+              full_name: customer.name.trim(),
+              phone: cleanPhone,
+              address_line1: cleanLine1,
+              address_line2: customer.landmark?.trim() || null,
+              city: customer.city.trim(),
+              state: customer.state.trim(),
+              postal_code: cleanPin,
+              country: "India",
+            });
+          }
+        } catch (addrErr) {
+          console.warn("[Customer Address Book] Note: could not save address:", addrErr);
+        }
+      }
+
+      // 8. Order status history audit trail
+      await supabaseAdmin.from("order_status_history").insert({
+        order_id: orderId,
+        status: paymentMethod === "cod" ? "confirmed" : "pending_payment",
+        comment:
+          paymentMethod === "cod"
+            ? "Order placed and confirmed with Cash on Delivery (COD)"
+            : "Order created; awaiting Razorpay payment confirmation",
+        changed_by: verifiedUserId || "customer",
+      });
+    }
 
     // 9. Atomic inventory reservation / deduction
     const inventoryItems = itemsWithDetails.map((item) => ({
@@ -759,7 +1132,7 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
     if (paymentMethod === "online") {
       const reserveRes = await reserveOrderInventory(orderId, inventoryItems);
       if (!reserveRes.success) {
-        await supabaseAdmin.from("orders").delete().eq("id", orderId);
+        await removeOrderById(orderId);
         throw new Error(reserveRes.error || "Failed to reserve inventory for this order.");
       }
     } else {
@@ -771,7 +1144,7 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
         verifiedUserId,
       );
       if (!commitRes.success) {
-        await supabaseAdmin.from("orders").delete().eq("id", orderId);
+        await removeOrderById(orderId);
         throw new Error(
           commitRes.error || "Insufficient stock available to place this Cash on Delivery order.",
         );
@@ -782,7 +1155,6 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
     let redeemedCouponId: string | null = null;
     if (coupon && discount > 0) {
       const cleanCouponCode = coupon.trim().toUpperCase();
-      const sql = getDb();
       if (sql) {
         const [claimed] = await sql<{ id: string }[]>`
           UPDATE public.coupons
@@ -795,7 +1167,7 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
         `;
         if (!claimed) {
           if (paymentMethod === "online") await releaseOrderInventoryReservations(orderId);
-          await supabaseAdmin.from("orders").delete().eq("id", orderId);
+          await removeOrderById(orderId);
           throw new Error(
             `Coupon code "${cleanCouponCode}" has expired or reached its usage limit.`,
           );
@@ -811,7 +1183,7 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
 
         if (!cp || (cp.usage_limit && (cp.times_used || 0) >= cp.usage_limit)) {
           if (paymentMethod === "online") await releaseOrderInventoryReservations(orderId);
-          await supabaseAdmin.from("orders").delete().eq("id", orderId);
+          await removeOrderById(orderId);
           throw new Error(`Coupon code "${cleanCouponCode}" is no longer available.`);
         }
 
@@ -827,12 +1199,19 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
 
       if (redeemedCouponId) {
         try {
-          await supabaseAdmin.from("coupon_redemptions").insert({
-            coupon_id: redeemedCouponId,
-            customer_id: customerUuid,
-            order_id: orderId,
-            discount_amount: discount,
-          });
+          if (sql) {
+            await sql`
+              INSERT INTO public.coupon_redemptions (coupon_id, customer_id, order_id, discount_amount)
+              VALUES (${redeemedCouponId}::uuid, ${validCustUuid ? sql`${validCustUuid}::uuid` : null}, ${orderId}::uuid, ${discount})
+            `;
+          } else {
+            await supabaseAdmin.from("coupon_redemptions").insert({
+              coupon_id: redeemedCouponId,
+              customer_id: customerUuid,
+              order_id: orderId,
+              discount_amount: discount,
+            });
+          }
         } catch (crErr) {
           console.warn("[Coupon Redemptions] Log note:", crErr);
         }
@@ -842,13 +1221,21 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
     // 11. Handle Payment Method
     if (paymentMethod === "online") {
       const razorpayKeyId = getRazorpayKeyId();
-
-      if (!isRazorpayConfigured() || !razorpayKeyId) {
+      const rollbackOnlineInit = async () => {
         await releaseOrderInventoryReservations(orderId);
         if (redeemedCouponId) {
-          await supabaseAdmin.from("coupon_redemptions").delete().eq("order_id", orderId);
+          if (sql) {
+            await sql`UPDATE public.coupons SET times_used = GREATEST(0, times_used - 1) WHERE id = ${redeemedCouponId}::uuid`.catch(() => {});
+            await sql`DELETE FROM public.coupon_redemptions WHERE order_id = ${orderId}::uuid`.catch(() => {});
+          } else {
+            await supabaseAdmin.from("coupon_redemptions").delete().eq("order_id", orderId);
+          }
         }
-        await supabaseAdmin.from("orders").delete().eq("id", orderId);
+        await removeOrderById(orderId);
+      };
+
+      if (!isRazorpayConfigured() || !razorpayKeyId) {
+        await rollbackOnlineInit();
         throw new Error(
           "Online payment is temporarily unavailable. Please select Cash on Delivery or contact store support.",
         );
@@ -875,53 +1262,59 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
           error: rzpRes.error || "Razorpay initialization failed",
           context: { orderId, totalPaise, checkoutMode },
         });
-        // Rollback pending order, coupon redemption, and release reserved stock if Razorpay initialization fails
-        await releaseOrderInventoryReservations(orderId);
-        if (redeemedCouponId) {
-          const sql = getDb();
-          if (sql) {
-            await sql`UPDATE public.coupons SET times_used = GREATEST(0, times_used - 1) WHERE id = ${redeemedCouponId}::uuid`;
-          }
-          await supabaseAdmin.from("coupon_redemptions").delete().eq("order_id", orderId);
-        }
-        await supabaseAdmin.from("orders").delete().eq("id", orderId);
+        await rollbackOnlineInit();
         throw new Error(rzpRes.error || "Failed to initialize payment gateway checkout.");
       }
 
-      // Record Razorpay order ID
-      const { error: ordRzpErr } = await supabaseAdmin
-        .from("orders")
-        .update({
-          razorpay_order_id: rzpRes.order.id,
-          payment_status: "pending",
-        })
-        .eq("id", orderId);
-      if (ordRzpErr) {
-        await releaseOrderInventoryReservations(orderId);
-        if (redeemedCouponId) {
-          const sql = getDb();
-          if (sql) {
-            await sql`UPDATE public.coupons SET times_used = GREATEST(0, times_used - 1) WHERE id = ${redeemedCouponId}::uuid`;
-          }
-          await supabaseAdmin.from("coupon_redemptions").delete().eq("order_id", orderId);
+      // Record Razorpay order ID & initial pending payment ledger
+      if (sql) {
+        try {
+          await sql`
+            UPDATE public.orders
+            SET razorpay_order_id = ${rzpRes.order.id}, payment_status = 'pending'
+            WHERE id = ${orderId}::uuid
+          `;
+        } catch {
+          await rollbackOnlineInit();
+          throw new Error("Failed to bind payment order reference. Please retry checkout.");
         }
-        await supabaseAdmin.from("orders").delete().eq("id", orderId);
-        throw new Error("Failed to bind payment order reference. Please retry checkout.");
-      }
 
-      const { error: pmtInsErr } = await supabaseAdmin.from("payments").insert({
-        order_id: orderId,
-        user_id: verifiedUserId,
-        gateway: "razorpay",
-        payment_method: "online",
-        razorpay_order_id: rzpRes.order.id,
-        amount: total,
-        amount_paise: totalPaise,
-        currency: "INR",
-        status: "pending",
-      });
-      if (pmtInsErr) {
-        console.warn("[Payments Ledger] Initial pending payment write notice:", pmtInsErr.message);
+        await sql`
+          INSERT INTO public.payments (
+            order_id, user_id, gateway, payment_method, razorpay_order_id, amount, amount_paise, currency, status
+          ) VALUES (
+            ${orderId}::uuid, ${verifiedUserId}, 'razorpay', 'online', ${rzpRes.order.id}, ${total}, ${totalPaise}, 'INR', 'pending'
+          )
+        `.catch((pmtErr) => {
+          console.warn("[Payments Ledger] Initial pending payment write notice:", pmtErr);
+        });
+      } else {
+        const { error: ordRzpErr } = await supabaseAdmin
+          .from("orders")
+          .update({
+            razorpay_order_id: rzpRes.order.id,
+            payment_status: "pending",
+          })
+          .eq("id", orderId);
+        if (ordRzpErr) {
+          await rollbackOnlineInit();
+          throw new Error("Failed to bind payment order reference. Please retry checkout.");
+        }
+
+        const { error: pmtInsErr } = await supabaseAdmin.from("payments").insert({
+          order_id: orderId,
+          user_id: verifiedUserId,
+          gateway: "razorpay",
+          payment_method: "online",
+          razorpay_order_id: rzpRes.order.id,
+          amount: total,
+          amount_paise: totalPaise,
+          currency: "INR",
+          status: "pending",
+        });
+        if (pmtInsErr) {
+          console.warn("[Payments Ledger] Initial pending payment write notice:", pmtInsErr.message);
+        }
       }
 
       return {
@@ -997,17 +1390,24 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
     const authUser =
       (await getAuthenticatedCustomerId(data.authToken)) || (await getServerSessionUser());
     const verifiedUserId = authUser ? authUser.id : null;
+    const sql = getDb();
 
-    const { data: ownerCheckOrder } = await supabaseAdmin
-      .from("orders")
-      .select("user_id")
-      .eq("id", data.orderId)
-      .maybeSingle();
+    let ownerCheckUserId: string | null = null;
+    if (sql) {
+      const [row] = await sql<{ user_id: string | null }[]>`
+        SELECT user_id FROM public.orders WHERE id = ${data.orderId}::uuid LIMIT 1
+      `.catch(() => []);
+      ownerCheckUserId = row?.user_id || null;
+    } else {
+      const { data: ownerCheckOrder } = await supabaseAdmin
+        .from("orders")
+        .select("user_id")
+        .eq("id", data.orderId)
+        .maybeSingle();
+      ownerCheckUserId = ownerCheckOrder?.user_id || null;
+    }
 
-    if (
-      ownerCheckOrder?.user_id &&
-      (!verifiedUserId || ownerCheckOrder.user_id !== verifiedUserId)
-    ) {
+    if (ownerCheckUserId && (!verifiedUserId || ownerCheckUserId !== verifiedUserId)) {
       throw new Error("Unauthorized: This order belongs to another account.");
     }
 
@@ -1025,13 +1425,36 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
     }
 
     // 3. Fetch order details to create prepaid shipment via ShipMaxx360
-    const { data: order } = await supabaseAdmin
-      .from("orders")
-      .select(
-        "id, order_number, customer_name, customer_email, customer_phone, items, total, shipping, user_id",
-      )
-      .eq("id", data.orderId)
-      .single();
+    type VerifyOrderRow = {
+      id: string;
+      order_number: string | null;
+      customer_name: string | null;
+      customer_email: string | null;
+      customer_phone: string | null;
+      items: Json;
+      total: number;
+      shipping: Json;
+      user_id: string | null;
+    };
+    let order: VerifyOrderRow | null = null;
+    if (sql) {
+      const [row] = await sql<VerifyOrderRow[]>`
+        SELECT id, order_number, customer_name, customer_email, customer_phone, items, total, shipping, user_id
+        FROM public.orders
+        WHERE id = ${data.orderId}::uuid
+        LIMIT 1
+      `.catch(() => []);
+      order = row || null;
+    } else {
+      const { data: restOrder } = await supabaseAdmin
+        .from("orders")
+        .select(
+          "id, order_number, customer_name, customer_email, customer_phone, items, total, shipping, user_id",
+        )
+        .eq("id", data.orderId)
+        .single();
+      order = restOrder;
+    }
 
     if (order) {
       const address =
@@ -1051,7 +1474,6 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
           price: number;
         }>) || [];
 
-      // Automatically book prepaid consignment with ShipMaxx360
       await createShipMaxxShipment({
         orderId: order.id,
         orderNumber: order.order_number || `CVH-${order.id.slice(0, 8)}`,
@@ -1072,26 +1494,44 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
         paymentMode: "prepaid",
       });
 
-      // Record status transition in order_status_history
-      await supabaseAdmin.from("order_status_history").insert({
-        order_id: order.id,
-        status: "confirmed",
-        comment: "Payment captured and order confirmed via Razorpay",
-        changed_by: "razorpay",
-      });
+      if (sql) {
+        await sql`
+          INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
+          VALUES (${order.id}::uuid, 'confirmed', 'Payment captured and order confirmed via Razorpay', 'razorpay')
+        `.catch(() => {});
 
-      // Insert customer notification if authenticated
-      if (order.user_id) {
-        try {
-          await supabaseAdmin.from("notifications").insert({
-            customer_auth_uid: order.user_id,
-            title: "Payment Confirmed",
-            message: `Your payment for order #${order.order_number || order.id.slice(0, 8)} has been verified. We are preparing your shipment.`,
-            type: "order",
-            link: "/account",
-          });
-        } catch (notifErr) {
-          console.warn("[Notification] Could not insert:", notifErr);
+        if (order.user_id) {
+          await sql`
+            INSERT INTO public.notifications (customer_auth_uid, title, message, type, link)
+            VALUES (
+              ${order.user_id},
+              'Payment Confirmed',
+              ${`Your payment for order #${order.order_number || order.id.slice(0, 8)} has been verified. We are preparing your shipment.`},
+              'order',
+              '/account'
+            )
+          `.catch(() => {});
+        }
+      } else {
+        await supabaseAdmin.from("order_status_history").insert({
+          order_id: order.id,
+          status: "confirmed",
+          comment: "Payment captured and order confirmed via Razorpay",
+          changed_by: "razorpay",
+        });
+
+        if (order.user_id) {
+          try {
+            await supabaseAdmin.from("notifications").insert({
+              customer_auth_uid: order.user_id,
+              title: "Payment Confirmed",
+              message: `Your payment for order #${order.order_number || order.id.slice(0, 8)} has been verified. We are preparing your shipment.`,
+              type: "order",
+              link: "/account",
+            });
+          } catch (notifErr) {
+            console.warn("[Notification] Could not insert:", notifErr);
+          }
         }
       }
     }
@@ -1119,12 +1559,33 @@ export const abandonPendingOnlineOrderServerFn = createServerFn({ method: "POST"
     if (!data.orderId) return { released: false };
     const authUser =
       (await getAuthenticatedCustomerId(data.authToken)) || (await getServerSessionUser());
+    const sql = getDb();
 
-    const { data: order } = await supabaseAdmin
-      .from("orders")
-      .select("id, user_id, status, payment_method, payment_status, razorpay_order_id")
-      .eq("id", data.orderId)
-      .maybeSingle();
+    type AbandonOrderRow = {
+      id: string;
+      user_id: string | null;
+      status: string;
+      payment_method: string | null;
+      payment_status: string | null;
+      razorpay_order_id: string | null;
+    };
+    let order: AbandonOrderRow | null = null;
+    if (sql) {
+      const [row] = await sql<AbandonOrderRow[]>`
+        SELECT id, user_id, status, payment_method, payment_status, razorpay_order_id
+        FROM public.orders
+        WHERE id = ${data.orderId}::uuid
+        LIMIT 1
+      `.catch(() => []);
+      order = row || null;
+    } else {
+      const { data: restOrder } = await supabaseAdmin
+        .from("orders")
+        .select("id, user_id, status, payment_method, payment_status, razorpay_order_id")
+        .eq("id", data.orderId)
+        .maybeSingle();
+      order = restOrder;
+    }
 
     if (!order) return { released: false };
     if (order.user_id && (!authUser || authUser.id !== order.user_id)) {
@@ -1146,6 +1607,40 @@ export const abandonPendingOnlineOrderServerFn = createServerFn({ method: "POST"
     }
 
     await releaseOrderInventoryReservations(order.id);
+
+    if (sql) {
+      const [redemption] = await sql<{ id: string; coupon_id: string }[]>`
+        SELECT id, coupon_id FROM public.coupon_redemptions WHERE order_id = ${order.id}::uuid LIMIT 1
+      `.catch(() => []);
+      if (redemption) {
+        await sql`
+          UPDATE public.coupons SET times_used = GREATEST(0, COALESCE(times_used, 0) - 1)
+          WHERE id = ${redemption.coupon_id}::uuid
+        `.catch(() => {});
+        await sql`
+          DELETE FROM public.coupon_redemptions WHERE id = ${redemption.id}::uuid
+        `.catch(() => {});
+      }
+
+      await sql`
+        UPDATE public.payments SET status = 'failed', updated_at = now()
+        WHERE order_id = ${order.id}::uuid AND status = 'pending'
+      `.catch(() => {});
+      await sql`
+        UPDATE public.orders SET status = 'cancelled', payment_status = 'failed', updated_at = now()
+        WHERE id = ${order.id}::uuid AND status = 'pending_payment'
+      `.catch(() => {});
+      await sql`
+        INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
+        VALUES (
+          ${order.id}::uuid,
+          'cancelled',
+          ${data.reason?.trim() || "Online payment failed or cancelled before completion. Stock reservation released."},
+          ${authUser?.id || "customer_checkout"}
+        )
+      `.catch(() => {});
+      return { released: true };
+    }
 
     const { data: redemption } = await supabaseAdmin
       .from("coupon_redemptions")

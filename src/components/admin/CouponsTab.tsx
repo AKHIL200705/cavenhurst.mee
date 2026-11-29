@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { formatINR } from "@/lib/pricing";
-import { Plus, Trash2, X } from "lucide-react";
+import { Plus, Edit2, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { saveAdminCouponServerFn, deleteAdminCouponServerFn } from "@/server/admin";
 
@@ -27,6 +27,7 @@ interface CouponsTabProps {
 
 export function CouponsTab({ coupons, loading, authToken, onRefresh }: CouponsTabProps) {
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingCouponId, setEditingCouponId] = useState<string | null>(null);
   const [code, setCode] = useState("");
   const [discountType, setDiscountType] = useState<"percentage" | "fixed">("percentage");
   const [discountValue, setDiscountValue] = useState("10");
@@ -35,6 +36,30 @@ export function CouponsTab({ coupons, loading, authToken, onRefresh }: CouponsTa
   const [usageLimit, setUsageLimit] = useState("");
   const [isActive, setIsActive] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+
+  const openCreateModal = () => {
+    setEditingCouponId(null);
+    setCode("");
+    setDiscountType("percentage");
+    setDiscountValue("10");
+    setMinOrderValue("1500");
+    setMaxDiscount("");
+    setUsageLimit("");
+    setIsActive(true);
+    setShowAddModal(true);
+  };
+
+  const openEditModal = (c: AdminCouponItem) => {
+    setEditingCouponId(c.id);
+    setCode(c.code);
+    setDiscountType(c.discount_type);
+    setDiscountValue(String(c.discount_value));
+    setMinOrderValue(String(c.min_order_value ?? 0));
+    setMaxDiscount(c.max_discount != null ? String(c.max_discount) : "");
+    setUsageLimit(c.usage_limit != null ? String(c.usage_limit) : "");
+    setIsActive(c.is_active);
+    setShowAddModal(true);
+  };
 
   const handleCreateCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,6 +74,7 @@ export function CouponsTab({ coupons, loading, authToken, onRefresh }: CouponsTa
         data: {
           authToken,
           coupon: {
+            id: editingCouponId || undefined,
             code: code.trim().toUpperCase(),
             discount_type: discountType,
             discount_value: Number(discountValue) || 0,
@@ -60,12 +86,13 @@ export function CouponsTab({ coupons, loading, authToken, onRefresh }: CouponsTa
         },
       });
 
-      toast.success("Coupon created successfully.");
+      toast.success(editingCouponId ? "Coupon updated successfully." : "Coupon created successfully.");
       setShowAddModal(false);
+      setEditingCouponId(null);
       setCode("");
       onRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to create coupon");
+      toast.error(err instanceof Error ? err.message : "Failed to save coupon");
     } finally {
       setSubmitting(false);
     }
@@ -100,7 +127,7 @@ export function CouponsTab({ coupons, loading, authToken, onRefresh }: CouponsTa
           </p>
         </div>
         <button
-          onClick={() => setShowAddModal(true)}
+          onClick={openCreateModal}
           className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-xs font-bold text-primary-foreground hover:opacity-90 transition shadow"
         >
           <Plus className="h-4 w-4" /> Create Coupon
@@ -169,9 +196,18 @@ export function CouponsTab({ coupons, loading, authToken, onRefresh }: CouponsTa
 
             <div className="flex items-center justify-end gap-2 border-t border-border/50 pt-3 mt-4">
               <button
+                onClick={() => openEditModal(c)}
+                className="text-muted-foreground hover:text-white p-1 text-xs transition"
+                title="Edit coupon"
+                aria-label={`Edit coupon ${c.code}`}
+              >
+                <Edit2 className="h-4 w-4" />
+              </button>
+              <button
                 onClick={() => handleDelete(c.id)}
                 className="text-muted-foreground hover:text-white p-1 text-xs transition"
                 title="Delete coupon"
+                aria-label={`Delete coupon ${c.code}`}
               >
                 <Trash2 className="h-4 w-4 text-white" />
               </button>
@@ -180,7 +216,7 @@ export function CouponsTab({ coupons, loading, authToken, onRefresh }: CouponsTa
         ))}
       </div>
 
-      {/* Create Coupon Modal */}
+      {/* Create / Edit Coupon Modal */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
           <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-2xl space-y-4">
@@ -190,7 +226,7 @@ export function CouponsTab({ coupons, loading, authToken, onRefresh }: CouponsTa
                   DISCOUNT CAMPAIGN
                 </span>
                 <h3 className="font-heading text-lg sm:text-xl font-bold uppercase tracking-tight text-foreground">
-                  Create Promotional Coupon
+                  {editingCouponId ? "Edit Promotional Coupon" : "Create Promotional Coupon"}
                 </h3>
               </div>
               <button
@@ -305,7 +341,11 @@ export function CouponsTab({ coupons, loading, authToken, onRefresh }: CouponsTa
                   disabled={submitting}
                   className="rounded-md bg-primary px-5 py-2 font-bold text-primary-foreground hover:opacity-90 transition disabled:opacity-50"
                 >
-                  {submitting ? "Saving..." : "Create Coupon"}
+                  {submitting
+                    ? "Saving..."
+                    : editingCouponId
+                      ? "Save Changes"
+                      : "Create Coupon"}
                 </button>
               </div>
             </form>

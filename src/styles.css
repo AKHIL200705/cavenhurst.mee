@@ -207,7 +207,7 @@
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 @keyframes page-reveal-nav {
@@ -217,14 +217,14 @@
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 .page-transition {
-  animation: page-reveal 260ms var(--ease-store) both;
+  animation: page-reveal 260ms var(--ease-store) backwards;
 }
 .page-transition-nav {
-  animation: page-reveal-nav 280ms var(--ease-store) both;
+  animation: page-reveal-nav 280ms var(--ease-store) backwards;
 }
 .cv-auto {
   content-visibility: auto;

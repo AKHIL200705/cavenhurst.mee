@@ -18,6 +18,26 @@ export const getCustomerAddressesServerFn = createServerFn({ method: "POST" })
       return [];
     }
 
+    const sql = getDb();
+    if (sql) {
+      try {
+        const custUuid =
+          auth.customerUuid &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(auth.customerUuid)
+            ? auth.customerUuid
+            : null;
+        const rows = await sql`
+          SELECT * FROM public.customer_addresses
+          WHERE customer_auth_uid = ${auth.id}
+             OR (${custUuid ? sql`customer_id = ${custUuid}::uuid` : sql`false`})
+          ORDER BY is_default DESC, created_at DESC
+        `;
+        return Array.from(rows || []);
+      } catch (dbErr) {
+        console.warn("[Customer Addresses] Direct DB notice, falling back to REST:", dbErr);
+      }
+    }
+
     const { data: addresses, error } = await supabaseAdmin
       .from("customer_addresses")
       .select("*")
@@ -46,6 +66,27 @@ export const getCustomerOrdersServerFn = createServerFn({ method: "POST" })
     const auth = await getAuthenticatedCustomerId(data?.authToken);
     if (!auth) {
       return [];
+    }
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const custUuid =
+          auth.customerUuid &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(auth.customerUuid)
+            ? auth.customerUuid
+            : null;
+        const rows = await sql`
+          SELECT id, order_number, total, status, payment_status, shipment_status, awb_number, created_at, items
+          FROM public.orders
+          WHERE user_id = ${auth.id}
+             OR (${custUuid ? sql`customer_id = ${custUuid}::uuid` : sql`false`})
+          ORDER BY created_at DESC
+        `;
+        return Array.from(rows || []);
+      } catch (dbErr) {
+        console.warn("[Customer Orders] Direct DB notice, falling back to REST:", dbErr);
+      }
     }
 
     const orClauses: string[] = [];
@@ -104,6 +145,87 @@ export const saveCustomerAddressServerFn = createServerFn({ method: "POST" })
     }
 
     // Ensure customer UUID exists in public.customers
+    const sql = getDb();
+    if (sql) {
+      try {
+        let customerUuid =
+          auth.customerUuid &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(auth.customerUuid)
+            ? auth.customerUuid
+            : undefined;
+        if (!customerUuid) {
+          const [newCust] = await sql<{ id: string }[]>`
+            INSERT INTO public.customers (auth_provider_uid, full_name, email, phone, account_status, updated_at)
+            VALUES (${auth.id}, ${data.fullName.trim()}, ${auth.email || null}, ${data.phone.trim()}, 'active', now())
+            ON CONFLICT (auth_provider_uid) DO UPDATE SET
+              full_name = EXCLUDED.full_name,
+              phone = EXCLUDED.phone,
+              updated_at = now()
+            RETURNING id
+          `;
+          customerUuid = newCust?.id;
+        }
+
+        if (data.isDefault && customerUuid) {
+          await sql`
+            UPDATE public.customer_addresses
+            SET is_default = false, updated_at = now()
+            WHERE customer_id = ${customerUuid}::uuid OR customer_auth_uid = ${auth.id}
+          `;
+        } else if (data.isDefault) {
+          await sql`
+            UPDATE public.customer_addresses
+            SET is_default = false, updated_at = now()
+            WHERE customer_auth_uid = ${auth.id}
+          `;
+        }
+
+        if (data.id) {
+          await sql`
+            UPDATE public.customer_addresses
+            SET full_name = ${data.fullName.trim()},
+                phone = ${data.phone.trim()},
+                address_line1 = ${data.addressLine1.trim()},
+                address_line2 = ${data.addressLine2?.trim() || null},
+                city = ${data.city.trim()},
+                state = ${data.state.trim()},
+                postal_code = ${data.postalCode.trim()},
+                country = ${data.country?.trim() || "India"},
+                address_type = ${data.addressType || "shipping"},
+                is_default = ${Boolean(data.isDefault)},
+                updated_at = now()
+            WHERE id = ${data.id}::uuid
+              AND (customer_auth_uid = ${auth.id} OR (${customerUuid ? sql`customer_id = ${customerUuid}::uuid` : sql`false`}))
+          `;
+          return { success: true, id: data.id };
+        } else {
+          const [inserted] = await sql<{ id: string }[]>`
+            INSERT INTO public.customer_addresses (
+              customer_id, customer_auth_uid, full_name, phone, address_line1, address_line2,
+              city, state, postal_code, country, address_type, is_default
+            ) VALUES (
+              ${customerUuid ? sql`${customerUuid}::uuid` : null},
+              ${auth.id},
+              ${data.fullName.trim()},
+              ${data.phone.trim()},
+              ${data.addressLine1.trim()},
+              ${data.addressLine2?.trim() || null},
+              ${data.city.trim()},
+              ${data.state.trim()},
+              ${data.postalCode.trim()},
+              ${data.country?.trim() || "India"},
+              ${data.addressType || "shipping"},
+              ${Boolean(data.isDefault)}
+            ) RETURNING id
+          `;
+          if (!inserted) throw new Error("Failed to save customer address.");
+          return { success: true, id: inserted.id };
+        }
+      } catch (dbErr) {
+        console.warn("[Save Customer Address] Direct DB notice, falling back to REST:", dbErr);
+      }
+    }
+
     let customerUuid = auth.customerUuid;
     if (!customerUuid) {
       const { data: newCust } = await supabaseAdmin
@@ -191,6 +313,25 @@ export const deleteCustomerAddressServerFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await getAuthenticatedCustomerId(data.authToken);
     if (!auth) throw new Error("Authentication required.");
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const custUuid =
+          auth.customerUuid &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(auth.customerUuid)
+            ? auth.customerUuid
+            : null;
+        await sql`
+          DELETE FROM public.customer_addresses
+          WHERE id = ${data.addressId}::uuid
+            AND (customer_auth_uid = ${auth.id} OR (${custUuid ? sql`customer_id = ${custUuid}::uuid` : sql`false`}))
+        `;
+        return { success: true };
+      } catch (dbErr) {
+        console.warn("[Delete Customer Address] Direct DB notice, falling back to REST:", dbErr);
+      }
+    }
 
     const { error } = await supabaseAdmin
       .from("customer_addresses")
@@ -425,20 +566,40 @@ export const completeCustomerProfileServerFn = createServerFn({ method: "POST" }
     }
 
     // 3. Mirror into public.customers for seamless order and address book synchronization
-    try {
-      await supabaseAdmin.from("customers").upsert(
-        {
-          auth_provider_uid: auth.id,
-          full_name: trimmedName,
-          email: cleanEmail,
-          phone: normalizedPhone,
-          account_status: "active",
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "auth_provider_uid" },
-      );
-    } catch (custErr) {
-      console.warn("[completeCustomerProfile] customers sync notice:", custErr);
+    let customerMirrored = false;
+    if (sql) {
+      try {
+        await sql`
+          INSERT INTO public.customers (auth_provider_uid, full_name, email, phone, account_status, updated_at)
+          VALUES (${auth.id}, ${trimmedName}, ${cleanEmail}, ${normalizedPhone}, 'active', now())
+          ON CONFLICT (auth_provider_uid) DO UPDATE SET
+            full_name = EXCLUDED.full_name,
+            email = COALESCE(EXCLUDED.email, public.customers.email),
+            phone = EXCLUDED.phone,
+            account_status = 'active',
+            updated_at = now()
+        `;
+        customerMirrored = true;
+      } catch (custErr) {
+        console.warn("[completeCustomerProfile] SQL customers sync notice:", custErr);
+      }
+    }
+    if (!customerMirrored) {
+      try {
+        await supabaseAdmin.from("customers").upsert(
+          {
+            auth_provider_uid: auth.id,
+            full_name: trimmedName,
+            email: cleanEmail,
+            phone: normalizedPhone,
+            account_status: "active",
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "auth_provider_uid" },
+        );
+      } catch (custErr) {
+        console.warn("[completeCustomerProfile] customers sync notice:", custErr);
+      }
     }
 
     // 4. Update auth.users metadata if authenticated via Supabase GoTrue
@@ -811,6 +972,19 @@ export const submitContactMessageServerFn = createServerFn({ method: "POST" })
       throw new Error("Please enter valid name, email, and message details.");
     }
 
+    const sql = getDb();
+    if (sql) {
+      try {
+        await sql`
+          INSERT INTO public.contact_messages (user_id, name, email, message)
+          VALUES (${auth.id}, ${name}, ${email}, ${message})
+        `;
+        return { success: true };
+      } catch (dbErr) {
+        console.warn("[Contact Message] Direct DB notice, falling back to REST:", dbErr);
+      }
+    }
+
     const { error } = await supabaseAdmin.from("contact_messages").insert({
       user_id: auth.id,
       name,
@@ -835,6 +1009,22 @@ export const subscribeNewsletterServerFn = createServerFn({ method: "POST" })
     const email = data.email.trim().toLowerCase().slice(0, 255);
     if (!/^\S+@\S+\.\S+$/.test(email)) {
       throw new Error("Enter a valid email address.");
+    }
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        await sql`
+          INSERT INTO public.newsletter_subscribers (email, user_id)
+          VALUES (${email}, ${auth.id})
+          ON CONFLICT DO NOTHING
+        `;
+        return { success: true };
+      } catch (dbErr) {
+        const pgErr = dbErr as { code?: string };
+        if (pgErr?.code === "23505") return { success: true };
+        console.warn("[Newsletter] Direct DB notice, falling back to REST:", dbErr);
+      }
     }
 
     const { error } = await supabaseAdmin

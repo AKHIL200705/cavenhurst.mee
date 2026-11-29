@@ -43,7 +43,6 @@ import type {
   AdminInventoryMovement,
   AdminInventoryVariantRow,
 } from "@/components/admin/InventoryTab";
-import { PageTransition } from "@/components/ui/page-transition";
 import { DashboardSkeleton, TableSkeleton } from "@/components/ui/skeletons";
 import type { AdminPaymentItem } from "@/components/admin/PaymentsTab";
 import type { AdminShipmentItem } from "@/components/admin/ShipmentsTab";
@@ -262,6 +261,7 @@ function AdminDashboard() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cookieSessionVerifiedRef = useRef(false);
 
   // Data states
   const [overviewData, setOverviewData] = useState<OverviewData | null>(null);
@@ -318,7 +318,13 @@ function AdminDashboard() {
           ]);
           if (cookieCheck?.isAdmin) {
             clearTimeout(timeoutId);
-            if (explicitToken) setAuthToken(explicitToken);
+            if (explicitToken) {
+              cookieSessionVerifiedRef.current = false;
+              setAuthToken(explicitToken);
+            } else {
+              cookieSessionVerifiedRef.current = true;
+              setAuthToken(undefined);
+            }
             setIsAdmin(true);
             setAuthChecking(false);
             return;
@@ -326,6 +332,7 @@ function AdminDashboard() {
         } catch {
           // Fallback to candidate token checks
         }
+        cookieSessionVerifiedRef.current = false;
 
         if (sessionToken) candidateTokens.push(sessionToken);
 
@@ -405,28 +412,30 @@ function AdminDashboard() {
 
     try {
       let token = authToken;
-      if (!token && typeof window !== "undefined") {
-        const adminTok = localStorage.getItem("cavenhusrt_admin_token");
-        if (adminTok) token = adminTok;
-      }
-      if (!token && sessionToken) {
-        token = sessionToken;
-      }
-      if (!token) {
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
-        token = session?.access_token;
-      }
-      if (!token && typeof window !== "undefined") {
-        try {
-          const stored = localStorage.getItem("cavenhusrt_google_session");
-          if (stored) {
-            const parsed = JSON.parse(stored);
-            if (parsed?.sessionToken) token = parsed.sessionToken;
+      if (!token && !cookieSessionVerifiedRef.current) {
+        if (typeof window !== "undefined") {
+          const adminTok = localStorage.getItem("cavenhusrt_admin_token");
+          if (adminTok) token = adminTok;
+        }
+        if (!token && sessionToken) {
+          token = sessionToken;
+        }
+        if (!token) {
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
+          token = session?.access_token;
+        }
+        if (!token && typeof window !== "undefined") {
+          try {
+            const stored = localStorage.getItem("cavenhusrt_google_session");
+            if (stored) {
+              const parsed = JSON.parse(stored);
+              if (parsed?.sessionToken) token = parsed.sessionToken;
+            }
+          } catch {
+            /* ignore */
           }
-        } catch {
-          /* ignore */
         }
       }
 
@@ -684,6 +693,7 @@ function AdminDashboard() {
     } catch {
       /* ignore */
     }
+    cookieSessionVerifiedRef.current = false;
     await adminLogoutServerFn({}).catch(() => {});
     await signOut();
     setIsAdmin(false);
@@ -904,7 +914,7 @@ function AdminDashboard() {
                 )
               }
             >
-              <PageTransition transitionKey={activeTab}>
+              <div key={activeTab}>
                 {activeTab === "overview" &&
                   (overviewData ? (
                     <OverviewTab
@@ -1068,7 +1078,7 @@ function AdminDashboard() {
                     onRefresh={() => void loadActiveTabData()}
                   />
                 )}
-              </PageTransition>
+              </div>
             </Suspense>
           </div>
         </main>

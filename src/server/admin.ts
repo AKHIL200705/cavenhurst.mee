@@ -249,50 +249,62 @@ async function verifyAdminSession(providedToken?: string | undefined): Promise<A
     // Token is not an internal/Google token; try Supabase GoTrue verification next
   }
 
-  // 2. Cryptographically verify Supabase JWT via JWKS / GoTrue (never trust unverified base64 claims)
+  // 2. Direct Supabase GoTrue verification using publishable key (does not require service_role key)
+  try {
+    const supabaseUrl = (
+      process.env["SUPABASE_URL"] ||
+      process.env["VITE_SUPABASE_URL"] ||
+      ""
+    ).replace(/\/+$/, "");
+    const apiKey = (
+      process.env["SUPABASE_PUBLISHABLE_KEY"] ||
+      process.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ||
+      process.env["SUPABASE_SERVICE_ROLE_KEY"] ||
+      ""
+    ).trim();
+
+    if (supabaseUrl && apiKey) {
+      const res = await fetch(`${supabaseUrl}/auth/v1/user`, {
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (res.ok) {
+        const user = (await res.json()) as {
+          id: string;
+          email?: string | null;
+          email_confirmed_at?: string | null;
+          confirmed_at?: string | null;
+          app_metadata?: { provider?: string };
+        };
+        if (user && user.id) {
+          const emailConfirmed = Boolean(
+            user.email_confirmed_at ||
+            user.confirmed_at ||
+            user.app_metadata?.["provider"] === "google",
+          );
+          if (!emailConfirmed) {
+            throw new Error("Forbidden: Verified email required for administrator access.");
+          }
+          const verified = await resolveAuthorizedAdmin(user.id, user.email || null);
+          if (verified) return verified;
+        }
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("Forbidden:")) {
+      throw err;
+    }
+  }
+
+  // 3. Try claims verification via supabaseAdmin if available
   try {
     const { data: claimsData, error: claimsErr } = await supabaseAdmin.auth.getClaims(token);
     const claims = claimsData?.claims as
       { sub?: string; email?: string; app_metadata?: { provider?: string } } | undefined;
 
     if (!claimsErr && claims?.sub) {
-      const sql = getDb();
-      if (sql) {
-        try {
-          const [authUser] = await sql<
-            {
-              id: string;
-              email: string | null;
-              confirmed_at: string | null;
-              email_confirmed_at: string | null;
-              raw_app_meta_data: { provider?: string } | null;
-            }[]
-          >`
-            SELECT id, email, confirmed_at, email_confirmed_at, raw_app_meta_data
-            FROM auth.users
-            WHERE id = ${claims.sub}::uuid
-            LIMIT 1
-          `;
-          if (authUser) {
-            const emailConfirmed = Boolean(
-              authUser.email_confirmed_at ||
-              authUser.confirmed_at ||
-              authUser.raw_app_meta_data?.provider === "google",
-            );
-            if (!emailConfirmed) {
-              throw new Error("Forbidden: Verified email required for administrator access.");
-            }
-            const verified = await resolveAuthorizedAdmin(authUser.id, authUser.email);
-            if (verified) return verified;
-          }
-        } catch (directErr) {
-          if (directErr instanceof Error && directErr.message.startsWith("Forbidden:")) {
-            throw directErr;
-          }
-          console.warn("[Admin Auth] Direct verified auth.users lookup notice:", directErr);
-        }
-      }
-
       const verifiedFromClaims = await resolveAuthorizedAdmin(claims.sub, claims.email || null);
       if (verifiedFromClaims) return verifiedFromClaims;
     }
@@ -302,7 +314,7 @@ async function verifyAdminSession(providedToken?: string | undefined): Promise<A
     }
   }
 
-  // 3. Fallback to Supabase GoTrue HTTP verification
+  // 5. Fallback to Supabase GoTrue HTTP verification
   try {
     const {
       data: { user },
@@ -328,7 +340,6 @@ async function verifyAdminSession(providedToken?: string | undefined): Promise<A
     if (err instanceof Error && err.message.startsWith("Forbidden:")) {
       throw err;
     }
-    // GoTrue call rejected or failed
   }
 
   throw new Error("Forbidden: Access restricted to CAVENHUSRT administrators.");
@@ -345,6 +356,17 @@ async function recordAdminAuditLog(
   details: Record<string, unknown> = {},
 ) {
   try {
+    const sql = getDb();
+    if (sql) {
+      await sql`
+        INSERT INTO public.admin_audit_logs (
+          admin_user_id, admin_email, action, target_type, target_id, details
+        ) VALUES (
+          ${admin.userId}, ${admin.email}, ${action}, ${targetType}, ${targetId}, ${sql.json(details || {})}
+        )
+      `;
+      return;
+    }
     await supabaseAdmin.from("admin_audit_logs").insert({
       admin_user_id: admin.userId,
       admin_email: admin.email,
@@ -356,6 +378,62 @@ async function recordAdminAuditLog(
   } catch (err) {
     console.error("[Admin Audit Log] Failed to record:", err);
   }
+}
+
+const PG_CONNECTION_ERROR_CODES = new Set([
+  "ENOTFOUND",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "CONNECT_TIMEOUT",
+  "CONNECTION_CLOSED",
+  "CONNECTION_ENDED",
+  "CONNECTION_DESTROYED",
+]);
+
+function handleDirectDbWriteError(err: unknown, contextLabel: string): void {
+  const pgCode =
+    err && typeof err === "object" && "code" in err
+      ? String((err as { code?: unknown }).code || "")
+      : "";
+  const msg = err instanceof Error ? err.message : String(err || "");
+
+  if (
+    PG_CONNECTION_ERROR_CODES.has(pgCode) ||
+    /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|CONNECT_TIMEOUT/i.test(msg)
+  ) {
+    console.warn(`[${contextLabel}] Direct DB unavailable, falling back to Supabase client:`, err);
+    return;
+  }
+
+  if (pgCode === "23505") {
+    const detail =
+      err && typeof err === "object" && "detail" in err
+        ? String((err as { detail?: unknown }).detail || "")
+        : "";
+    throw new Error(
+      detail
+        ? `Duplicate value: ${detail}`
+        : "A record with this unique identifier already exists.",
+    );
+  }
+  if (pgCode === "23503") {
+    throw new Error(
+      "Operation blocked because this record references or is referenced by related records.",
+    );
+  }
+  if (pgCode === "23514") {
+    throw new Error(`Value rejected by database constraint: ${msg}`);
+  }
+  if (pgCode === "22P02") {
+    throw new Error("Invalid identifier or field format.");
+  }
+  if (err instanceof Error) {
+    throw err;
+  }
+  throw new Error(msg || "Database write failed.");
 }
 
 // -----------------------------------------------------------------------------
@@ -721,7 +799,7 @@ export const getAdminOverviewServerFn = createServerFn({ method: "POST" })
               v.size,
               p.name as product_name,
               p.slug as product_slug,
-              COALESCE(i.stock_quantity, v.stock, 0) as stock_quantity,
+              COALESCE(i.stock_quantity, v.stock_quantity, 0)::int as stock_quantity,
               COALESCE(i.safety_stock, 5) as safety_stock
             FROM public.product_variants v
             JOIN public.products p ON p.id = v.product_id
@@ -1372,6 +1450,7 @@ const ALLOWED_ADMIN_ORDER_TRANSITIONS: Record<string, string[]> = {
   confirmed: [
     "confirmed",
     "processing",
+    "packed",
     "shipped",
     "in_transit",
     "out_for_delivery",
@@ -1381,6 +1460,7 @@ const ALLOWED_ADMIN_ORDER_TRANSITIONS: Record<string, string[]> = {
   ],
   processing: [
     "processing",
+    "packed",
     "shipped",
     "in_transit",
     "out_for_delivery",
@@ -1388,12 +1468,43 @@ const ALLOWED_ADMIN_ORDER_TRANSITIONS: Record<string, string[]> = {
     "cancelled",
     "refunded",
   ],
-  shipped: ["shipped", "in_transit", "out_for_delivery", "delivered", "cancelled", "refunded"],
-  in_transit: ["in_transit", "out_for_delivery", "delivered", "cancelled", "refunded"],
-  out_for_delivery: ["out_for_delivery", "delivered", "cancelled", "refunded"],
+  packed: [
+    "packed",
+    "shipped",
+    "in_transit",
+    "out_for_delivery",
+    "delivered",
+    "cancelled",
+    "refunded",
+  ],
+  shipped: [
+    "shipped",
+    "in_transit",
+    "out_for_delivery",
+    "delivered",
+    "rto",
+    "cancelled",
+    "refunded",
+  ],
+  in_transit: [
+    "in_transit",
+    "out_for_delivery",
+    "delivered",
+    "rto",
+    "cancelled",
+    "refunded",
+  ],
+  out_for_delivery: [
+    "out_for_delivery",
+    "delivered",
+    "rto",
+    "cancelled",
+    "refunded",
+  ],
   delivered: ["delivered", "return_requested", "returned", "refunded"],
   return_requested: ["return_requested", "returned", "refunded", "delivered"],
   returned: ["returned", "refunded"],
+  rto: ["rto", "returned", "refunded", "cancelled"],
   cancelled: ["cancelled", "refunded"],
   refunded: ["refunded"],
 };
@@ -1411,6 +1522,110 @@ export const updateAdminOrderStatusServerFn = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [currentOrderData] = await sql<
+          {
+            id: string;
+            status: string;
+            shipment_status: string | null;
+            payment_method: string | null;
+            payment_status: string;
+            total: number;
+            items: unknown;
+            order_number: string | null;
+          }[]
+        >`
+          SELECT id, status, shipment_status, payment_method, payment_status, total, items, order_number
+          FROM orders
+          WHERE id = ${data.orderId}
+          LIMIT 1
+        `;
+
+        if (!currentOrderData) {
+          throw new Error("Order not found");
+        }
+
+        const currentOrder = {
+          ...currentOrderData,
+          payment_method: currentOrderData.payment_method || "online",
+        };
+
+        // Order lifecycle transition validation
+        const allowedTargets = ALLOWED_ADMIN_ORDER_TRANSITIONS[currentOrder.status];
+        if (allowedTargets && !allowedTargets.includes(data.status)) {
+          throw new Error(
+            `Invalid order status transition from '${currentOrder.status}' to '${data.status}'.`,
+          );
+        }
+        if (
+          ["cancelled", "refunded"].includes(currentOrder.status) &&
+          currentOrder.status !== data.status &&
+          !(currentOrder.status === "cancelled" && data.status === "refunded")
+        ) {
+          throw new Error(
+            `Order is in terminal state '${currentOrder.status}' and cannot be transitioned to '${data.status}'.`,
+          );
+        }
+
+        if (data.status === "cancelled" && currentOrder.status !== "cancelled") {
+          if (currentOrder.status === "pending_payment") {
+            await releaseOrderInventoryReservations(currentOrder.id);
+          } else {
+            await restockOrderInventory(currentOrder, admin.userId, "order_cancelled");
+          }
+          await cancelShipMaxxShipment({
+            orderId: currentOrder.id,
+            reason: data.notes?.trim() || "Cancelled by administrator",
+          });
+        }
+
+        const isDelivered = data.shipmentStatus === "delivered";
+        const isDeliveredCod = isDelivered && currentOrder.payment_method === "cod" && currentOrder.payment_status !== "paid";
+
+        const [updated] = await sql<Tables<"orders">[]>`
+          UPDATE orders
+          SET status = ${data.status},
+              shipment_status = COALESCE(${data.shipmentStatus || null}, shipment_status),
+              delivered_at = CASE WHEN ${isDelivered} THEN now() ELSE delivered_at END,
+              payment_status = CASE WHEN ${isDeliveredCod} THEN 'paid' ELSE payment_status END,
+              updated_at = now()
+          WHERE id = ${data.orderId}
+          RETURNING *
+        `;
+
+        if (isDeliveredCod) {
+          await sql`
+            UPDATE payments
+            SET status = 'captured', updated_at = now()
+            WHERE order_id = ${currentOrder.id}
+          `.catch(() => {});
+        }
+
+        const comment =
+          data.notes?.trim() ||
+          `Status transitioned from '${currentOrder.status}' to '${data.status}' by administrator.${data.shipmentStatus ? ` Logistics: ${data.shipmentStatus}.` : ""}`;
+
+        await sql`
+          INSERT INTO order_status_history (order_id, status, comment, changed_by)
+          VALUES (${data.orderId}, ${data.status}, ${comment}, ${admin.email || admin.userId})
+        `.catch(() => {});
+
+        await recordAdminAuditLog(admin, "order_status_update", "order", data.orderId, {
+          previousStatus: currentOrder.status,
+          newStatus: data.status,
+          previousShipmentStatus: currentOrder.shipment_status,
+          shipmentStatus: data.shipmentStatus,
+          notes: data.notes,
+        });
+
+        return { success: true, order: updated };
+      } catch (err) {
+        handleDirectDbWriteError(err, "Admin Update Order Status");
+      }
+    }
 
     const { data: currentOrderData, error: fetchErr } = await supabaseAdmin
       .from("orders")
@@ -1527,6 +1742,66 @@ export const cancelAdminOrderServerFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
 
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [order] = await sql<{ id: string; status: string; items: unknown; order_number: string | null; payment_status: string }[]>`
+          SELECT id, status, items, order_number, payment_status
+          FROM orders
+          WHERE id = ${data.orderId}
+          LIMIT 1
+        `;
+
+        if (!order) throw new Error("Order not found");
+        if (order.status === "cancelled") {
+          throw new Error("Order is already cancelled.");
+        }
+
+        if (order.status === "pending_payment") {
+          await releaseOrderInventoryReservations(order.id);
+        } else {
+          await restockOrderInventory(order, admin.userId, "order_cancelled");
+        }
+
+        await cancelShipMaxxShipment({
+          orderId: order.id,
+          reason: data.reason || "Order cancelled by administrator",
+        });
+
+        const [redemption] = await sql<{ id: string; coupon_id: string }[]>`
+          SELECT id, coupon_id FROM coupon_redemptions WHERE order_id = ${order.id} LIMIT 1
+        `;
+        if (redemption) {
+          await sql`
+            UPDATE coupons
+            SET times_used = GREATEST(0, COALESCE(times_used, 0) - 1), updated_at = now()
+            WHERE id = ${redemption.coupon_id}
+          `.catch(() => {});
+          await sql`DELETE FROM coupon_redemptions WHERE id = ${redemption.id}`.catch(() => {});
+        }
+
+        const [updated] = await sql<Tables<"orders">[]>`
+          UPDATE orders
+          SET status = 'cancelled', updated_at = now()
+          WHERE id = ${order.id}
+          RETURNING *
+        `;
+
+        await sql`
+          INSERT INTO order_status_history (order_id, status, comment, changed_by)
+          VALUES (${order.id}, 'cancelled', ${data.reason || "Order cancelled by administrator via operations portal"}, ${admin.email || admin.userId})
+        `.catch(() => {});
+
+        await recordAdminAuditLog(admin, "order_cancelled", "order", data.orderId, {
+          reason: data.reason || "Cancelled by administrator",
+        });
+
+        return { success: true, order: updated };
+      } catch (err) {
+        handleDirectDbWriteError(err, "Admin Cancel Order");
+      }
+    }
+
     const { data: order, error } = await supabaseAdmin
       .from("orders")
       .select("id, status, items, order_number, payment_status")
@@ -1606,22 +1881,47 @@ export const createAdminShipmentServerFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
 
-    const [{ data: order, error: orderErr }, { data: addressList }, { data: items }] =
-      await Promise.all([
-        supabaseAdmin.from("orders").select("*").eq("id", data.orderId).single(),
-        supabaseAdmin.from("shipping_addresses").select("*").eq("order_id", data.orderId).limit(1),
-        supabaseAdmin.from("order_items").select("*").eq("order_id", data.orderId),
-      ]);
+    let order: Tables<"orders"> | null = null;
+    let address: Tables<"shipping_addresses"> | null = null;
+    let items: Tables<"order_items">[] = [];
 
-    if (orderErr || !order) throw new Error("Order not found");
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [[ord], [addr], itemRows] = await Promise.all([
+          sql<Tables<"orders">[]>`SELECT * FROM orders WHERE id = ${data.orderId} LIMIT 1`,
+          sql<Tables<"shipping_addresses">[]>`SELECT * FROM shipping_addresses WHERE order_id = ${data.orderId} LIMIT 1`,
+          sql<Tables<"order_items">[]>`SELECT * FROM order_items WHERE order_id = ${data.orderId}`,
+        ]);
+        if (ord) {
+          order = ord;
+          address = addr || null;
+          items = Array.from(itemRows || []);
+        }
+      } catch (dbErr) {
+        console.warn("[Admin Create Shipment] Direct DB notice, falling back to Supabase REST:", dbErr);
+      }
+    }
 
-    const address = addressList && addressList.length > 0 ? addressList[0] : null;
+    if (!order) {
+      const [{ data: restOrder, error: orderErr }, { data: addressList }, { data: restItems }] =
+        await Promise.all([
+          supabaseAdmin.from("orders").select("*").eq("id", data.orderId).single(),
+          supabaseAdmin.from("shipping_addresses").select("*").eq("order_id", data.orderId).limit(1),
+          supabaseAdmin.from("order_items").select("*").eq("order_id", data.orderId),
+        ]);
+
+      if (orderErr || !restOrder) throw new Error("Order not found");
+      order = restOrder;
+      address = addressList && addressList.length > 0 ? addressList[0]! : null;
+      items = restItems || [];
+    }
 
     if (!address) {
       throw new Error("No shipping address associated with this order");
     }
 
-    const itemsList = (items || []).map((i) => ({
+    const itemsList = items.map((i) => ({
       name: i.name,
       size: i.size,
       color: i.color,
@@ -1676,13 +1976,60 @@ export const initiateAdminRefundServerFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
 
-    const { data: order, error } = await supabaseAdmin
-      .from("orders")
-      .select("id, total, status, payment_status, razorpay_payment_id")
-      .eq("id", data.orderId)
-      .single();
+    const sql = getDb();
+    let order: {
+      id: string;
+      total: number;
+      status: string;
+      payment_status: string | null;
+      razorpay_payment_id: string | null;
+    } | null = null;
+    let priorRefunds: Array<{ amount: number | string }> = [];
 
-    if (error || !order) throw new Error("Order not found");
+    if (sql) {
+      try {
+        const [ord] = await sql<
+          Array<{
+            id: string;
+            total: number;
+            status: string;
+            payment_status: string | null;
+            razorpay_payment_id: string | null;
+          }>
+        >`
+          SELECT id, total, status, payment_status, razorpay_payment_id
+          FROM orders
+          WHERE id = ${data.orderId}
+          LIMIT 1
+        `;
+        if (!ord) throw new Error("Order not found");
+        order = ord;
+        priorRefunds = await sql<Array<{ amount: number | string }>>`
+          SELECT amount FROM payment_refunds WHERE order_id = ${ord.id}
+        `;
+      } catch (err) {
+        if (err instanceof Error && err.message === "Order not found") throw err;
+        console.warn("[Admin Refund] Direct DB read notice, falling back to REST:", err);
+        order = null;
+      }
+    }
+
+    if (!order) {
+      const { data: restOrder, error } = await supabaseAdmin
+        .from("orders")
+        .select("id, total, status, payment_status, razorpay_payment_id")
+        .eq("id", data.orderId)
+        .single();
+
+      if (error || !restOrder) throw new Error("Order not found");
+      order = restOrder;
+
+      const { data: priorRefundRows } = await supabaseAdmin
+        .from("payment_refunds")
+        .select("amount")
+        .eq("order_id", order.id);
+      priorRefunds = priorRefundRows || [];
+    }
 
     if (!order.razorpay_payment_id) {
       throw new Error(
@@ -1690,13 +2037,7 @@ export const initiateAdminRefundServerFn = createServerFn({ method: "POST" })
       );
     }
 
-    // Check remaining refundable balance BEFORE issuing refund against Razorpay
-    const { data: priorRefundRows } = await supabaseAdmin
-      .from("payment_refunds")
-      .select("amount")
-      .eq("order_id", order.id);
-
-    const priorRefunded = (priorRefundRows || []).reduce(
+    const priorRefunded = priorRefunds.reduce(
       (sum, r) => sum + (Number(r.amount) || 0),
       0,
     );
@@ -1725,6 +2066,76 @@ export const initiateAdminRefundServerFn = createServerFn({ method: "POST" })
 
     if (!refundRes.success) {
       throw new Error(refundRes.error || "Razorpay rejected the refund request.");
+    }
+
+    if (sql) {
+      const [paymentRecord] = await sql<Array<{ id: string }>>`
+        SELECT id FROM payments WHERE order_id = ${order.id} LIMIT 1
+      `.catch(() => []);
+
+      await sql`
+        INSERT INTO payment_refunds (
+          order_id, payment_id, razorpay_payment_id, razorpay_refund_id,
+          amount, amount_paise, currency, reason, status, admin_user_id, raw_response
+        ) VALUES (
+          ${order.id},
+          ${paymentRecord?.id || null},
+          ${order.razorpay_payment_id},
+          ${refundRes.refundId || null},
+          ${data.amountInRupees},
+          ${amountPaise},
+          'INR',
+          ${data.reason || "Administrative refund"},
+          ${refundRes.status || "processed"},
+          ${admin.userId},
+          ${sql.json((refundRes.raw || {}) as unknown as Json)}
+        )
+      `;
+
+      const allPaymentRefunds = await sql<Array<{ amount: number | string }>>`
+        SELECT amount FROM payment_refunds WHERE order_id = ${order.id}
+      `;
+      const totalRefunded = allPaymentRefunds.reduce(
+        (sum, r) => sum + (Number(r.amount) || 0),
+        0,
+      );
+      const isFullRefund = totalRefunded >= order.total;
+      const newPaymentStatus = isFullRefund ? "refunded" : "partially_refunded";
+      const newOrderStatus = isFullRefund ? "refunded" : order.status;
+
+      await sql`
+        UPDATE orders
+        SET status = ${newOrderStatus}, payment_status = ${newPaymentStatus}, updated_at = now()
+        WHERE id = ${order.id}
+      `;
+      await sql`
+        UPDATE payments
+        SET status = ${newPaymentStatus}, updated_at = now()
+        WHERE order_id = ${order.id}
+      `.catch(() => {});
+      await sql`
+        INSERT INTO order_status_history (order_id, status, comment, changed_by)
+        VALUES (
+          ${order.id},
+          ${newOrderStatus},
+          ${isFullRefund
+            ? `Full refund of ₹${data.amountInRupees} processed successfully via Razorpay.`
+            : `Partial refund of ₹${data.amountInRupees} processed via Razorpay. Total refunded: ₹${totalRefunded} of ₹${order.total}.`},
+          ${admin.email || admin.userId}
+        )
+      `.catch(() => {});
+
+      await recordAdminAuditLog(admin, "refund_initiated", "order", order.id, {
+        amount: data.amountInRupees,
+        refundId: refundRes.refundId,
+        reason: data.reason,
+      });
+
+      return {
+        success: true,
+        refundId: refundRes.refundId,
+        status: refundRes.status,
+      };
     }
 
     // Lookup payment record to link foreign key payment_id
@@ -1873,6 +2284,57 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
     const admin = await verifyAdminSession(data.authToken);
     const p = data.product;
 
+    const sql = getDb();
+    if (sql) {
+      try {
+        let resultProduct;
+        if (p.id) {
+          const [updated] = await sql<Tables<"products">[]>`
+            UPDATE products
+            SET slug = ${p.slug},
+                name = ${p.name},
+                category_slug = ${p.category_slug},
+                price = ${p.price},
+                mrp = ${p.mrp},
+                fabric = ${p.fabric || null},
+                fit = ${p.fit || null},
+                description = ${p.description || null},
+                colors = ${sql.json(p.colors || [])},
+                stock = ${sql.json(p.stock || {})},
+                images = ${p.images || []},
+                is_new = ${p.is_new ?? true},
+                is_published = ${p.is_published ?? true},
+                is_featured = ${p.is_featured ?? false},
+                rank = ${p.rank ?? 100},
+                updated_at = now()
+            WHERE id = ${p.id}
+            RETURNING *
+          `;
+          if (!updated) throw new Error("Product not found");
+          resultProduct = updated;
+          await recordAdminAuditLog(admin, "product_update", "product", p.id, { name: p.name });
+        } else {
+          const [created] = await sql<Tables<"products">[]>`
+            INSERT INTO products (
+              slug, name, category_slug, price, mrp, fabric, fit, description,
+              colors, stock, images, is_new, is_published, is_featured, rank, updated_at
+            ) VALUES (
+              ${p.slug}, ${p.name}, ${p.category_slug}, ${p.price}, ${p.mrp}, ${p.fabric || null}, ${p.fit || null}, ${p.description || null},
+              ${sql.json(p.colors || [])}, ${sql.json(p.stock || {})}, ${p.images || []}, ${p.is_new ?? true}, ${p.is_published ?? true}, ${p.is_featured ?? false}, ${p.rank ?? 100}, now()
+            ) RETURNING *
+          `;
+          if (!created) throw new Error("Failed to create product");
+          resultProduct = created;
+          await recordAdminAuditLog(admin, "product_create", "product", created.id, { name: p.name });
+        }
+
+        invalidateCatalogCache();
+        return { success: true, product: resultProduct };
+      } catch (dbErr) {
+        handleDirectDbWriteError(dbErr, "Admin Save Product");
+      }
+    }
+
     const payload = {
       slug: p.slug,
       name: p.name,
@@ -1926,6 +2388,48 @@ export const deleteAdminProductServerFn = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [prod] = await sql<{ id: string; slug: string; name: string }[]>`
+          SELECT id, slug, name FROM products WHERE id = ${data.productId} LIMIT 1
+        `;
+        if (!prod) throw new Error("Product not found");
+
+        if (data.hardDelete) {
+          invalidateCatalogCache();
+          const orderItems = await sql<{ id: string }[]>`
+            SELECT id FROM order_items WHERE product_slug = ${prod.slug} LIMIT 1
+          `;
+          if (orderItems.length > 0) {
+            await sql`
+              UPDATE products SET is_published = false, updated_at = now() WHERE id = ${data.productId}
+            `;
+            await recordAdminAuditLog(admin, "product_unpublish_safe", "product", data.productId, {
+              reason: "Product referenced in orders; archived instead of deleted",
+            });
+            return {
+              success: true,
+              archived: true,
+              message: "Product is referenced in customer orders. It has been safely archived.",
+            };
+          }
+
+          await sql`DELETE FROM products WHERE id = ${data.productId}`;
+          await recordAdminAuditLog(admin, "product_delete", "product", data.productId, { name: prod.name });
+          return { success: true, deleted: true };
+        } else {
+          await sql`
+            UPDATE products SET is_published = false, updated_at = now() WHERE id = ${data.productId}
+          `;
+          await recordAdminAuditLog(admin, "product_unpublish", "product", data.productId, { name: prod.name });
+          return { success: true, archived: true };
+        }
+      } catch (err) {
+        handleDirectDbWriteError(err, "Admin Delete Product");
+      }
+    }
 
     const { data: prod } = await supabaseAdmin
       .from("products")
@@ -2141,6 +2645,93 @@ export const adjustAdminStockServerFn = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [prod] = await sql<{ id: string; slug: string; name: string; stock: unknown }[]>`
+          SELECT id, slug, name, stock FROM products WHERE id = ${data.productId} LIMIT 1
+        `;
+        if (!prod) throw new Error("Product not found");
+
+        const stockMap = ((prod.stock || {}) as Record<string, number>);
+        const oldStock = stockMap[data.size] ?? 0;
+        const safeNewStock = Math.max(0, data.newStock);
+        const cleanColor = data.color?.trim() || null;
+
+        let variantSku = `${prod.slug}-${data.size.toLowerCase()}`;
+        if (cleanColor) {
+          variantSku += `-${cleanColor.toLowerCase().replace(/\s+/g, "")}`;
+        }
+
+        const existingVariants = await sql<{ id: string; sku: string | null; stock_quantity: number | null }[]>`
+          SELECT id, sku, stock_quantity FROM product_variants
+          WHERE product_id = ${prod.id} AND size = ${data.size}
+            AND (${cleanColor ? sql`lower(color) = lower(${cleanColor})` : sql`true`})
+          LIMIT 1
+        `;
+
+        const matchedVariant = existingVariants[0] || null;
+        const prevVariantStock = matchedVariant?.stock_quantity ?? oldStock;
+        const changeQty = safeNewStock - prevVariantStock;
+        let variantId: string;
+
+        if (matchedVariant) {
+          variantId = matchedVariant.id;
+          variantSku = matchedVariant.sku || variantSku;
+          await sql`
+            UPDATE product_variants
+            SET stock_quantity = ${safeNewStock}, is_available = ${safeNewStock > 0}, updated_at = now()
+            WHERE id = ${variantId}
+          `;
+        } else {
+          const [newVariant] = await sql<{ id: string; sku: string }[]>`
+            INSERT INTO product_variants (product_id, sku, size, color, stock_quantity, is_available)
+            VALUES (${prod.id}, ${variantSku}, ${data.size}, ${cleanColor || "Standard"}, ${safeNewStock}, ${safeNewStock > 0})
+            RETURNING id, sku
+          `;
+          if (!newVariant) throw new Error("Failed to create product variant");
+          variantId = newVariant.id;
+          variantSku = newVariant.sku || variantSku;
+        }
+
+        // Upsert inventory
+        await sql`
+          INSERT INTO inventory (product_id, variant_id, sku, stock_quantity, safety_stock, updated_at)
+          VALUES (${prod.id}, ${variantId}, ${variantSku}, ${safeNewStock}, 5, now())
+          ON CONFLICT (variant_id) DO UPDATE
+          SET stock_quantity = ${safeNewStock}, sku = ${variantSku}, updated_at = now()
+        `;
+
+        await syncProductAggregateStock(prod.id);
+
+        const [refreshedProd] = await sql<{ stock: unknown }[]>`
+          SELECT stock FROM products WHERE id = ${prod.id} LIMIT 1
+        `;
+        const updatedStock = (refreshedProd?.stock || {
+          ...stockMap,
+          [data.size]: safeNewStock,
+        }) as Record<string, number>;
+
+        await sql`
+          INSERT INTO inventory_movements (product_id, product_slug, size, color, change_qty, new_stock, reason, admin_user_id)
+          VALUES (${prod.id}, ${prod.slug}, ${data.size}, ${cleanColor}, ${changeQty}, ${safeNewStock}, ${data.reason || "admin_adjustment"}, ${admin.userId})
+        `.catch(() => {});
+
+        await recordAdminAuditLog(admin, "stock_adjustment", "inventory", prod.id, {
+          size: data.size,
+          color: cleanColor,
+          oldStock: prevVariantStock,
+          newStock: safeNewStock,
+          change: changeQty,
+          reason: data.reason,
+        });
+
+        return { success: true, updatedStock };
+      } catch (err) {
+        handleDirectDbWriteError(err, "Admin Stock Adjust");
+      }
+    }
 
     const { data: prod, error } = await supabaseAdmin
       .from("products")
@@ -2377,118 +2968,89 @@ export const getAdminCustomersServerFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     await verifyAdminSession(data.authToken);
 
+    // profiles is the single source of truth (1-to-1 with auth.users).
+    // customers is joined only for extra metadata (phone, registration_date, etc.).
+    // This means: deleting a row from profiles (or auth.users) removes the user here;
+    // deleting from customers alone has no effect on visibility.
+
     const sql = getDb();
     if (sql) {
       try {
-        const [customers, profiles, orders] = await Promise.all([
-          sql<DbCustomerRow[]>`
-            SELECT id, auth_provider_uid, full_name, email, phone, account_status, registration_date, created_at, updated_at
-            FROM customers
-            ORDER BY created_at DESC
-            LIMIT 200
-          `,
+        const [profiles, customersMeta, orders] = await Promise.all([
           sql<DbProfileRow[]>`
             SELECT id, email, phone, mobile_number, profile_completed, full_name, auth_provider, account_status, created_at, updated_at
             FROM profiles
+            ORDER BY created_at DESC
+            LIMIT 500
+          `,
+          sql<DbCustomerRow[]>`
+            SELECT id, auth_provider_uid, full_name, email, phone, account_status, registration_date, created_at, updated_at
+            FROM customers
           `,
           sql<DbOrderSummaryRow[]>`
             SELECT id, user_id, customer_id, customer_email, customer_name, customer_phone, total, status, created_at
             FROM orders
           `,
         ]);
-        const profileMap = new Map((profiles || []).map((p) => [p.id, p]));
-        const profileEmailMap = new Map((profiles || []).map((p) => [p.email?.toLowerCase(), p]));
 
-        const list = (customers || []).map((c) => {
-          const matchedProfile =
-            (c.auth_provider_uid ? profileMap.get(c.auth_provider_uid) : null) ||
-            (c.email ? profileEmailMap.get(c.email.toLowerCase()) : null);
+        // Build a lookup from customers by auth uid and by email
+        const custByAuthUid = new Map((customersMeta || []).map((c) => [c.auth_provider_uid, c]));
+        const custByEmail = new Map(
+          (customersMeta || []).map((c) => [c.email?.toLowerCase(), c]),
+        );
+
+        return (profiles || []).map((p) => {
+          const c =
+            custByAuthUid.get(p.id) ||
+            (p.email ? custByEmail.get(p.email.toLowerCase()) : undefined);
+
+          const mobile = p.mobile_number || p.phone || c?.phone || "";
+          const isCompleted =
+            p.profile_completed != null
+              ? p.profile_completed
+              : Boolean(p.full_name && mobile.replace(/\D/g, "").slice(-10).length === 10);
 
           const customerOrders = (orders || []).filter(
             (o) =>
-              o.customer_id === c.id ||
-              (c.auth_provider_uid && o.user_id === c.auth_provider_uid) ||
-              (c.email && o.customer_email?.toLowerCase() === c.email.toLowerCase()),
+              o.user_id === p.id ||
+              (c?.id && o.customer_id === c.id) ||
+              (p.email && o.customer_email?.toLowerCase() === p.email.toLowerCase()),
           );
 
-          const totalSpent = customerOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
-          const mobile = matchedProfile?.mobile_number || matchedProfile?.phone || c.phone || "";
-          const isCompleted =
-            matchedProfile?.profile_completed != null
-              ? matchedProfile.profile_completed
-              : Boolean(
-                  (c.full_name || matchedProfile?.full_name) &&
-                  mobile.replace(/\D/g, "").slice(-10).length === 10,
-                );
-
           return {
-            id: c.id,
-            authUid: matchedProfile?.id || c.auth_provider_uid,
-            name: c.full_name || matchedProfile?.full_name || "Customer",
-            email: c.email || matchedProfile?.email || "",
+            id: p.id, // profile id is the canonical id — it matches auth.users
+            authUid: p.id,
+            name: p.full_name || c?.full_name || "Customer",
+            email: p.email || c?.email || "",
             phone: mobile,
             mobileNumber: mobile,
             profileCompleted: isCompleted,
-            loginProvider: matchedProfile?.auth_provider || "email",
+            loginProvider: p.auth_provider || "email",
             orderCount: customerOrders.length,
-            totalSpent,
-            status: c.account_status || matchedProfile?.account_status || "active",
-            createdAt: c.registration_date || c.created_at || matchedProfile?.created_at,
-            lastLogin: matchedProfile?.updated_at || c.updated_at || null,
+            totalSpent: customerOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0),
+            status: p.account_status || c?.account_status || "active",
+            createdAt: c?.registration_date || p.created_at || c?.created_at,
+            lastLogin: p.updated_at || c?.updated_at || null,
           };
         });
-
-        // Add any registered profiles not yet mirrored into customers table
-        const seenAuth = new Set(list.map((item) => item.authUid).filter(Boolean));
-        for (const p of profiles || []) {
-          if (!seenAuth.has(p.id)) {
-            const mobile = p.mobile_number || p.phone || "";
-            const isCompleted =
-              p.profile_completed != null
-                ? p.profile_completed
-                : Boolean(p.full_name && mobile.replace(/\D/g, "").slice(-10).length === 10);
-            const customerOrders = (orders || []).filter(
-              (o) =>
-                o.user_id === p.id ||
-                (p.email && o.customer_email?.toLowerCase() === p.email.toLowerCase()),
-            );
-            list.push({
-              id: p.id,
-              authUid: p.id,
-              name: p.full_name || "Customer",
-              email: p.email || "",
-              phone: mobile,
-              mobileNumber: mobile,
-              profileCompleted: isCompleted,
-              loginProvider: p.auth_provider || "email",
-              orderCount: customerOrders.length,
-              totalSpent: customerOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0),
-              status: p.account_status || "active",
-              createdAt: p.created_at,
-              lastLogin: p.updated_at || null,
-            });
-            seenAuth.add(p.id);
-          }
-        }
-
-        return list;
       } catch (err) {
         console.error("[Admin Customers] Direct DB error, falling back to Supabase client:", err);
       }
     }
 
-    const [customersRes, profilesRes, ordersRes] = await Promise.all([
-      supabaseAdmin
-        .from("customers")
-        .select(
-          "id, auth_provider_uid, full_name, email, phone, account_status, registration_date, created_at, updated_at",
-        )
-        .order("created_at", { ascending: false })
-        .limit(200),
+    // Supabase client fallback — same profiles-first approach
+    const [profilesRes, customersMetaRes, ordersRes] = await Promise.all([
       supabaseAdmin
         .from("profiles")
         .select(
           "id, email, phone, mobile_number, profile_completed, full_name, auth_provider, account_status, created_at, updated_at",
+        )
+        .order("created_at", { ascending: false })
+        .limit(500),
+      supabaseAdmin
+        .from("customers")
+        .select(
+          "id, auth_provider_uid, full_name, email, phone, account_status, registration_date, created_at, updated_at",
         ),
       supabaseAdmin
         .from("orders")
@@ -2499,82 +3061,85 @@ export const getAdminCustomersServerFn = createServerFn({ method: "POST" })
 
     const orders = ordersRes.data || [];
     const profiles = (profilesRes.data || []) as unknown as DbProfileRow[];
-    const profileMap = new Map(profiles.map((p) => [p.id, p]));
-    const profileEmailMap = new Map(profiles.map((p) => [p.email?.toLowerCase(), p]));
+    const customersMeta = (customersMetaRes.data || []) as unknown as DbCustomerRow[];
 
-    const customerList = (customersRes.data || []).map((c) => {
-      const matchedProfile =
-        (c.auth_provider_uid ? profileMap.get(c.auth_provider_uid) : null) ||
-        (c.email ? profileEmailMap.get(c.email.toLowerCase()) : null);
+    const custByAuthUid = new Map(customersMeta.map((c) => [c.auth_provider_uid, c]));
+    const custByEmail = new Map(customersMeta.map((c) => [c.email?.toLowerCase(), c]));
+
+    return profiles.map((p) => {
+      const c =
+        custByAuthUid.get(p.id) ||
+        (p.email ? custByEmail.get(p.email.toLowerCase()) : undefined);
+
+      const mobile = p.mobile_number || p.phone || c?.phone || "";
+      const isCompleted =
+        p.profile_completed != null
+          ? p.profile_completed
+          : Boolean(p.full_name && mobile.replace(/\D/g, "").slice(-10).length === 10);
 
       const customerOrders = orders.filter(
         (o) =>
-          o.customer_id === c.id ||
-          (c.auth_provider_uid && o.user_id === c.auth_provider_uid) ||
-          (c.email && o.customer_email?.toLowerCase() === c.email.toLowerCase()),
+          o.user_id === p.id ||
+          (c?.id && o.customer_id === c.id) ||
+          (p.email && o.customer_email?.toLowerCase() === p.email.toLowerCase()),
       );
 
-      const totalSpent = customerOrders.reduce((sum, o) => sum + (o.total || 0), 0);
-      const mobile = matchedProfile?.mobile_number || matchedProfile?.phone || c.phone || "";
-      const isCompleted =
-        matchedProfile?.profile_completed != null
-          ? matchedProfile.profile_completed
-          : Boolean(
-              (c.full_name || matchedProfile?.full_name) &&
-              mobile.replace(/\D/g, "").slice(-10).length === 10,
-            );
-
       return {
-        id: c.id,
-        authUid: matchedProfile?.id || c.auth_provider_uid,
-        name: c.full_name || matchedProfile?.full_name || "Customer",
-        email: c.email || matchedProfile?.email || "",
+        id: p.id,
+        authUid: p.id,
+        name: p.full_name || c?.full_name || "Customer",
+        email: p.email || c?.email || "",
         phone: mobile,
         mobileNumber: mobile,
         profileCompleted: isCompleted,
-        loginProvider: matchedProfile?.auth_provider || "email",
+        loginProvider: p.auth_provider || "email",
         orderCount: customerOrders.length,
-        totalSpent,
-        status: c.account_status || matchedProfile?.account_status || "active",
-        createdAt: c.registration_date || c.created_at || matchedProfile?.created_at,
-        lastLogin: matchedProfile?.updated_at || c.updated_at || null,
+        totalSpent: customerOrders.reduce((sum, o) => sum + (o.total || 0), 0),
+        status: p.account_status || c?.account_status || "active",
+        createdAt: c?.registration_date || p.created_at || c?.created_at,
+        lastLogin: p.updated_at || c?.updated_at || null,
       };
     });
+  });
 
-    // Add any registered profiles not yet mirrored into customers table
-    const seenAuth = new Set(customerList.map((item) => item.authUid).filter(Boolean));
-    for (const p of profiles) {
-      if (!seenAuth.has(p.id)) {
-        const mobile = p.mobile_number || p.phone || "";
-        const isCompleted =
-          p.profile_completed != null
-            ? p.profile_completed
-            : Boolean(p.full_name && mobile.replace(/\D/g, "").slice(-10).length === 10);
-        const customerOrders = orders.filter(
-          (o) =>
-            o.user_id === p.id ||
-            (p.email && o.customer_email?.toLowerCase() === p.email.toLowerCase()),
-        );
-        customerList.push({
-          id: p.id,
-          authUid: p.id,
-          name: p.full_name || "Customer",
-          email: p.email || "",
-          phone: mobile,
-          mobileNumber: mobile,
-          profileCompleted: isCompleted,
-          loginProvider: p.auth_provider || "email",
-          orderCount: customerOrders.length,
-          totalSpent: customerOrders.reduce((sum, o) => sum + (o.total || 0), 0),
-          status: p.account_status || "active",
-          createdAt: p.created_at,
-          lastLogin: p.updated_at || null,
-        });
-        seenAuth.add(p.id);
-      }
+export const deleteAdminCustomerServerFn = createServerFn({ method: "POST" })
+  .validator(
+    (params: { authToken?: string | undefined; authUid: string; reason?: string }) => params,
+  )
+  .handler(async ({ data }) => {
+    await verifyAdminSession(data.authToken);
+
+    const { authUid } = data;
+    if (!authUid) throw new Error("authUid is required to delete a customer");
+
+    // 1. Delete from Supabase Auth — this cascades to profiles and customers
+    //    via ON DELETE CASCADE foreign keys set up in the DB schema.
+    const { error: authError } = await supabaseAdmin.auth.admin.deleteUser(authUid);
+    if (authError) {
+      // If auth deletion fails (e.g. user already removed), still clean up tables
+      console.warn("[Admin Delete Customer] Auth delete error (may already be gone):", authError);
     }
 
-    return customerList;
+    // 2. Belt-and-suspenders: delete from profiles and customers directly in case
+    //    the cascade didn't fire (e.g. the profile was orphaned from auth).
+    const sql = getDb();
+    if (sql) {
+      await Promise.all([
+        sql`DELETE FROM profiles WHERE id = ${authUid}`.catch((e: unknown) =>
+          console.warn("[Admin Delete Customer] profiles delete error:", e),
+        ),
+        sql`DELETE FROM customers WHERE auth_provider_uid = ${authUid}`.catch((e: unknown) =>
+          console.warn("[Admin Delete Customer] customers delete error:", e),
+        ),
+      ]);
+    } else {
+      await Promise.all([
+        supabaseAdmin.from("profiles").delete().eq("id", authUid),
+        supabaseAdmin.from("customers").delete().eq("auth_provider_uid", authUid),
+      ]);
+    }
+
+    return { success: true };
   });
 
 export const getAdminCustomerDetailsServerFn = createServerFn({ method: "POST" })
@@ -2582,10 +3147,89 @@ export const getAdminCustomerDetailsServerFn = createServerFn({ method: "POST" }
   .handler(async ({ data }) => {
     await verifyAdminSession(data.authToken);
 
+    const sql = getDb();
+    if (sql) {
+      try {
+        // customerId may be the customers.id UUID OR the profile/auth uid — try both
+        const rows = await sql<Tables<"customers">[]>`
+          SELECT * FROM customers
+          WHERE id = ${data.customerId}
+             OR auth_provider_uid = ${data.customerId}
+          LIMIT 1
+        `;
+        const customer = rows[0];
+        if (!customer) throw new Error("Customer not found");
+
+        const authUid = customer.auth_provider_uid;
+        const email = customer.email?.toLowerCase();
+
+        const [addresses, orders] = await Promise.all([
+          sql<Tables<"customer_addresses">[]>`
+            SELECT * FROM customer_addresses
+            WHERE customer_id = ${customer.id}
+               OR (${authUid ? sql`customer_auth_uid = ${authUid}` : sql`false`})
+            ORDER BY is_default DESC
+          `.catch(() => [] as Tables<"customer_addresses">[]),
+          sql<
+            Array<{
+              id: string;
+              order_number: string | null;
+              total: number;
+              status: string;
+              payment_status: string | null;
+              shipment_status: string | null;
+              awb_number: string | null;
+              created_at: string;
+              items: Json;
+            }>
+          >`
+            SELECT id, order_number, total, status, payment_status, shipment_status, awb_number, created_at, items
+            FROM orders
+            WHERE customer_id = ${customer.id}
+               OR (${authUid ? sql`user_id = ${authUid}` : sql`false`})
+               OR (${email ? sql`lower(customer_email) = ${email}` : sql`false`})
+            ORDER BY created_at DESC
+          `.catch(
+            () =>
+              [] as Array<{
+                id: string;
+                order_number: string | null;
+                total: number;
+                status: string;
+                payment_status: string | null;
+                shipment_status: string | null;
+                awb_number: string | null;
+                created_at: string;
+                items: Json;
+              }>,
+          ),
+        ]);
+
+        const orderIds = Array.from(orders).map((o) => o.id);
+        let payments: Tables<"payments">[] = [];
+        if (orderIds.length > 0) {
+          const paymentRows = await sql<Tables<"payments">[]>`
+            SELECT * FROM payments WHERE order_id = ANY(${orderIds}) ORDER BY created_at DESC
+          `.catch(() => [] as Tables<"payments">[]);
+          payments = Array.from(paymentRows);
+        }
+
+        return {
+          customer,
+          addresses: Array.from(addresses || []),
+          orders: Array.from(orders || []),
+          payments,
+        };
+      } catch (err) {
+        if (err instanceof Error && err.message.includes("Customer not found")) throw err;
+        console.warn("[Admin Customer Details] Direct DB notice, falling back to Supabase client:", err);
+      }
+    }
+
     const { data: customer } = await supabaseAdmin
       .from("customers")
       .select("*")
-      .eq("id", data.customerId)
+      .or(`id.eq.${data.customerId},auth_provider_uid.eq.${data.customerId}`)
       .maybeSingle();
 
     if (!customer) throw new Error("Customer not found");
@@ -2694,6 +3338,47 @@ export const saveAdminCouponServerFn = createServerFn({ method: "POST" })
     const admin = await verifyAdminSession(data.authToken);
     const c = data.coupon;
 
+    const sql = getDb();
+    if (sql) {
+      try {
+        let result;
+        const code = c.code.toUpperCase().trim();
+        if (c.id) {
+          const [updated] = await sql<Tables<"coupons">[]>`
+            UPDATE coupons
+            SET code = ${code},
+                discount_type = ${c.discount_type},
+                discount_value = ${c.discount_value},
+                min_order_value = ${c.min_order_value || 0},
+                max_discount = ${c.max_discount ?? null},
+                usage_limit = ${c.usage_limit ?? null},
+                expires_at = ${c.expires_at ?? null},
+                is_active = ${c.is_active},
+                updated_at = now()
+            WHERE id = ${c.id}
+            RETURNING *
+          `;
+          if (!updated) throw new Error("Coupon not found");
+          result = updated;
+          await recordAdminAuditLog(admin, "coupon_update", "coupon", c.id, { code });
+        } else {
+          const [inserted] = await sql<Tables<"coupons">[]>`
+            INSERT INTO coupons (
+              code, discount_type, discount_value, min_order_value, max_discount, usage_limit, expires_at, is_active, updated_at
+            ) VALUES (
+              ${code}, ${c.discount_type}, ${c.discount_value}, ${c.min_order_value || 0}, ${c.max_discount ?? null}, ${c.usage_limit ?? null}, ${c.expires_at ?? null}, ${c.is_active}, now()
+            ) RETURNING *
+          `;
+          if (!inserted) throw new Error("Failed to create coupon");
+          result = inserted;
+          await recordAdminAuditLog(admin, "coupon_create", "coupon", inserted.id, { code });
+        }
+        return { success: true, coupon: result };
+      } catch (dbErr) {
+        handleDirectDbWriteError(dbErr, "Admin Save Coupon");
+      }
+    }
+
     const payload = {
       code: c.code.toUpperCase().trim(),
       discount_type: c.discount_type,
@@ -2735,6 +3420,17 @@ export const deleteAdminCouponServerFn = createServerFn({ method: "POST" })
   .validator((params: AdminAuthParams & { couponId: string }) => params)
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        await sql`DELETE FROM coupons WHERE id = ${data.couponId}`;
+        await recordAdminAuditLog(admin, "coupon_delete", "coupon", data.couponId);
+        return { success: true };
+      } catch (dbErr) {
+        handleDirectDbWriteError(dbErr, "Admin Delete Coupon");
+      }
+    }
 
     const { error } = await supabaseAdmin.from("coupons").delete().eq("id", data.couponId);
     if (error) throw new Error(error.message);
@@ -2925,6 +3621,38 @@ export const updateAdminSettingsServerFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
 
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [updated] = await sql<Tables<"shipping_settings">[]>`
+          INSERT INTO shipping_settings (
+            id, pickup_pincode, pickup_address_name, pickup_address_line1, pickup_address_city,
+            pickup_address_state, pickup_phone, default_package_weight_grams, package_type, cod_enabled, updated_at
+          ) VALUES (
+            'default', ${data.settings.pickup_pincode}, ${data.settings.pickup_address_name ?? null}, ${data.settings.pickup_address_line1 ?? null},
+            ${data.settings.pickup_address_city ?? null}, ${data.settings.pickup_address_state ?? null}, ${data.settings.pickup_phone ?? null},
+            ${data.settings.default_package_weight_grams}, ${data.settings.package_type}, ${data.settings.cod_enabled}, now()
+          )
+          ON CONFLICT (id) DO UPDATE SET
+            pickup_pincode = EXCLUDED.pickup_pincode,
+            pickup_address_name = EXCLUDED.pickup_address_name,
+            pickup_address_line1 = EXCLUDED.pickup_address_line1,
+            pickup_address_city = EXCLUDED.pickup_address_city,
+            pickup_address_state = EXCLUDED.pickup_address_state,
+            pickup_phone = EXCLUDED.pickup_phone,
+            default_package_weight_grams = EXCLUDED.default_package_weight_grams,
+            package_type = EXCLUDED.package_type,
+            cod_enabled = EXCLUDED.cod_enabled,
+            updated_at = now()
+          RETURNING *
+        `;
+        await recordAdminAuditLog(admin, "settings_update", "settings", "default", data.settings);
+        return { success: true, settings: updated };
+      } catch (dbErr) {
+        handleDirectDbWriteError(dbErr, "Admin Settings");
+      }
+    }
+
     const { data: updated, error } = await supabaseAdmin
       .from("shipping_settings")
       .upsert({
@@ -3002,6 +3730,36 @@ export const saveAdminCategoryServerFn = createServerFn({ method: "POST" })
       description: data.description?.trim() || null,
     };
 
+    const sql = getDb();
+    if (sql) {
+      try {
+        let result;
+        if (data.id) {
+          const [updated] = await sql<Tables<"product_categories">[]>`
+            UPDATE product_categories
+            SET slug = ${categoryData.slug}, name = ${categoryData.name}, description = ${categoryData.description}
+            WHERE id = ${data.id}
+            RETURNING *
+          `;
+          if (!updated) throw new Error("Category not found");
+          result = updated;
+          await recordAdminAuditLog(admin, "category_update", "category", data.id, categoryData);
+        } else {
+          const [created] = await sql<Tables<"product_categories">[]>`
+            INSERT INTO product_categories (slug, name, description)
+            VALUES (${categoryData.slug}, ${categoryData.name}, ${categoryData.description})
+            RETURNING *
+          `;
+          if (!created) throw new Error("Failed to create category");
+          result = created;
+          await recordAdminAuditLog(admin, "category_create", "category", created.id, categoryData);
+        }
+        return { success: true, category: result };
+      } catch (dbErr) {
+        handleDirectDbWriteError(dbErr, "Admin Category Save");
+      }
+    }
+
     if (data.id) {
       const { data: updated, error } = await supabaseAdmin
         .from("product_categories")
@@ -3028,6 +3786,18 @@ export const deleteAdminCategoryServerFn = createServerFn({ method: "POST" })
   .validator((params: { authToken?: string | undefined; id: string }) => params)
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        await sql`DELETE FROM product_categories WHERE id = ${data.id}`;
+        await recordAdminAuditLog(admin, "category_delete", "category", data.id, {});
+        return { success: true };
+      } catch (dbErr) {
+        handleDirectDbWriteError(dbErr, "Admin Category Delete");
+      }
+    }
+
     const { error } = await supabaseAdmin.from("product_categories").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
     await recordAdminAuditLog(admin, "category_delete", "category", data.id, {});
@@ -3125,6 +3895,63 @@ export const saveAdminVariantServerFn = createServerFn({ method: "POST" })
       updated_at: new Date().toISOString(),
     };
 
+    const sql = getDb();
+    if (sql) {
+      try {
+        let result;
+        if (data.id) {
+          const [updated] = await sql<Tables<"product_variants">[]>`
+            UPDATE product_variants
+            SET product_id = ${variantPayload.product_id},
+                sku = ${variantPayload.sku},
+                size = ${variantPayload.size},
+                color = ${variantPayload.color},
+                color_hex = ${variantPayload.color_hex},
+                stock_quantity = ${variantPayload.stock_quantity},
+                additional_price = ${variantPayload.additional_price},
+                is_available = ${variantPayload.is_available},
+                updated_at = now()
+            WHERE id = ${data.id}
+            RETURNING *
+          `;
+          if (!updated) throw new Error("Variant not found");
+          result = updated;
+          await sql`
+            INSERT INTO inventory (product_id, variant_id, sku, stock_quantity, safety_stock, updated_at)
+            VALUES (${variantPayload.product_id}, ${updated.id}, ${variantPayload.sku}, ${variantPayload.stock_quantity}, 5, now())
+            ON CONFLICT (variant_id) DO UPDATE
+            SET stock_quantity = ${variantPayload.stock_quantity}, sku = ${variantPayload.sku}, updated_at = now()
+          `;
+          await syncProductAggregateStock(variantPayload.product_id);
+          invalidateCatalogCache();
+          await recordAdminAuditLog(admin, "variant_update", "variant", data.id, variantPayload);
+        } else {
+          const [created] = await sql<Tables<"product_variants">[]>`
+            INSERT INTO product_variants (
+              product_id, sku, size, color, color_hex, stock_quantity, additional_price, is_available, updated_at
+            ) VALUES (
+              ${variantPayload.product_id}, ${variantPayload.sku}, ${variantPayload.size}, ${variantPayload.color}, ${variantPayload.color_hex},
+              ${variantPayload.stock_quantity}, ${variantPayload.additional_price}, ${variantPayload.is_available}, now()
+            ) RETURNING *
+          `;
+          if (!created) throw new Error("Failed to create product variant");
+          result = created;
+          await sql`
+            INSERT INTO inventory (product_id, variant_id, sku, stock_quantity, safety_stock, updated_at)
+            VALUES (${variantPayload.product_id}, ${created.id}, ${variantPayload.sku}, ${variantPayload.stock_quantity}, 5, now())
+            ON CONFLICT (variant_id) DO UPDATE
+            SET stock_quantity = ${variantPayload.stock_quantity}, sku = ${variantPayload.sku}, updated_at = now()
+          `;
+          await syncProductAggregateStock(variantPayload.product_id);
+          invalidateCatalogCache();
+          await recordAdminAuditLog(admin, "variant_create", "variant", created.id, variantPayload);
+        }
+        return { success: true, variant: result };
+      } catch (dbErr) {
+        handleDirectDbWriteError(dbErr, "Admin Variant Save");
+      }
+    }
+
     if (data.id) {
       const { data: updated, error } = await supabaseAdmin
         .from("product_variants")
@@ -3153,6 +3980,24 @@ export const deleteAdminVariantServerFn = createServerFn({ method: "POST" })
   .validator((params: { authToken?: string | undefined; id: string }) => params)
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [deleted] = await sql<{ product_id: string | null }[]>`
+          DELETE FROM product_variants WHERE id = ${data.id} RETURNING product_id
+        `;
+        if (deleted?.product_id) {
+          await syncProductAggregateStock(deleted.product_id);
+        }
+        invalidateCatalogCache();
+        await recordAdminAuditLog(admin, "variant_delete", "variant", data.id, {});
+        return { success: true };
+      } catch (dbErr) {
+        handleDirectDbWriteError(dbErr, "Admin Variant Delete");
+      }
+    }
+
     const { error } = await supabaseAdmin.from("product_variants").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
     invalidateCatalogCache();
@@ -3168,6 +4013,29 @@ export const getAdminReturnsServerFn = createServerFn({ method: "POST" })
   .validator((params?: AdminAuthParams | undefined) => params || {})
   .handler(async ({ data }) => {
     await verifyAdminSession(data.authToken);
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const rows = await sql`
+          SELECT r.*,
+                 json_build_object(
+                   'order_number', o.order_number,
+                   'total', o.total,
+                   'customer_name', o.customer_name,
+                   'customer_email', o.customer_email,
+                   'customer_phone', o.customer_phone
+                 ) as orders
+          FROM returns r
+          LEFT JOIN orders o ON o.id = r.order_id
+          ORDER BY r.created_at DESC
+        `;
+        if (rows) return rows;
+      } catch (dbErr) {
+        console.warn("[Admin Returns] Direct DB notice, falling back to Supabase client:", dbErr);
+      }
+    }
+
     const { data: returns, error } = await supabaseAdmin
       .from("returns")
       .select("*, orders(order_number, total, customer_name, customer_email, customer_phone)")
@@ -3187,6 +4055,49 @@ export const updateAdminReturnStatusServerFn = createServerFn({ method: "POST" }
   )
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [updated] = await sql<Tables<"returns">[]>`
+          UPDATE returns
+          SET status = ${data.status},
+              admin_notes = ${data.adminNotes ?? null},
+              updated_at = now()
+          WHERE id = ${data.returnId}
+          RETURNING *
+        `;
+        if (!updated) throw new Error("Return record not found");
+
+        if (updated.order_id) {
+          const nextOrderStatus =
+            data.status === "refunded"
+              ? "refunded"
+              : data.status === "received"
+                ? "returned"
+                : data.status === "rejected"
+                  ? "delivered"
+                  : "return_requested";
+
+          await sql`
+            UPDATE orders SET status = ${nextOrderStatus}, updated_at = now() WHERE id = ${updated.order_id}
+          `.catch(() => {});
+
+          await sql`
+            INSERT INTO order_status_history (order_id, status, comment, changed_by)
+            VALUES (${updated.order_id}, ${nextOrderStatus}, ${`Return #${updated.return_number} updated to '${data.status}'.${data.adminNotes ? ` Note: ${data.adminNotes}` : ""}`}, ${admin.email || admin.userId})
+          `.catch(() => {});
+        }
+
+        await recordAdminAuditLog(admin, "return_status_update", "return", data.returnId, {
+          status: data.status,
+        });
+        return { success: true, returnRecord: updated };
+      } catch (err) {
+        handleDirectDbWriteError(err, "Admin Return Status");
+      }
+    }
+
     const { data: updated, error } = await supabaseAdmin
       .from("returns")
       .update({
@@ -3287,6 +4198,36 @@ export const updateAdminReviewStatusServerFn = createServerFn({ method: "POST" }
   )
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [updated] = await sql<Tables<"product_reviews">[]>`
+          UPDATE product_reviews
+          SET status = ${data.status}, updated_at = now()
+          WHERE id = ${data.reviewId}
+          RETURNING *
+        `;
+        if (!updated) throw new Error("Review not found");
+
+        if (updated.product_id) {
+          const [prod] = await sql<{ slug: string }[]>`
+            SELECT slug FROM products WHERE id = ${updated.product_id} LIMIT 1
+          `.catch(() => []);
+          invalidateProductReviewsCache(prod?.slug);
+        } else {
+          invalidateProductReviewsCache();
+        }
+
+        await recordAdminAuditLog(admin, "review_status_update", "review", data.reviewId, {
+          status: data.status,
+        });
+        return { success: true, review: updated };
+      } catch (err) {
+        handleDirectDbWriteError(err, "Admin Review Update");
+      }
+    }
+
     const { data: updated, error } = await supabaseAdmin
       .from("product_reviews")
       .update({
@@ -3317,6 +4258,29 @@ export const deleteAdminReviewServerFn = createServerFn({ method: "POST" })
   .validator((params: { authToken?: string | undefined; reviewId: string }) => params)
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [deleted] = await sql<{ product_id: string | null }[]>`
+          DELETE FROM product_reviews WHERE id = ${data.reviewId} RETURNING product_id
+        `;
+        if (deleted?.product_id) {
+          const [prod] = await sql<{ slug: string }[]>`
+            SELECT slug FROM products WHERE id = ${deleted.product_id} LIMIT 1
+          `.catch(() => []);
+          invalidateProductReviewsCache(prod?.slug);
+        } else {
+          invalidateProductReviewsCache();
+        }
+
+        await recordAdminAuditLog(admin, "review_delete", "review", data.reviewId, {});
+        return { success: true };
+      } catch (dbErr) {
+        handleDirectDbWriteError(dbErr, "Admin Review Delete");
+      }
+    }
+
     const { data: deleted, error } = await supabaseAdmin
       .from("product_reviews")
       .delete()
@@ -3396,6 +4360,36 @@ export const saveAdminUserServerFn = createServerFn({ method: "POST" })
       updated_at: new Date().toISOString(),
     };
 
+    const sql = getDb();
+    if (sql) {
+      try {
+        let result;
+        if (data.id) {
+          const [updated] = await sql<Tables<"admin_users">[]>`
+            UPDATE admin_users
+            SET email = ${payload.email}, full_name = ${payload.full_name}, role = ${payload.role}, is_active = ${payload.is_active}, updated_at = now()
+            WHERE id = ${data.id}
+            RETURNING *
+          `;
+          if (!updated) throw new Error("Admin user not found");
+          result = updated;
+          await recordAdminAuditLog(admin, "admin_user_update", "admin_user", data.id, payload);
+        } else {
+          const [created] = await sql<Tables<"admin_users">[]>`
+            INSERT INTO admin_users (email, full_name, role, is_active, permissions, created_at, updated_at)
+            VALUES (${payload.email}, ${payload.full_name}, ${payload.role}, ${payload.is_active}, ${sql.json(["*"])}, now(), now())
+            RETURNING *
+          `;
+          if (!created) throw new Error("Failed to create admin user");
+          result = created;
+          await recordAdminAuditLog(admin, "admin_user_create", "admin_user", created.id, payload);
+        }
+        return { success: true, adminUser: result };
+      } catch (dbErr) {
+        handleDirectDbWriteError(dbErr, "Admin User Save");
+      }
+    }
+
     if (data.id) {
       const { data: updated, error } = await supabaseAdmin
         .from("admin_users")
@@ -3426,6 +4420,26 @@ export const toggleAdminUserStatusServerFn = createServerFn({ method: "POST" })
   .validator((params: { authToken?: string | undefined; id: string; isActive: boolean }) => params)
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [updated] = await sql<Tables<"admin_users">[]>`
+          UPDATE admin_users
+          SET is_active = ${data.isActive}, updated_at = now()
+          WHERE id = ${data.id}
+          RETURNING *
+        `;
+        if (!updated) throw new Error("Admin user not found");
+        await recordAdminAuditLog(admin, "admin_user_toggle", "admin_user", data.id, {
+          is_active: data.isActive,
+        });
+        return { success: true, adminUser: updated };
+      } catch (dbErr) {
+        handleDirectDbWriteError(dbErr, "Admin User Toggle");
+      }
+    }
+
     const { data: updated, error } = await supabaseAdmin
       .from("admin_users")
       .update({ is_active: data.isActive, updated_at: new Date().toISOString() })
@@ -3560,21 +4574,53 @@ export const adminLoginServerFn = createServerFn({ method: "POST" })
     }
 
     const isWhitelisted = isWhitelistedAdminEmail(email);
-    const { data: adminUser } = await supabaseAdmin
-      .from("admin_users")
-      .select("id, email, full_name, role, is_active")
-      .ilike("email", email)
-      .maybeSingle();
+    let adminUser: { id: string; email: string; full_name: string | null; role: string; is_active: boolean } | null = null;
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [row] = await sql<{ id: string; email: string; full_name: string | null; role: string; is_active: boolean }[]>`
+          SELECT id, email, full_name, role, is_active
+          FROM public.admin_users
+          WHERE lower(email) = ${email}
+          LIMIT 1
+        `;
+        if (row) adminUser = row;
+      } catch (err) {
+        console.warn("[Admin Login] Direct DB admin_users lookup notice:", err);
+      }
+    }
+
+    if (!adminUser) {
+      try {
+        const { data: au } = await supabaseAdmin
+          .from("admin_users")
+          .select("id, email, full_name, role, is_active")
+          .ilike("email", email)
+          .maybeSingle();
+        if (au) adminUser = au;
+      } catch {}
+    }
 
     if (adminUser && !adminUser.is_active) {
       throw new Error("Access Denied: Your administrator account has been deactivated.");
     }
 
-    if (adminUser) {
-      await supabaseAdmin
-        .from("admin_users")
-        .update({ last_login: new Date().toISOString() })
-        .eq("id", adminUser.id);
+    if (adminUser && sql) {
+      try {
+        await sql`
+          UPDATE public.admin_users
+          SET last_login = now(), updated_at = now()
+          WHERE id = ${adminUser.id}
+        `;
+      } catch {}
+    } else if (adminUser) {
+      try {
+        await supabaseAdmin
+          .from("admin_users")
+          .update({ last_login: new Date().toISOString() })
+          .eq("id", adminUser.id);
+      } catch {}
     }
 
     await recordAdminAuditLog(verifiedIdentity, "admin_login", "admin_session", email, {
