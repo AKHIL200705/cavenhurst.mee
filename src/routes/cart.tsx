@@ -87,6 +87,9 @@ function Cart() {
                   <img
                     src={itemImage}
                     alt={itemName}
+                    width={96}
+                    height={128}
+                    decoding="async"
                     className="h-32 w-24 rounded-lg bg-paper object-cover"
                   />
                 ) : (

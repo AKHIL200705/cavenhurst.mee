@@ -1,37 +1,88 @@
-import teeNavy from "@/assets/tee-navy.jpg";
-import teeCream from "@/assets/tee-cream.jpg";
-import teeGraphic from "@/assets/tee-graphic.jpg";
-import hoodieNavy from "@/assets/hoodie-navy.jpg";
-import jacketNavy from "@/assets/jacket-navy.jpg";
-import hero from "@/assets/hero-urban-motion.jpg";
-import fabricNavy from "@/assets/fabric-navy.jpg";
-import teeSilver from "@/assets/tee-silver.jpg";
-import teeWhite from "@/assets/tee-white.jpg";
-import teeBlack from "@/assets/tee-black.jpg";
-import teeSky from "@/assets/tee-sky.jpg";
-import hoodieBlack from "@/assets/hoodie-black.jpg";
-import hoodieSilver from "@/assets/hoodie-silver.jpg";
-import graphicNavy from "@/assets/tee-graphic-navy.jpg";
-import fanBlack from "@/assets/tee-fan-black.jpg";
-import fanWhite from "@/assets/tee-fan-white.jpg";
+import teeNavy from "@/assets/tee-navy.webp";
+import teeNavySm from "@/assets/tee-navy-sm.webp";
+import teeCream from "@/assets/tee-cream.webp";
+import teeCreamSm from "@/assets/tee-cream-sm.webp";
+import teeGraphic from "@/assets/tee-graphic.webp";
+import teeGraphicSm from "@/assets/tee-graphic-sm.webp";
+import hoodieNavy from "@/assets/hoodie-navy.webp";
+import hoodieNavySm from "@/assets/hoodie-navy-sm.webp";
+import jacketNavy from "@/assets/jacket-navy.webp";
+import jacketNavySm from "@/assets/jacket-navy-sm.webp";
+import hero from "@/assets/hero-urban-motion.webp";
+import heroSm from "@/assets/hero-urban-motion-sm.webp";
+import fabricNavy from "@/assets/fabric-navy.webp";
+import fabricNavySm from "@/assets/fabric-navy-sm.webp";
+import teeSilver from "@/assets/tee-silver.webp";
+import teeSilverSm from "@/assets/tee-silver-sm.webp";
+import teeWhite from "@/assets/tee-white.webp";
+import teeWhiteSm from "@/assets/tee-white-sm.webp";
+import teeBlack from "@/assets/tee-black.webp";
+import teeBlackSm from "@/assets/tee-black-sm.webp";
+import teeSky from "@/assets/tee-sky.webp";
+import teeSkySm from "@/assets/tee-sky-sm.webp";
+import hoodieBlack from "@/assets/hoodie-black.webp";
+import hoodieBlackSm from "@/assets/hoodie-black-sm.webp";
+import hoodieSilver from "@/assets/hoodie-silver.webp";
+import hoodieSilverSm from "@/assets/hoodie-silver-sm.webp";
+import graphicNavy from "@/assets/tee-graphic-navy.webp";
+import graphicNavySm from "@/assets/tee-graphic-navy-sm.webp";
+import fanBlack from "@/assets/tee-fan-black.webp";
+import fanBlackSm from "@/assets/tee-fan-black-sm.webp";
+import fanWhite from "@/assets/tee-fan-white.webp";
+import fanWhiteSm from "@/assets/tee-fan-white-sm.webp";
 
 const PRODUCT_ASSET_BY_FILENAME: Record<string, string> = {
   "fabric-navy.jpg": fabricNavy,
+  "fabric-navy.webp": fabricNavy,
   "hero-urban-motion.jpg": hero,
+  "hero-urban-motion.webp": hero,
   "hoodie-black.jpg": hoodieBlack,
+  "hoodie-black.webp": hoodieBlack,
   "hoodie-navy.jpg": hoodieNavy,
+  "hoodie-navy.webp": hoodieNavy,
   "hoodie-silver.jpg": hoodieSilver,
+  "hoodie-silver.webp": hoodieSilver,
   "jacket-navy.jpg": jacketNavy,
+  "jacket-navy.webp": jacketNavy,
   "tee-black.jpg": teeBlack,
+  "tee-black.webp": teeBlack,
   "tee-cream.jpg": teeCream,
+  "tee-cream.webp": teeCream,
   "tee-fan-black.jpg": fanBlack,
+  "tee-fan-black.webp": fanBlack,
   "tee-fan-white.jpg": fanWhite,
+  "tee-fan-white.webp": fanWhite,
   "tee-graphic-navy.jpg": graphicNavy,
+  "tee-graphic-navy.webp": graphicNavy,
   "tee-graphic.jpg": teeGraphic,
+  "tee-graphic.webp": teeGraphic,
   "tee-navy.jpg": teeNavy,
+  "tee-navy.webp": teeNavy,
   "tee-silver.jpg": teeSilver,
+  "tee-silver.webp": teeSilver,
   "tee-sky.jpg": teeSky,
+  "tee-sky.webp": teeSky,
   "tee-white.jpg": teeWhite,
+  "tee-white.webp": teeWhite,
+};
+
+const SRCSET_BY_ASSET_URL: Record<string, string> = {
+  [fabricNavy]: `${fabricNavySm} 800w, ${fabricNavy} 1600w`,
+  [hero]: `${heroSm} 800w, ${hero} 1600w`,
+  [hoodieBlack]: `${hoodieBlackSm} 480w, ${hoodieBlack} 800w`,
+  [hoodieNavy]: `${hoodieNavySm} 480w, ${hoodieNavy} 800w`,
+  [hoodieSilver]: `${hoodieSilverSm} 480w, ${hoodieSilver} 800w`,
+  [jacketNavy]: `${jacketNavySm} 480w, ${jacketNavy} 800w`,
+  [teeBlack]: `${teeBlackSm} 480w, ${teeBlack} 800w`,
+  [teeCream]: `${teeCreamSm} 480w, ${teeCream} 800w`,
+  [fanBlack]: `${fanBlackSm} 480w, ${fanBlack} 800w`,
+  [fanWhite]: `${fanWhiteSm} 480w, ${fanWhite} 800w`,
+  [graphicNavy]: `${graphicNavySm} 480w, ${graphicNavy} 800w`,
+  [teeGraphic]: `${teeGraphicSm} 480w, ${teeGraphic} 800w`,
+  [teeNavy]: `${teeNavySm} 480w, ${teeNavy} 800w`,
+  [teeSilver]: `${teeSilverSm} 480w, ${teeSilver} 800w`,
+  [teeSky]: `${teeSkySm} 480w, ${teeSky} 800w`,
+  [teeWhite]: `${teeWhiteSm} 480w, ${teeWhite} 800w`,
 };
 
 /**
@@ -55,6 +106,12 @@ export function resolveProductAsset(src?: string | null): string {
   const cleanPath = trimmed.split("?")[0] || trimmed;
   const filename = cleanPath.split("/").pop() || cleanPath;
   return PRODUCT_ASSET_BY_FILENAME[filename] || trimmed;
+}
+
+export function resolveProductSrcSet(src?: string | null): string | undefined {
+  const resolved = resolveProductAsset(src);
+  if (!resolved) return undefined;
+  return SRCSET_BY_ASSET_URL[resolved];
 }
 
 export type Color = { name: string; hex: string };

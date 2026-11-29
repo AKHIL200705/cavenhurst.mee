@@ -24,6 +24,8 @@ import {
 } from "./shipmaxx";
 import {
   getVariantAvailableStock,
+  parseStockMap,
+  releaseExpiredInventoryReservations,
   reserveOrderInventory,
   commitOrderInventory,
   releaseOrderInventoryReservations,
@@ -139,44 +141,98 @@ async function calculateOrderTotals(cart: CheckoutCartItemInput[], couponCode: s
     image: string | null;
   }> = [];
 
-  for (const item of cart) {
-    // 1. Fetch current price and inventory directly from Supabase
-    const { data: dbProd, error } = await supabaseAdmin
-      .from("products")
-      .select("id, slug, name, price, stock, is_published, images")
-      .eq("slug", item.slug)
-      .eq("is_published", true)
-      .maybeSingle();
+  await releaseExpiredInventoryReservations(false);
 
-    if (error || !dbProd) {
+  const uniqueSlugs = [...new Set(cart.map((item) => item.slug).filter(Boolean))];
+  const { data: dbProducts, error: prodBatchErr } = await supabaseAdmin
+    .from("products")
+    .select("id, slug, name, price, stock, is_published, images")
+    .in("slug", uniqueSlugs)
+    .eq("is_published", true);
+
+  if (prodBatchErr) {
+    throw new Error("Could not load products for checkout right now. Please try again.");
+  }
+
+  const productBySlug = new Map((dbProducts || []).map((p) => [p.slug, p]));
+  const productIds = (dbProducts || []).map((p) => p.id);
+
+  // Batch fetch variants and inventory across all cart products cleanly in parallel
+  const variantsByProductId = new Map<
+    string,
+    Array<{ id: string; size: string; color: string | null; stock_quantity: number | null }>
+  >();
+  const inventoryByVariantId = new Map<
+    string,
+    { stock_quantity: number | null; reserved_quantity: number | null }
+  >();
+
+  if (productIds.length > 0) {
+    const [{ data: allVariants }, { data: allInv }] = await Promise.all([
+      supabaseAdmin
+        .from("product_variants")
+        .select("id, product_id, size, color, stock_quantity")
+        .in("product_id", productIds),
+      supabaseAdmin
+        .from("inventory")
+        .select("variant_id, stock_quantity, reserved_quantity")
+        .in("product_id", productIds),
+    ]);
+
+    for (const v of allVariants || []) {
+      if (!v.product_id) continue;
+      const list = variantsByProductId.get(v.product_id) || [];
+      list.push(v);
+      variantsByProductId.set(v.product_id, list);
+    }
+
+    for (const inv of allInv || []) {
+      if (!inv.variant_id) continue;
+      inventoryByVariantId.set(inv.variant_id, {
+        stock_quantity: inv.stock_quantity,
+        reserved_quantity: inv.reserved_quantity,
+      });
+    }
+  }
+
+  for (const item of cart) {
+    const dbProd = productBySlug.get(item.slug);
+    if (!dbProd) {
       throw new Error(`Product "${item.slug}" is no longer available in the store catalog.`);
     }
 
-    // Verify live stock availability server-side using public.inventory
-    const stockInfo = await getVariantAvailableStock(dbProd.id, item.size, item.color);
-    const available = stockInfo.variantId
-      ? stockInfo.available
-      : (((dbProd.stock || {}) as Record<string, number>)[item.size] ?? 0);
+    const prodVariants = (variantsByProductId.get(dbProd.id) || []).filter(
+      (v) => v.size === item.size,
+    );
+    const cleanColor = item.color?.trim().toLowerCase() || "";
+    const matchedVariant =
+      (cleanColor
+        ? prodVariants.find((v) => (v.color || "").trim().toLowerCase() === cleanColor)
+        : undefined) ?? prodVariants[0];
+
+    let available = 0;
+    let variantId: string | null = matchedVariant?.id ?? null;
+
+    if (matchedVariant) {
+      const inv = inventoryByVariantId.get(matchedVariant.id);
+      const totalStock = inv
+        ? Number(inv.stock_quantity) || 0
+        : Number(matchedVariant.stock_quantity) || 0;
+      const reserved = inv ? Number(inv.reserved_quantity) || 0 : 0;
+      available = Math.max(0, totalStock - reserved);
+    } else if (variantsByProductId.get(dbProd.id)?.length) {
+      // Fallback helper if variant lookup needs exact DB resolution
+      const stockInfo = await getVariantAvailableStock(dbProd.id, item.size, item.color);
+      variantId = stockInfo.variantId;
+      available = variantId ? stockInfo.available : (parseStockMap(dbProd.stock)[item.size] ?? 0);
+    } else {
+      available = parseStockMap(dbProd.stock)[item.size] ?? 0;
+    }
 
     if (available < item.qty) {
       throw new Error(
         `Insufficient inventory for "${dbProd.name}" (${item.size}${item.color ? `, ${item.color}` : ""}). Available: ${available}, requested: ${item.qty}`,
       );
-    }
-
-    // Fetch matching variant including color
-    let variantId = stockInfo.variantId;
-    if (!variantId) {
-      const varQuery = supabaseAdmin
-        .from("product_variants")
-        .select("id")
-        .eq("product_id", dbProd.id)
-        .eq("size", item.size);
-      if (item.color?.trim()) {
-        varQuery.ilike("color", item.color.trim());
-      }
-      const { data: variants } = await varQuery.limit(1);
-      if (variants && variants[0]?.id) variantId = variants[0].id;
     }
 
     const price = Number(dbProd.price) || 0;

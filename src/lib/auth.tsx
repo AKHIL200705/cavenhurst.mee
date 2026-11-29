@@ -1,5 +1,13 @@
 import type React from "react";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { persistWelcome } from "./welcome";
 import {
@@ -98,10 +106,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // 2. Fallback to stored customer session token if present
         const stored =
           typeof window !== "undefined" ? localStorage.getItem(GOOGLE_SESSION_STORAGE_KEY) : null;
-        if (!stored) return false;
+        if (!stored) {
+          if (typeof document !== "undefined") {
+            document.cookie = "cavenhusrt_logged_in=; Max-Age=0; path=/; SameSite=Lax";
+          }
+          return false;
+        }
         const parsed = JSON.parse(stored);
         if (!parsed?.sessionToken || typeof parsed.sessionToken !== "string") {
           localStorage.removeItem(GOOGLE_SESSION_STORAGE_KEY);
+          if (typeof document !== "undefined") {
+            document.cookie = "cavenhusrt_logged_in=; Max-Age=0; path=/; SameSite=Lax";
+          }
           return false;
         }
         const checked = await checkGoogleSessionServerFn({
@@ -115,6 +131,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return true;
         }
         localStorage.removeItem(GOOGLE_SESSION_STORAGE_KEY);
+        if (typeof document !== "undefined") {
+          document.cookie = "cavenhusrt_logged_in=; Max-Age=0; path=/; SameSite=Lax";
+        }
       } catch {
         // Ignore storage / network errors and allow fallback
       }
@@ -126,29 +145,107 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (active) setReady(true);
     }, 2000);
 
-    googleCheckInFlight = true;
-    void verifyStoredGoogleSession()
-      .then((restored) => {
-        googleCheckInFlight = false;
-        if (!active || restored) return;
-        supabase.auth
-          .getSession()
-          .then(({ data: { session } }) => {
-            if (!active) return;
-            if (session?.user) {
-              setUser((session.user as unknown as AuthUser) ?? null);
-              setSessionToken(session.access_token ?? null);
-            }
+    const hasCookieHint =
+      typeof document !== "undefined" &&
+      document.cookie.split(";").some((c) => c.trim().startsWith("cavenhusrt_logged_in="));
+    const hasStoredGoogle = (() => {
+      try {
+        return (
+          typeof window !== "undefined" && Boolean(localStorage.getItem(GOOGLE_SESSION_STORAGE_KEY))
+        );
+      } catch {
+        return false;
+      }
+    })();
+    const hasSupabaseStorageToken = (() => {
+      try {
+        if (typeof window === "undefined") return false;
+        return Object.keys(localStorage).some((k) => /^sb-.*-auth-token$/.test(k));
+      } catch {
+        return false;
+      }
+    })();
+
+    const currentPath = typeof window !== "undefined" ? window.location.pathname : "/";
+    const isAuthSensitivePath =
+      currentPath.startsWith("/account") ||
+      currentPath.startsWith("/checkout") ||
+      currentPath.startsWith("/admin") ||
+      currentPath === "/welcome" ||
+      currentPath === "/complete-profile" ||
+      currentPath === "/login";
+    const alreadyProbedCookie = (() => {
+      try {
+        return (
+          typeof window !== "undefined" && Boolean(sessionStorage.getItem("cavenhusrt_hc_probed"))
+        );
+      } catch {
+        return false;
+      }
+    })();
+
+    if (hasCookieHint || hasStoredGoogle) {
+      googleCheckInFlight = true;
+      void verifyStoredGoogleSession()
+        .then((restored) => {
+          googleCheckInFlight = false;
+          if (!active || restored) return;
+          if (!hasSupabaseStorageToken) {
+            clearTimeout(authInitTimer);
             setReady(true);
-          })
-          .catch(() => {
-            if (active) setReady(true);
-          });
-      })
-      .catch(() => {
-        googleCheckInFlight = false;
-        if (active) setReady(true);
-      });
+            return;
+          }
+          supabase.auth
+            .getSession()
+            .then(({ data: { session } }) => {
+              if (!active) return;
+              if (session?.user) {
+                setUser((session.user as unknown as AuthUser) ?? null);
+                setSessionToken(session.access_token ?? null);
+              }
+              clearTimeout(authInitTimer);
+              setReady(true);
+            })
+            .catch(() => {
+              if (active) setReady(true);
+            });
+        })
+        .catch(() => {
+          googleCheckInFlight = false;
+          if (active) setReady(true);
+        });
+    } else if (hasSupabaseStorageToken) {
+      supabase.auth
+        .getSession()
+        .then(({ data: { session } }) => {
+          if (!active) return;
+          if (session?.user) {
+            setUser((session.user as unknown as AuthUser) ?? null);
+            setSessionToken(session.access_token ?? null);
+          }
+          clearTimeout(authInitTimer);
+          setReady(true);
+        })
+        .catch(() => {
+          if (active) setReady(true);
+        });
+    } else {
+      // Anonymous browser without local or hint-cookie tokens: mark ready immediately
+      clearTimeout(authInitTimer);
+      setReady(true);
+      // One-time non-blocking check on sensitive pages or first session visit for pre-deploy HttpOnly cookies
+      if (isAuthSensitivePath || !alreadyProbedCookie) {
+        try {
+          sessionStorage.setItem("cavenhusrt_hc_probed", "1");
+        } catch {
+          /* ignore */
+        }
+        googleCheckInFlight = true;
+        void verifyStoredGoogleSession().finally(() => {
+          googleCheckInFlight = false;
+        });
+      }
+    }
 
     // Active listener for Supabase authentication state
     const { data } = supabase.auth.onAuthStateChange((_e, s) => {
@@ -302,7 +399,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [user, sessionToken, attempt]);
 
-  const refreshProfile = async (): Promise<boolean> => {
+  const refreshProfile = useCallback(async (): Promise<boolean> => {
     if (!user) return false;
     setProfileChecking(true);
     try {
@@ -317,9 +414,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setProfileChecking(false);
     }
-  };
+  }, [user, sessionToken]);
 
-  const setGoogleSession = (newUser: AuthUser, newSessionToken: string) => {
+  const setGoogleSession = useCallback((newUser: AuthUser, newSessionToken: string) => {
     const isAdminAccount = Boolean(newUser?.app_metadata?.["is_admin"]);
     try {
       if (isAdminAccount) {
@@ -340,9 +437,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     checkProfileCompletionServerFn({ data: { authToken: newSessionToken } })
       .then((res) => setProfileCompleted(Boolean(res.isAdmin || res.profileCompleted)))
       .catch(() => {});
-  };
+  }, []);
 
-  const completeWelcome = async () => {
+  const completeWelcome = useCallback(async () => {
     if (!user) throw new Error("Please sign in again.");
     const userId = user.id;
 
@@ -352,12 +449,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       () => setWelcome({ userId, seen: true, error: false }),
     );
-  };
+  }, [user, sessionToken]);
 
-  const signOut = async () => {
+  const signOut = useCallback(async () => {
     try {
       localStorage.removeItem(GOOGLE_SESSION_STORAGE_KEY);
       localStorage.removeItem("cavenhusrt_admin_token");
+      sessionStorage.removeItem("cavenhusrt_hc_probed");
+      if (typeof document !== "undefined") {
+        document.cookie = "cavenhusrt_logged_in=; Max-Age=0; path=/; SameSite=Lax";
+      }
     } catch {
       /* ignore */
     }
@@ -395,29 +496,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSessionToken(null);
     setProfileCompleted(false);
     setProfileChecking(false);
-  };
+  }, []);
 
-  return (
-    <Ctx.Provider
-      value={{
-        user,
-        sessionToken,
-        ready,
-        welcomeReady: !user || welcome?.userId === user.id,
-        welcomeSeen: welcome?.userId === user?.id && welcome?.seen === true,
-        welcomeError: welcome?.userId === user?.id && welcome?.error === true,
-        profileCompleted,
-        profileChecking,
-        refreshProfile,
-        retryWelcome: () => setAttempt((n) => n + 1),
-        completeWelcome,
-        setGoogleSession,
-        signOut,
-      }}
-    >
-      {children}
-    </Ctx.Provider>
+  const retryWelcome = useCallback(() => setAttempt((n) => n + 1), []);
+
+  const value = useMemo<Auth>(
+    () => ({
+      user,
+      sessionToken,
+      ready,
+      welcomeReady: !user || welcome?.userId === user.id,
+      welcomeSeen: welcome?.userId === user?.id && welcome?.seen === true,
+      welcomeError: welcome?.userId === user?.id && welcome?.error === true,
+      profileCompleted,
+      profileChecking,
+      refreshProfile,
+      retryWelcome,
+      completeWelcome,
+      setGoogleSession,
+      signOut,
+    }),
+    [
+      user,
+      sessionToken,
+      ready,
+      welcome,
+      profileCompleted,
+      profileChecking,
+      refreshProfile,
+      retryWelcome,
+      completeWelcome,
+      setGoogleSession,
+      signOut,
+    ],
   );
+
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
 export const useAuth = () => useContext(Ctx);

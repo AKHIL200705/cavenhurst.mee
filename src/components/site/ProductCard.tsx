@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Check, Eye, Heart, ShoppingBag } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { toast } from "sonner";
 import { useStore } from "@/lib/store";
 import {
@@ -8,6 +8,7 @@ import {
   imageFor,
   inStock,
   resolveProductAsset,
+  resolveProductSrcSet,
   type Product,
   type Size,
 } from "@/lib/products";
@@ -16,7 +17,17 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 
-export function ProductCard({ p, layout = "grid" }: { p: Product; layout?: "grid" | "list" }) {
+export const ProductCard = memo(function ProductCard({
+  p,
+  layout = "grid",
+  priority = false,
+  highPriority = false,
+}: {
+  p: Product;
+  layout?: "grid" | "list";
+  priority?: boolean;
+  highPriority?: boolean;
+}) {
   const { wishlist, toggleWish, add } = useStore();
   const [color, setColor] = useState(p.colors[0]?.name ?? "");
   const [heartPopping, setHeartPopping] = useState(false);
@@ -104,24 +115,37 @@ export function ProductCard({ p, layout = "grid" }: { p: Product; layout?: "grid
         >
           <img
             src={primarySrc}
+            srcSet={resolveProductSrcSet(primarySrc)}
+            sizes={
+              layout === "list"
+                ? "(min-width: 640px) 224px, 160px"
+                : "(min-width: 1280px) 25vw, (min-width: 1024px) 33vw, 50vw"
+            }
             key={primarySrc}
             alt={`${p.name} in ${color}`}
-            loading="lazy"
+            loading={priority ? "eager" : "lazy"}
+            fetchPriority={highPriority ? "high" : undefined}
             decoding="async"
             width={800}
-            height={1000}
+            height={1008}
             className="product-image h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
           />
 
           {hoverSrc && (
             <img
               src={hoverSrc}
+              srcSet={resolveProductSrcSet(hoverSrc)}
+              sizes={
+                layout === "list"
+                  ? "(min-width: 640px) 224px, 160px"
+                  : "(min-width: 1280px) 25vw, (min-width: 1024px) 33vw, 50vw"
+              }
               alt=""
               aria-hidden="true"
               loading="lazy"
               decoding="async"
               width={800}
-              height={1000}
+              height={1008}
               className="pointer-events-none absolute inset-0 hidden h-full w-full object-cover opacity-0 transition-opacity duration-500 ease-out group-hover:opacity-100 motion-reduce:hidden sm:block"
             />
           )}
@@ -255,6 +279,10 @@ export function ProductCard({ p, layout = "grid" }: { p: Product; layout?: "grid
               <img
                 src={primarySrc}
                 alt={`${p.name} in ${color}`}
+                width={800}
+                height={1008}
+                loading="lazy"
+                decoding="async"
                 className="h-full w-full object-cover"
               />
             </div>
@@ -359,4 +387,4 @@ export function ProductCard({ p, layout = "grid" }: { p: Product; layout?: "grid
       </Dialog>
     </>
   );
-}
+});

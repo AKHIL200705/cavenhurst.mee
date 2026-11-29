@@ -828,7 +828,14 @@ function Checkout() {
                 className="flex gap-3 rounded-lg border border-border/60 bg-background/40 p-2.5 text-sm"
               >
                 {itemImage ? (
-                  <img src={itemImage} alt={itemName} className="h-20 w-16 rounded object-cover" />
+                  <img
+                    src={itemImage}
+                    alt={itemName}
+                    width={64}
+                    height={80}
+                    decoding="async"
+                    className="h-20 w-16 rounded object-cover"
+                  />
                 ) : (
                   <div className="h-20 w-16 rounded bg-muted flex items-center justify-center text-[10px] text-muted-foreground">
                     CAV

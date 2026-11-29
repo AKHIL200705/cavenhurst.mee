@@ -242,44 +242,51 @@ export const checkProfileCompletionServerFn = createServerFn({ method: "POST" })
     const sql = getDb();
     let profile: Record<string, unknown> | null = null;
 
-    if (sql) {
-      try {
-        if (authUuid) {
-          const [p] = await sql`
-            SELECT id, full_name, email, mobile_number, phone, profile_completed
-            FROM public.profiles
-            WHERE id = ${authUuid}::uuid
-            LIMIT 1
-          `;
-          if (p) profile = p;
-        }
+    const loadProfilePromise = (async () => {
+      if (sql) {
+        try {
+          if (authUuid) {
+            const [p] = await sql`
+              SELECT id, full_name, email, mobile_number, phone, profile_completed
+              FROM public.profiles
+              WHERE id = ${authUuid}::uuid
+              LIMIT 1
+            `;
+            if (p) return p;
+          }
 
-        if (!profile && cleanEmail) {
-          const [p] = await sql`
-            SELECT id, full_name, email, mobile_number, phone, profile_completed
-            FROM public.profiles
-            WHERE lower(email) = ${cleanEmail}
-            LIMIT 1
-          `;
-          if (p) profile = p;
+          if (cleanEmail) {
+            const [p] = await sql`
+              SELECT id, full_name, email, mobile_number, phone, profile_completed
+              FROM public.profiles
+              WHERE lower(email) = ${cleanEmail}
+              LIMIT 1
+            `;
+            if (p) return p;
+          }
+        } catch (dbErr) {
+          console.warn("[checkProfileCompletion] DB query note:", dbErr);
         }
-      } catch (dbErr) {
-        console.warn("[checkProfileCompletion] DB query note:", dbErr);
       }
-    }
 
-    if (!profile) {
       try {
         const { data: p } = await supabaseAdmin
           .from("profiles")
           .select("id, full_name, email, mobile_number, phone, profile_completed")
           .eq(authUuid ? "id" : "email", authUuid || cleanEmail || "")
           .maybeSingle();
-        if (p) profile = p as unknown as Record<string, unknown>;
+        if (p) return p as unknown as Record<string, unknown>;
       } catch {
         /* ignore */
       }
-    }
+      return null;
+    })();
+
+    const [loadedProfile, isAdmin] = await Promise.all([
+      loadProfilePromise,
+      resolveIsActiveAdmin(auth.id, auth.email),
+    ]);
+    profile = loadedProfile;
 
     const fullName = (profile?.["full_name"] as string | null)?.trim() || null;
     const rawMobile =
@@ -292,8 +299,6 @@ export const checkProfileCompletionServerFn = createServerFn({ method: "POST" })
     );
     const hasValidMobile = Boolean(cleanMobile && cleanMobile.length === 10);
     const isCompleted = Boolean(profile?.["profile_completed"] || (hasValidName && hasValidMobile));
-
-    const isAdmin = await resolveIsActiveAdmin(auth.id, auth.email);
 
     return {
       authenticated: true,

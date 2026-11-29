@@ -26,7 +26,8 @@ import {
   sendForgotPasswordOtpServerFn,
   resetPasswordWithOtpServerFn,
 } from "@/server/auth";
-import fabric from "@/assets/fabric-navy.jpg";
+import fabric from "@/assets/fabric-navy.webp";
+import fabricSm from "@/assets/fabric-navy-sm.webp";
 
 export const Route = createFileRoute("/login")({
   head: () =>
@@ -54,7 +55,7 @@ function GoogleIcon({ className }: { className?: string }) {
       />
       <path
         fill="#EA4335"
-        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
+        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
       />
     </svg>
   );
@@ -275,7 +276,7 @@ function Login() {
     window.location.assign(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
   };
 
-  const ensureGoogleGsiLoaded = (): Promise<{
+  const _ensureGoogleGsiLoaded = (): Promise<{
     oauth2?: {
       initTokenClient: (config: {
         client_id: string;
@@ -363,8 +364,8 @@ function Login() {
       );
     });
 
-  const startGisTokenPopup = (
-    accounts: NonNullable<Awaited<ReturnType<typeof ensureGoogleGsiLoaded>>>,
+  const _startGisTokenPopup = (
+    accounts: NonNullable<Awaited<ReturnType<typeof _ensureGoogleGsiLoaded>>>,
   ): boolean => {
     if (accounts.oauth2) {
       try {
@@ -806,7 +807,16 @@ function Login() {
 
   return (
     <div className="relative -mb-px overflow-hidden">
-      <img src={fabric} alt="" className="absolute inset-0 h-full w-full object-cover" />
+      <img
+        src={fabric}
+        srcSet={`${fabricSm} 800w, ${fabric} 1600w`}
+        sizes="100vw"
+        alt=""
+        width={1600}
+        height={1008}
+        decoding="async"
+        className="absolute inset-0 h-full w-full object-cover"
+      />
       <div className="relative mx-auto flex min-h-[90vh] max-w-md flex-col">
         {/* Brand Header */}
         <div className="flex flex-1 flex-col items-center justify-center px-6 py-10 text-center font-sans">

@@ -11,12 +11,28 @@ import { getDb } from "@/server/db";
 
 export const SESSION_COOKIE_NAME = "cavenhusrt_session";
 export const ADMIN_SESSION_COOKIE_NAME = "cavenhusrt_admin_session";
+/** Non-sensitive boolean cookie letting the client pre-paint script know an HttpOnly session may exist. */
+export const SESSION_HINT_COOKIE_NAME = "cavenhusrt_logged_in";
 
 function isHttpsRequest(): boolean {
   try {
     return getRequestProtocol({ xForwardedProto: true }) === "https";
   } catch {
     return false;
+  }
+}
+
+export function setSessionHintCookie(maxAgeSeconds = 30 * 24 * 3600): void {
+  try {
+    setCookie(SESSION_HINT_COOKIE_NAME, "1", {
+      httpOnly: false,
+      sameSite: "lax",
+      path: "/",
+      secure: isHttpsRequest(),
+      maxAge: maxAgeSeconds,
+    });
+  } catch {
+    // Non-HTTP execution (unit tests / CLI scripts) cleanly ignores cookie headers
   }
 }
 
@@ -33,6 +49,15 @@ export function setSessionCookie(name: string, token: string, maxAgeSeconds = 7 
       secure: isHttpsRequest(),
       maxAge: maxAgeSeconds,
     });
+    if (name === SESSION_COOKIE_NAME || name === ADMIN_SESSION_COOKIE_NAME) {
+      setCookie(SESSION_HINT_COOKIE_NAME, "1", {
+        httpOnly: false,
+        sameSite: "lax",
+        path: "/",
+        secure: isHttpsRequest(),
+        maxAge: maxAgeSeconds,
+      });
+    }
   } catch {
     // Non-HTTP execution (unit tests / CLI scripts) cleanly ignores cookie headers
   }
@@ -52,6 +77,12 @@ export function clearSessionCookies(): void {
     });
     deleteCookie(SESSION_COOKIE_NAME, {
       httpOnly: true,
+      sameSite: "lax",
+      path: "/",
+      secure,
+    });
+    deleteCookie(SESSION_HINT_COOKIE_NAME, {
+      httpOnly: false,
       sameSite: "lax",
       path: "/",
       secure,
@@ -486,6 +517,24 @@ export async function verifyGoogleSessionOrToken(
   const session = await verifySessionToken(token);
   if (session) return session;
 
+  // Only inspect JWT issuer to avoid sending non-Google (e.g. Supabase) JWTs to Google's tokeninfo endpoint.
+  // Authoritative cryptographic verification always happens inside verifyGoogleIdToken below.
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3 || !parts[1]) return null;
+    const rawClaims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as {
+      iss?: unknown;
+    };
+    if (
+      rawClaims?.iss !== "https://accounts.google.com" &&
+      rawClaims?.iss !== "accounts.google.com"
+    ) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
   // 2. Try raw Google ID token
   try {
     const googleUser = await verifyGoogleIdToken(token);
@@ -531,6 +580,46 @@ export function formatAuthUser(payload: {
   };
 }
 
+async function lookupCustomerUuid(
+  authUid: string,
+  email?: string | null,
+): Promise<string | undefined> {
+  const cleanEmail = email?.toLowerCase().trim() || null;
+  const sql = getDb();
+  if (sql) {
+    try {
+      const [cust] = await sql<{ id: string }[]>`
+        SELECT id FROM public.customers
+        WHERE auth_provider_uid = ${authUid}
+           OR (${cleanEmail ? sql`email IS NOT NULL AND lower(email) = ${cleanEmail}` : sql`false`})
+        LIMIT 1
+      `;
+      return cust?.id;
+    } catch (dbErr) {
+      console.warn("[lookupCustomerUuid] Direct DB query fallback note:", dbErr);
+    }
+  }
+
+  const { data: cust } = await supabaseAdmin
+    .from("customers")
+    .select("id")
+    .eq("auth_provider_uid", authUid)
+    .maybeSingle();
+
+  if (cust?.id) return cust.id;
+
+  if (cleanEmail) {
+    const { data: custByEmail } = await supabaseAdmin
+      .from("customers")
+      .select("id")
+      .eq("email", cleanEmail)
+      .maybeSingle();
+    if (custByEmail?.id) return custByEmail.id;
+  }
+
+  return undefined;
+}
+
 /**
  * Derives authenticated customer identity strictly from verified server session or passed bearer token.
  */
@@ -555,76 +644,42 @@ export async function getAuthenticatedCustomerId(passedToken?: string | null): P
     }
     if (!token || token.split(".").length !== 3) return null;
 
-    // 1. Google session check
+    // 1. Google / HMAC signed session check
     const googleSession = await verifyGoogleSessionOrToken(token);
     if (googleSession) {
-      const sql = getDb();
-      if (sql) {
-        try {
-          const [cust] = await sql`
-            SELECT id, email FROM public.customers
-            WHERE auth_provider_uid = ${googleSession.sub}
-               OR auth_provider_uid = ${googleSession.sub.toString()}
-               OR (email IS NOT NULL AND lower(email) = ${googleSession.email.toLowerCase().trim()})
-            LIMIT 1
-          `;
-          return {
-            id: googleSession.sub,
-            customerUuid: cust ? (cust["id"] as string) : undefined,
-            email: googleSession.email,
-          };
-        } catch (dbErr) {
-          console.warn("[getAuthenticatedCustomerId] Direct DB query fallback note:", dbErr);
-        }
-      }
-
-      // Fallback to supabaseAdmin
-      let { data: cust } = await supabaseAdmin
-        .from("customers")
-        .select("id, email")
-        .eq("auth_provider_uid", googleSession.sub)
-        .maybeSingle();
-
-      if (!cust && googleSession.email) {
-        const { data: custByEmail } = await supabaseAdmin
-          .from("customers")
-          .select("id, email")
-          .eq("email", googleSession.email.toLowerCase().trim())
-          .maybeSingle();
-        cust = custByEmail;
-      }
-
+      const customerUuid = await lookupCustomerUuid(googleSession.sub, googleSession.email);
       return {
         id: googleSession.sub,
-        customerUuid: cust?.id,
+        customerUuid,
         email: googleSession.email,
       };
     }
 
-    // 2. Supabase auth check
+    // 2. Supabase JWT verification (fast cached JWKS via getClaims, automatic getUser fallback for HS256)
+    try {
+      const { data: claimsData, error: claimsErr } = await supabaseAdmin.auth.getClaims(token);
+      const claims = claimsData?.claims as { sub?: string; email?: string } | undefined;
+      if (!claimsErr && claims?.sub) {
+        const customerUuid = await lookupCustomerUuid(claims.sub, claims.email);
+        return {
+          id: claims.sub,
+          customerUuid,
+          email: claims.email,
+        };
+      }
+    } catch {
+      // Fall through to GoTrue getUser check
+    }
+
     const {
       data: { user },
       error,
     } = await supabaseAdmin.auth.getUser(token);
     if (!error && user) {
-      let { data: cust } = await supabaseAdmin
-        .from("customers")
-        .select("id, email")
-        .eq("auth_provider_uid", user.id)
-        .maybeSingle();
-
-      if (!cust && user.email) {
-        const { data: custByEmail } = await supabaseAdmin
-          .from("customers")
-          .select("id, email")
-          .eq("email", user.email.toLowerCase().trim())
-          .maybeSingle();
-        cust = custByEmail;
-      }
-
+      const customerUuid = await lookupCustomerUuid(user.id, user.email);
       return {
         id: user.id,
-        customerUuid: cust?.id,
+        customerUuid,
         email: user.email,
       };
     }

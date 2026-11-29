@@ -11,3 +11,4 @@ bun.lock
 routeTree.gen.ts
 playwright-report
 test-results
+scratch

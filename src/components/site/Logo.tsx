@@ -1,4 +1,4 @@
-import wolfLogo from "@/assets/wolf-logo.png";
+import wolfLogo from "@/assets/wolf-logo.webp";
 
 export function WingMark({ className = "h-6 w-auto" }: { className?: string }) {
   return (
@@ -6,6 +6,8 @@ export function WingMark({ className = "h-6 w-auto" }: { className?: string }) {
       src={wolfLogo}
       alt=""
       aria-hidden
+      width={549}
+      height={302}
       decoding="async"
       className={`${className} object-contain`}
     />

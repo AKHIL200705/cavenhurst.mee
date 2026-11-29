@@ -29,6 +29,7 @@ import {
   imageFor,
   inStock,
   resolveProductAsset,
+  resolveProductSrcSet,
   type Size,
   type Product,
 } from "@/lib/products";
@@ -58,34 +59,27 @@ export const Route = createFileRoute("/product/$slug")({
   loader: async ({
     params,
   }): Promise<{ product: Product; reviews: ProductReviewItem[]; related: Product[] }> => {
-    let p: Product | null = null;
-    try {
-      p = await getProductBySlugServerFn({ data: { slug: params.slug } });
-    } catch {
-      p = null;
+    const [catalog, reviews] = await Promise.all([
+      getStoreCatalogServerFn().catch(() => [] as Product[]),
+      getProductReviewsServerFn({ data: { productSlug: params.slug } }).catch(
+        () => [] as ProductReviewItem[],
+      ),
+    ]);
+
+    let p: Product | null = catalog.find((item) => item.slug === params.slug) ?? null;
+    if (!p) {
+      try {
+        p = await getProductBySlugServerFn({ data: { slug: params.slug } });
+      } catch {
+        p = null;
+      }
     }
     if (!p) throw notFound();
 
-    let reviews: ProductReviewItem[] = [];
-    try {
-      reviews = (await getProductReviewsServerFn({
-        data: { productSlug: params.slug },
-      })) as ProductReviewItem[];
-    } catch {
-      reviews = [];
-    }
-
-    let related: Product[] = [];
-    try {
-      const catalog = await getStoreCatalogServerFn();
-      if (catalog) {
-        related = catalog.filter((x) => x.slug !== p.slug && x.category === p.category).slice(0, 4);
-      }
-    } catch {
-      related = [];
-    }
-
-    return { product: p, reviews, related };
+    const related = catalog
+      .filter((x) => x.slug !== p.slug && x.category === p.category)
+      .slice(0, 4);
+    return { product: p, reviews: reviews as ProductReviewItem[], related };
   },
   head: ({ loaderData }) =>
     loaderData?.product
@@ -411,9 +405,12 @@ function ProductPage() {
             <img
               key={`${color}-${img}`}
               src={gallery[img]}
+              srcSet={resolveProductSrcSet(gallery[img])}
+              sizes="(min-width: 1024px) 50vw, 100vw"
               alt={`CAVENHUSRT ${p.name} in ${color} - View ${img + 1}`}
               width={800}
-              height={1000}
+              height={1008}
+              loading="eager"
               fetchPriority="high"
               decoding="async"
               draggable={false}
@@ -448,7 +445,11 @@ function ProductPage() {
               >
                 <img
                   src={g}
+                  srcSet={resolveProductSrcSet(g)}
+                  sizes="(min-width: 640px) 140px, 25vw"
                   alt={`${p.name} in ${color} thumbnail ${i + 1}`}
+                  width={800}
+                  height={1008}
                   loading="lazy"
                   decoding="async"
                   className={cn("h-full w-full object-cover", i % 2 && "scale-x-[-1]")}

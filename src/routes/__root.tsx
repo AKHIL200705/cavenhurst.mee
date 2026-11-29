@@ -97,6 +97,9 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
   );
 }
 
+const GOOGLE_FONTS_URL =
+  "https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Montserrat:wght@400;500;600;700;800&family=Cormorant+Garamond:ital,wght@0,500;1,500&family=IBM+Plex+Mono:wght@400;600;700&display=swap";
+
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   head: () => {
     const gscVerification = (
@@ -132,10 +135,6 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
         {
           rel: "stylesheet",
-          href: "https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600;700&family=Montserrat:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,400;1,600&family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500;1,600&family=IBM+Plex+Mono:wght@400;500;600;700&family=Parisienne&display=swap",
-        },
-        {
-          rel: "stylesheet",
           href: appCss,
         },
         { rel: "icon", href: "/favicon.png", type: "image/png" },
@@ -146,11 +145,6 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         {
           type: "application/ld+json",
           children: serializeJsonLd(organizationJsonLd()),
-        },
-        {
-          src: "https://accounts.google.com/gsi/client",
-          async: true,
-          defer: true,
         },
       ],
     };
@@ -166,15 +160,37 @@ function RootShell({ children }: { children: ReactNode }) {
     <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
-        {/* Runs before the page paints: hides the intro immediately for reduced-motion visitors. */}
+        <link rel="preload" as="style" href={GOOGLE_FONTS_URL} />
+        <noscript>
+          <link rel="stylesheet" href={GOOGLE_FONTS_URL} />
+        </noscript>
+        {/* Non-blocking font stylesheet injection + pre-paint reduced-motion & auth-check gate */}
         <script
           dangerouslySetInnerHTML={{
             __html: `(function(){
-  var skip=function(){
-    var i=document.querySelector('[data-intro]');
-    if(i){ i.setAttribute('data-intro-skipped','true'); i.style.display='none'; }
-  };
   try{
+    if(!document.getElementById('caven-gfonts')){
+      var gf=document.createElement('link');
+      gf.id='caven-gfonts';
+      gf.rel='stylesheet';
+      gf.href=${JSON.stringify(GOOGLE_FONTS_URL)};
+      document.head.appendChild(gf);
+    }
+    var p=location.pathname||'/';
+    var bypass=p==='/terms'||p==='/privacy'||p==='/login'||p==='/welcome'||p.indexOf('/admin')===0;
+    if(!bypass){
+      var hasHint=document.cookie.indexOf('cavenhusrt_logged_in=')!==-1;
+      var hasLs=false;
+      try{
+        if(localStorage.getItem('cavenhusrt_google_session')){hasLs=true;}
+        else{for(var k in localStorage){if(/^sb-.*-auth-token$/.test(k)){hasLs=true;break;}}}
+      }catch(_ls){}
+      if(hasHint||hasLs){document.documentElement.setAttribute('data-auth-checking','1');}
+    }
+    var skip=function(){
+      var i=document.querySelector('[data-intro]');
+      if(i){ i.setAttribute('data-intro-skipped','true'); i.style.display='none'; }
+    };
     if(window.matchMedia('(prefers-reduced-motion: reduce)').matches){
       if(document.readyState==='loading'){
         document.addEventListener('DOMContentLoaded', skip);
@@ -227,6 +243,12 @@ function AuthGate() {
   const fullPath = searchStr ? `${path}${searchStr}` : path;
   const navigate = useNavigate();
   const legal = path === "/terms" || path === "/privacy";
+  const isPublicSsrRoute =
+    !path.startsWith("/account") &&
+    !path.startsWith("/checkout") &&
+    path !== "/welcome" &&
+    !path.startsWith("/complete-profile") &&
+    !path.startsWith("/admin");
   const checked = ready && (!user || (welcomeReady && !profileChecking));
   const baseDestination = accountDestination(
     Boolean(user),
@@ -257,10 +279,23 @@ function AuthGate() {
       profileCompleted,
       profileChecking,
     });
+
+  // Stream real SSR storefront HTML on public routes when unauthenticated;
+  // pre-paint [data-auth-checking="1"] hides storefront whenever a local/cookie session hint exists.
+  const canRenderPublicSsr = isPublicSsrRoute && !user && !checked;
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (legal || (checked && !redirectNeeded) || path === "/welcome" || path === "/login") {
+      document.documentElement.removeAttribute("data-auth-checking");
+    }
+  }, [legal, checked, redirectNeeded, path]);
+
   useEffect(() => {
     if (redirectNeeded) void navigate({ to: destination, replace: true });
   }, [redirectNeeded, destination, navigate]);
-  if (!legal && (!checked || redirectNeeded)) {
+
+  if (!legal && ((!checked && !canRenderPublicSsr) || redirectNeeded)) {
     return (
       <div className="flex min-h-svh items-center justify-center bg-background">
         <div className="flex flex-col items-center gap-3">
@@ -294,15 +329,26 @@ function AuthGate() {
   }
   return (
     <>
-      <AnnouncementBar />
-      <Header />
-      <main className="min-h-[60vh]">
-        <PageTransition transitionKey={path}>
-          <Outlet />
-        </PageTransition>
-      </main>
-      <Footer />
-      <BottomNav />
+      <div
+        data-auth-checking-overlay=""
+        aria-hidden="true"
+        className="fixed inset-0 z-[90] items-center justify-center bg-background"
+      >
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+        </div>
+      </div>
+      <div data-storefront-shell="">
+        <AnnouncementBar />
+        <Header />
+        <main className="min-h-[60vh]">
+          <PageTransition transitionKey={path}>
+            <Outlet />
+          </PageTransition>
+        </main>
+        <Footer />
+        <BottomNav />
+      </div>
     </>
   );
 }

@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
+import { getRedis } from "@/server/redis";
 import { getAuthenticatedCustomerId } from "./auth-helpers";
 import {
   COLOR_PHOTOS,
@@ -86,15 +87,140 @@ function mapDbProductToFrontend(row: DbProductRow): Product {
 }
 
 let _cachedCatalog: { data: Product[]; expiresAt: number } | null = null;
-const CATALOG_CACHE_TTL_MS = 60_000; // 60 seconds server-side in-memory cache
+let _inflightCatalog: Promise<Product[]> | null = null;
+let _cacheEpoch = 0;
+const CATALOG_CACHE_TTL_MS = 60_000; // 60 seconds in-memory per-instance hot cache
+const REDIS_CATALOG_KEY = "cavenhusrt:catalog:published:v1";
+const REDIS_CATALOG_TTL_SEC = 300; // 5 minutes shared cross-instance cache
+
+async function readCatalogFromRedis(): Promise<Product[] | null> {
+  const redis = getRedis();
+  if (!redis) return null;
+  try {
+    const res = await Promise.race([
+      redis.get<Product[]>(REDIS_CATALOG_KEY),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 500)),
+    ]);
+    if (Array.isArray(res) && res.length > 0) {
+      return res;
+    }
+  } catch {
+    // Non-fatal: fall through to database
+  }
+  return null;
+}
+
+function writeCatalogToRedis(products: Product[]): void {
+  const redis = getRedis();
+  if (!redis || products.length === 0) return;
+  void redis
+    .set(REDIS_CATALOG_KEY, JSON.stringify(products), { ex: REDIS_CATALOG_TTL_SEC })
+    .catch(() => {});
+}
 
 export function invalidateCatalogCache(): void {
+  _cacheEpoch++;
   _cachedCatalog = null;
+  _inflightCatalog = null;
+  const redis = getRedis();
+  if (redis) {
+    void redis.del(REDIS_CATALOG_KEY).catch(() => {});
+  }
+}
+
+async function fetchStoreCatalogUncached(): Promise<Product[]> {
+  const epoch = _cacheEpoch;
+
+  const redisHit = await readCatalogFromRedis();
+  if (redisHit) {
+    if (epoch === _cacheEpoch) {
+      _cachedCatalog = { data: redisHit, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
+    }
+    return redisHit;
+  }
+
+  const sql = getDb();
+  if (sql) {
+    try {
+      const queryPromise = sql`
+          WITH size_stock AS (
+            SELECT
+              v.product_id,
+              v.size,
+              SUM(GREATEST(0, COALESCE(i.stock_quantity - COALESCE(i.reserved_quantity, 0), v.stock_quantity, 0)))::int AS avail
+            FROM public.product_variants v
+            LEFT JOIN public.inventory i ON i.variant_id = v.id
+            GROUP BY v.product_id, v.size
+          ),
+          prod_stock AS (
+            SELECT
+              product_id,
+              jsonb_object_agg(size, avail) AS live_stock
+            FROM size_stock
+            GROUP BY product_id
+          )
+          SELECT
+            p.slug, p.name, p.category_slug, p.tags, p.price, p.mrp,
+            p.colors, p.stock, p.images, p.description, p.fabric, p.fit,
+            p.is_new, p.sold, p.rank,
+            COALESCE(ps.live_stock, p.stock) AS live_stock
+          FROM public.products p
+          LEFT JOIN prod_stock ps ON ps.product_id = p.id
+          WHERE p.is_published = true
+          ORDER BY p.rank ASC
+        `;
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("Direct DB catalog query timeout")), 2500),
+      );
+      const rows = await Promise.race([queryPromise, timeoutPromise]);
+      if (rows && rows.length > 0) {
+        const mapped = (rows as unknown as DbProductRow[]).map(mapDbProductToFrontend);
+        if (epoch === _cacheEpoch) {
+          _cachedCatalog = { data: mapped, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
+          writeCatalogToRedis(mapped);
+        }
+        return mapped;
+      }
+    } catch (dbErr) {
+      console.error(
+        "[Catalog ServerFn] Direct DB query fallback note:",
+        dbErr instanceof Error ? dbErr.message : dbErr,
+      );
+    }
+  }
+
+  try {
+    const restPromise = supabaseAdmin
+      .from("products")
+      .select(
+        "slug, name, category_slug, tags, price, mrp, colors, stock, images, description, fabric, fit, is_new, sold, rank",
+      )
+      .eq("is_published", true)
+      .order("rank", { ascending: true });
+    const restTimeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("Supabase REST catalog query timeout")), 2500),
+    );
+    const { data: dbProducts, error } = await Promise.race([restPromise, restTimeout]);
+
+    if (error || !dbProducts || dbProducts.length === 0) {
+      console.warn("[Catalog ServerFn] DB products notice, using fallback catalog:", error);
+      return PRODUCTS;
+    }
+
+    const mapped = dbProducts.map((r) => mapDbProductToFrontend(r as unknown as DbProductRow));
+    if (epoch === _cacheEpoch) {
+      _cachedCatalog = { data: mapped, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
+      writeCatalogToRedis(mapped);
+    }
+    return mapped;
+  } catch (err) {
+    console.warn("[Catalog ServerFn] Unexpected error, using fallback catalog:", err);
+    return PRODUCTS;
+  }
 }
 
 /**
- * Returns all active products directly from Supabase.
- * No hardcoded demo fallbacks - Supabase is the sole source of truth.
+ * Returns all active products directly from Supabase (shared Redis + per-instance hot cache).
  */
 export const getStoreCatalogServerFn = createServerFn({ method: "GET" }).handler(
   async (): Promise<Product[]> => {
@@ -102,68 +228,16 @@ export const getStoreCatalogServerFn = createServerFn({ method: "GET" }).handler
     if (_cachedCatalog && _cachedCatalog.expiresAt > now && _cachedCatalog.data.length > 0) {
       return _cachedCatalog.data;
     }
-
-    const sql = getDb();
-    if (sql) {
-      try {
-        const queryPromise = sql`
-          SELECT 
-            p.*,
-            COALESCE(
-              (
-                SELECT jsonb_object_agg(sz.size, sz.avail)
-                FROM (
-                  SELECT
-                    v.size,
-                    SUM(GREATEST(0, COALESCE(i.stock_quantity - COALESCE(i.reserved_quantity, 0), v.stock_quantity, 0)))::int AS avail
-                  FROM public.product_variants v
-                  LEFT JOIN public.inventory i ON i.variant_id = v.id
-                  WHERE v.product_id = p.id
-                  GROUP BY v.size
-                ) sz
-              ),
-              p.stock
-            ) AS live_stock
-          FROM products p
-          WHERE p.is_published = true
-          ORDER BY p.rank ASC
-        `;
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("Direct DB catalog query timeout")), 2500),
-        );
-        const rows = await Promise.race([queryPromise, timeoutPromise]);
-        if (rows && rows.length > 0) {
-          const mapped = (rows as unknown as DbProductRow[]).map(mapDbProductToFrontend);
-          _cachedCatalog = { data: mapped, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
-          return mapped;
-        }
-      } catch (dbErr) {
-        console.error(
-          "[Catalog ServerFn] Direct DB query fallback note:",
-          dbErr instanceof Error ? dbErr.message : dbErr,
-        );
-      }
+    if (_inflightCatalog) {
+      return _inflightCatalog;
     }
-
-    try {
-      const { data: dbProducts, error } = await supabaseAdmin
-        .from("products")
-        .select("*")
-        .eq("is_published", true)
-        .order("rank", { ascending: true });
-
-      if (error || !dbProducts || dbProducts.length === 0) {
-        console.warn("[Catalog ServerFn] DB products notice, using fallback catalog:", error);
-        return PRODUCTS;
+    const pending = fetchStoreCatalogUncached().finally(() => {
+      if (_inflightCatalog === pending) {
+        _inflightCatalog = null;
       }
-
-      const mapped = dbProducts.map((r) => mapDbProductToFrontend(r as unknown as DbProductRow));
-      _cachedCatalog = { data: mapped, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
-      return mapped;
-    } catch (err) {
-      console.warn("[Catalog ServerFn] Unexpected error, using fallback catalog:", err);
-      return PRODUCTS;
-    }
+    });
+    _inflightCatalog = pending;
+    return pending;
   },
 );
 
@@ -173,9 +247,16 @@ export const getStoreCatalogServerFn = createServerFn({ method: "GET" }).handler
 export const getProductBySlugServerFn = createServerFn({ method: "POST" })
   .validator((params: { slug: string }) => params)
   .handler(async ({ data }): Promise<Product | null> => {
-    // Instant cache hit if catalog is already warm
+    // Instant cache hit if catalog is already warm in memory or Redis
     if (_cachedCatalog && _cachedCatalog.expiresAt > Date.now()) {
       const match = _cachedCatalog.data.find((p) => p.slug === data.slug);
+      if (match) return match;
+    }
+
+    const redisHit = await readCatalogFromRedis();
+    if (redisHit) {
+      _cachedCatalog = { data: redisHit, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
+      const match = redisHit.find((p) => p.slug === data.slug);
       if (match) return match;
     }
 
@@ -183,8 +264,10 @@ export const getProductBySlugServerFn = createServerFn({ method: "POST" })
     if (sql) {
       try {
         const [row] = await sql<DbProductRow[]>`
-          SELECT 
-            p.*,
+          SELECT
+            p.slug, p.name, p.category_slug, p.tags, p.price, p.mrp,
+            p.colors, p.stock, p.images, p.description, p.fabric, p.fit,
+            p.is_new, p.sold, p.rank,
             COALESCE(
               (
                 SELECT jsonb_object_agg(sz.size, sz.avail)
@@ -200,7 +283,7 @@ export const getProductBySlugServerFn = createServerFn({ method: "POST" })
               ),
               p.stock
             ) AS live_stock
-          FROM products p
+          FROM public.products p
           WHERE p.slug = ${data.slug} AND p.is_published = true
           LIMIT 1
         `;
@@ -218,7 +301,9 @@ export const getProductBySlugServerFn = createServerFn({ method: "POST" })
     try {
       const { data: row, error } = await supabaseAdmin
         .from("products")
-        .select("*")
+        .select(
+          "slug, name, category_slug, tags, price, mrp, colors, stock, images, description, fabric, fit, is_new, sold, rank",
+        )
         .eq("slug", data.slug)
         .eq("is_published", true)
         .maybeSingle();
@@ -233,31 +318,132 @@ export const getProductBySlugServerFn = createServerFn({ method: "POST" })
     }
   });
 
+interface ProductReviewRow {
+  id: string;
+  customer_name: string | null;
+  rating: number;
+  title: string | null;
+  review_text: string | null;
+  created_at: string | null;
+}
+
+const _reviewsCache = new Map<string, { data: ProductReviewRow[]; expiresAt: number }>();
+const REVIEWS_CACHE_TTL_MS = 60_000;
+const REDIS_REVIEWS_PREFIX = "cavenhusrt:reviews:v1:";
+const REDIS_REVIEWS_TTL_SEC = 300;
+let _reviewsEpoch = 0;
+
+export function invalidateProductReviewsCache(productSlug?: string): void {
+  _reviewsEpoch++;
+  if (productSlug) {
+    _reviewsCache.delete(productSlug);
+    const redis = getRedis();
+    if (redis) {
+      void redis.del(`${REDIS_REVIEWS_PREFIX}${productSlug}`).catch(() => {});
+    }
+  } else {
+    _reviewsCache.clear();
+  }
+}
+
 /**
- * Returns customer reviews for a given product.
+ * Returns customer reviews for a given product (Redis + in-memory cache + single SQL JOIN).
  */
 export const getProductReviewsServerFn = createServerFn({ method: "POST" })
   .validator((params: { productSlug: string }) => params)
-  .handler(async ({ data }) => {
+  .handler(async ({ data }): Promise<ProductReviewRow[]> => {
+    const slug = data.productSlug;
+    const now = Date.now();
+    const memHit = _reviewsCache.get(slug);
+    if (memHit && memHit.expiresAt > now) {
+      return memHit.data;
+    }
+
+    const epoch = _reviewsEpoch;
+    const redis = getRedis();
+    if (redis) {
+      try {
+        const res = await Promise.race([
+          redis.get<ProductReviewRow[]>(`${REDIS_REVIEWS_PREFIX}${slug}`),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 500)),
+        ]);
+        if (Array.isArray(res)) {
+          if (epoch === _reviewsEpoch) {
+            _reviewsCache.set(slug, { data: res, expiresAt: Date.now() + REVIEWS_CACHE_TTL_MS });
+          }
+          return res;
+        }
+      } catch {
+        // Non-fatal: fall through to database
+      }
+    }
+
+    const cacheAndReturn = (list: ProductReviewRow[]) => {
+      if (epoch === _reviewsEpoch) {
+        _reviewsCache.set(slug, { data: list, expiresAt: Date.now() + REVIEWS_CACHE_TTL_MS });
+        if (redis) {
+          void redis
+            .set(`${REDIS_REVIEWS_PREFIX}${slug}`, JSON.stringify(list), {
+              ex: REDIS_REVIEWS_TTL_SEC,
+            })
+            .catch(() => {});
+        }
+      }
+      return list;
+    };
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const rows = await Promise.race([
+          sql<ProductReviewRow[]>`
+            SELECT r.id, r.customer_name, r.rating, r.title, r.review_text, r.created_at
+            FROM public.product_reviews r
+            JOIN public.products p ON p.id = r.product_id
+            WHERE p.slug = ${slug}
+              AND r.status = 'approved'
+            ORDER BY r.created_at DESC
+            LIMIT 50
+          `,
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("Product reviews DB timeout")), 2000),
+          ),
+        ]);
+        return cacheAndReturn(Array.isArray(rows) ? rows : []);
+      } catch {
+        // Fallback to REST client
+      }
+    }
+
     try {
-      // Find product id
-      const { data: prod } = await supabaseAdmin
-        .from("products")
-        .select("id")
-        .eq("slug", data.productSlug)
-        .maybeSingle();
+      const restResult = await Promise.race([
+        (async () => {
+          const { data: prod } = await supabaseAdmin
+            .from("products")
+            .select("id")
+            .eq("slug", slug)
+            .maybeSingle();
 
-      if (!prod?.id) return [];
+          if (!prod?.id) return [] as ProductReviewRow[];
 
-      const { data: reviews, error } = await supabaseAdmin
-        .from("product_reviews")
-        .select("*")
-        .eq("product_id", prod.id)
-        .eq("status", "approved")
-        .order("created_at", { ascending: false });
+          const { data: reviews, error } = await supabaseAdmin
+            .from("product_reviews")
+            .select("id, customer_name, rating, title, review_text, created_at")
+            .eq("product_id", prod.id)
+            .eq("status", "approved")
+            .order("created_at", { ascending: false })
+            .limit(50);
 
-      if (error) return [];
-      return reviews || [];
+          if (error) return null;
+          return (reviews || []) as ProductReviewRow[];
+        })(),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000)),
+      ]);
+
+      if (restResult !== null) {
+        return cacheAndReturn(restResult);
+      }
+      return [];
     } catch {
       return [];
     }

@@ -242,6 +242,61 @@ async function handleSeoRoute(request: Request, url: URL): Promise<Response | nu
   return null;
 }
 
+const PUBLIC_CACHEABLE_EXACT = new Set([
+  "/",
+  "/shop",
+  "/new-arrivals",
+  "/sale",
+  "/mens",
+  "/about",
+  "/faqs",
+  "/shipping-returns",
+  "/contact",
+  "/privacy",
+  "/terms",
+]);
+
+function isPublicCacheableHtmlPath(pathname: string): boolean {
+  const clean = pathname.replace(/\/+$/, "") || "/";
+  if (PUBLIC_CACHEABLE_EXACT.has(clean)) return true;
+  return clean.startsWith("/collections/") || clean.startsWith("/product/");
+}
+
+function isPrivateNoStorePath(pathname: string): boolean {
+  const clean = pathname.replace(/\/+$/, "") || "/";
+  return (
+    clean.startsWith("/account") ||
+    clean.startsWith("/checkout") ||
+    clean.startsWith("/admin") ||
+    clean === "/cart" ||
+    clean === "/wishlist" ||
+    clean === "/welcome" ||
+    clean === "/complete-profile" ||
+    clean === "/login"
+  );
+}
+
+function applyDocumentCacheHeaders(request: Request, url: URL, response: Response): Response {
+  if (request.method !== "GET" && request.method !== "HEAD") return response;
+  if (response.status !== 200) return response;
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.includes("text/html")) return response;
+
+  const headers = new Headers(response.headers);
+  if (isPrivateNoStorePath(url.pathname) || headers.has("set-cookie")) {
+    headers.set("Cache-Control", "private, no-store, max-age=0");
+  } else if (isPublicCacheableHtmlPath(url.pathname)) {
+    // Cache strictly non-personalized public storefront HTML on CDN while forcing browser revalidation.
+    headers.set("Cache-Control", "public, max-age=0, s-maxage=60, stale-while-revalidate=300");
+  }
+
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export default createServerEntry({
   async fetch(request, opts) {
     try {
@@ -266,7 +321,8 @@ export default createServerEntry({
       }
 
       const response = await defaultServerEntry.fetch(request, opts);
-      return await normalizeCatastrophicSsrResponse(response);
+      const normalized = await normalizeCatastrophicSsrResponse(response);
+      return applyDocumentCacheHeaders(request, url, normalized);
     } catch (error) {
       console.error(error);
       return new Response(renderErrorPage(), {

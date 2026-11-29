@@ -3,7 +3,7 @@ import { getRequest } from "@tanstack/react-start/server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
 import { PRODUCTS } from "@/lib/products";
-import { invalidateCatalogCache } from "./catalog";
+import { invalidateCatalogCache, invalidateProductReviewsCache } from "./catalog";
 import { refundRazorpayPayment } from "./razorpay";
 import { createShipMaxxShipment, cancelShipMaxxShipment } from "./shipmaxx";
 import {
@@ -249,34 +249,60 @@ async function verifyAdminSession(providedToken?: string | undefined): Promise<A
     // Token is not an internal/Google token; try Supabase GoTrue verification next
   }
 
-  // 2. Try direct PostgreSQL auth.users check first (fast and resilient against GoTrue HTTP API key issues)
+  // 2. Cryptographically verify Supabase JWT via JWKS / GoTrue (never trust unverified base64 claims)
   try {
-    const parts = token.split(".");
-    if (parts.length === 3 && parts[1]) {
-      const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-      if (payload && payload.sub && (!payload.exp || payload.exp * 1000 > Date.now())) {
-        const sql = getDb();
-        if (sql) {
+    const { data: claimsData, error: claimsErr } = await supabaseAdmin.auth.getClaims(token);
+    const claims = claimsData?.claims as
+      { sub?: string; email?: string; app_metadata?: { provider?: string } } | undefined;
+
+    if (!claimsErr && claims?.sub) {
+      const sql = getDb();
+      if (sql) {
+        try {
           const [authUser] = await sql<
-            { id: string; email: string | null; confirmed_at: string | null }[]
+            {
+              id: string;
+              email: string | null;
+              confirmed_at: string | null;
+              email_confirmed_at: string | null;
+              raw_app_meta_data: { provider?: string } | null;
+            }[]
           >`
-            SELECT id, email, confirmed_at 
-            FROM auth.users 
-            WHERE id = ${payload.sub}::uuid
+            SELECT id, email, confirmed_at, email_confirmed_at, raw_app_meta_data
+            FROM auth.users
+            WHERE id = ${claims.sub}::uuid
             LIMIT 1
           `;
           if (authUser) {
+            const emailConfirmed = Boolean(
+              authUser.email_confirmed_at ||
+              authUser.confirmed_at ||
+              authUser.raw_app_meta_data?.provider === "google",
+            );
+            if (!emailConfirmed) {
+              throw new Error("Forbidden: Verified email required for administrator access.");
+            }
             const verified = await resolveAuthorizedAdmin(authUser.id, authUser.email);
             if (verified) return verified;
           }
+        } catch (directErr) {
+          if (directErr instanceof Error && directErr.message.startsWith("Forbidden:")) {
+            throw directErr;
+          }
+          console.warn("[Admin Auth] Direct verified auth.users lookup notice:", directErr);
         }
       }
+
+      const verifiedFromClaims = await resolveAuthorizedAdmin(claims.sub, claims.email || null);
+      if (verifiedFromClaims) return verifiedFromClaims;
     }
-  } catch (directErr) {
-    console.warn("[Admin Auth] Direct auth.users verification notice:", directErr);
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("Forbidden:")) {
+      throw err;
+    }
   }
 
-  // 3. Fallback to Supabase GoTrue verification
+  // 3. Fallback to Supabase GoTrue HTTP verification
   try {
     const {
       data: { user },
@@ -298,7 +324,10 @@ async function verifyAdminSession(providedToken?: string | undefined): Promise<A
     } else if (error) {
       console.warn("[Admin Auth] supabaseAdmin.auth.getUser rejected token:", error.message);
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("Forbidden:")) {
+      throw err;
+    }
     // GoTrue call rejected or failed
   }
 
@@ -352,6 +381,84 @@ function isOrderExcludedFromRevenue(order: Pick<DbOrderOverviewRow, "status" | "
   return ["cancelled", "refunded"].includes(order.status) || order.payment_status === "refunded";
 }
 
+interface SalesBucketPoint {
+  date: string;
+  revenue: number;
+  orders: number;
+}
+
+function initSalesBuckets() {
+  const today = new Date();
+  today.setHours(23, 59, 59, 999);
+
+  const dailySalesMap = new Map<string, SalesBucketPoint>();
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - i);
+    const key = d.toISOString().slice(0, 10);
+    dailySalesMap.set(key, { date: key, revenue: 0, orders: 0 });
+  }
+
+  const weeklyBuckets: Array<{
+    startMs: number;
+    endMs: number;
+    entry: SalesBucketPoint;
+  }> = [];
+  for (let i = 7; i >= 0; i--) {
+    const bucketEnd = new Date(today);
+    bucketEnd.setDate(bucketEnd.getDate() - i * 7);
+    const bucketStart = new Date(bucketEnd);
+    bucketStart.setDate(bucketStart.getDate() - 6);
+    bucketStart.setHours(0, 0, 0, 0);
+    const label = `Wk ${bucketEnd.toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
+    weeklyBuckets.push({
+      startMs: bucketStart.getTime(),
+      endMs: bucketEnd.getTime(),
+      entry: { date: label, revenue: 0, orders: 0 },
+    });
+  }
+
+  const monthlySalesMap = new Map<string, SalesBucketPoint>();
+  for (let i = 11; i >= 0; i--) {
+    const d = new Date(today.getFullYear(), today.getMonth() - i, 1);
+    const key = d.toLocaleDateString("en-US", { month: "short", year: "2-digit" });
+    monthlySalesMap.set(key, { date: key, revenue: 0, orders: 0 });
+  }
+
+  return { dailySalesMap, weeklyBuckets, monthlySalesMap };
+}
+
+function addToSalesBuckets(
+  buckets: ReturnType<typeof initSalesBuckets>,
+  orderDate: Date,
+  ordersDelta: number,
+  revenueDelta: number,
+) {
+  const dateKey = orderDate.toISOString().slice(0, 10);
+  const dailyEntry = buckets.dailySalesMap.get(dateKey);
+  if (dailyEntry) {
+    dailyEntry.orders += ordersDelta;
+    dailyEntry.revenue += revenueDelta;
+  }
+
+  const orderMs = orderDate.getTime();
+  const weekBucket = buckets.weeklyBuckets.find((b) => orderMs >= b.startMs && orderMs <= b.endMs);
+  if (weekBucket) {
+    weekBucket.entry.orders += ordersDelta;
+    weekBucket.entry.revenue += revenueDelta;
+  }
+
+  const monthKey = orderDate.toLocaleDateString("en-US", {
+    month: "short",
+    year: "2-digit",
+  });
+  const monthEntry = buckets.monthlySalesMap.get(monthKey);
+  if (monthEntry) {
+    monthEntry.orders += ordersDelta;
+    monthEntry.revenue += revenueDelta;
+  }
+}
+
 function computeOverviewSalesAndCounts(allOrders: DbOrderOverviewRow[], refunds: DbRefundRow[]) {
   const paidOrders = allOrders.filter(
     (o) => o.payment_status === "paid" && !isOrderExcludedFromRevenue(o),
@@ -373,42 +480,7 @@ function computeOverviewSalesAndCounts(allOrders: DbOrderOverviewRow[], refunds:
   );
   const totalCodRevenue = codOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
 
-  const today = new Date();
-  today.setHours(23, 59, 59, 999);
-
-  const dailySalesMap = new Map<string, { date: string; revenue: number; orders: number }>();
-  for (let i = 13; i >= 0; i--) {
-    const d = new Date(today);
-    d.setDate(d.getDate() - i);
-    const key = d.toISOString().slice(0, 10);
-    dailySalesMap.set(key, { date: key, revenue: 0, orders: 0 });
-  }
-
-  const weeklyBuckets: Array<{
-    startMs: number;
-    endMs: number;
-    entry: { date: string; revenue: number; orders: number };
-  }> = [];
-  for (let i = 7; i >= 0; i--) {
-    const bucketEnd = new Date(today);
-    bucketEnd.setDate(bucketEnd.getDate() - i * 7);
-    const bucketStart = new Date(bucketEnd);
-    bucketStart.setDate(bucketStart.getDate() - 6);
-    bucketStart.setHours(0, 0, 0, 0);
-    const label = `Wk ${bucketEnd.toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
-    weeklyBuckets.push({
-      startMs: bucketStart.getTime(),
-      endMs: bucketEnd.getTime(),
-      entry: { date: label, revenue: 0, orders: 0 },
-    });
-  }
-
-  const monthlySalesMap = new Map<string, { date: string; revenue: number; orders: number }>();
-  for (let i = 11; i >= 0; i--) {
-    const d = new Date(today.getFullYear(), today.getMonth() - i, 1);
-    const key = d.toLocaleDateString("en-US", { month: "short", year: "2-digit" });
-    monthlySalesMap.set(key, { date: key, revenue: 0, orders: 0 });
-  }
+  const buckets = initSalesBuckets();
 
   for (const o of allOrders) {
     const orderDate = o.created_at ? new Date(o.created_at) : null;
@@ -417,30 +489,7 @@ function computeOverviewSalesAndCounts(allOrders: DbOrderOverviewRow[], refunds:
     const countsAsRevenue = o.payment_status === "paid" && !isOrderExcludedFromRevenue(o);
     const countsAsOrder = !isOrderExcludedFromRevenue(o);
     const orderTotal = Number(o.total) || 0;
-
-    const dateKey = orderDate.toISOString().slice(0, 10);
-    const dailyEntry = dailySalesMap.get(dateKey);
-    if (dailyEntry) {
-      if (countsAsOrder) dailyEntry.orders += 1;
-      if (countsAsRevenue) dailyEntry.revenue += orderTotal;
-    }
-
-    const orderMs = orderDate.getTime();
-    const weekBucket = weeklyBuckets.find((b) => orderMs >= b.startMs && orderMs <= b.endMs);
-    if (weekBucket) {
-      if (countsAsOrder) weekBucket.entry.orders += 1;
-      if (countsAsRevenue) weekBucket.entry.revenue += orderTotal;
-    }
-
-    const monthKey = orderDate.toLocaleDateString("en-US", {
-      month: "short",
-      year: "2-digit",
-    });
-    const monthEntry = monthlySalesMap.get(monthKey);
-    if (monthEntry) {
-      if (countsAsOrder) monthEntry.orders += 1;
-      if (countsAsRevenue) monthEntry.revenue += orderTotal;
-    }
+    addToSalesBuckets(buckets, orderDate, countsAsOrder ? 1 : 0, countsAsRevenue ? orderTotal : 0);
   }
 
   return {
@@ -463,9 +512,9 @@ function computeOverviewSalesAndCounts(allOrders: DbOrderOverviewRow[], refunds:
       ["rto_initiated", "rto_delivered"].includes(o.shipment_status || ""),
     ).length,
     returnOrders: allOrders.filter((o) => o.status === "returned").length,
-    dailySales: Array.from(dailySalesMap.values()),
-    weeklySales: weeklyBuckets.map((b) => b.entry),
-    monthlySales: Array.from(monthlySalesMap.values()),
+    dailySales: Array.from(buckets.dailySalesMap.values()),
+    weeklySales: buckets.weeklyBuckets.map((b) => b.entry),
+    monthlySales: Array.from(buckets.monthlySalesMap.values()),
   };
 }
 
@@ -506,31 +555,118 @@ export const getAdminOverviewServerFn = createServerFn({ method: "POST" })
     const sql = getDb();
     if (sql) {
       try {
-        // Run queries in small, resilient batches to prevent socket overload on connection poolers
-        const [orders, refunds, recentOrders] = await Promise.all([
-          sql<DbOrderOverviewRow[]>`
-            SELECT id, total, status, payment_method, payment_status, shipment_status, created_at
+        const [orderSummaryRows, dailyAggRows, refundAggRows, recentOrders] = await Promise.all([
+          sql<
+            Array<{
+              total_orders: number;
+              paid_count: number;
+              paid_gross: number;
+              cod_count: number;
+              cod_revenue: number;
+              pending_payments: number;
+              pending_orders: number;
+              processing_orders: number;
+              shipped_orders: number;
+              delivered_orders: number;
+              cancelled_orders: number;
+              rto_orders: number;
+              return_orders: number;
+            }>
+          >`
+            SELECT
+              COUNT(*)::int AS total_orders,
+              COUNT(*) FILTER (WHERE payment_status = 'paid' AND status NOT IN ('cancelled', 'refunded') AND payment_status IS DISTINCT FROM 'refunded')::int AS paid_count,
+              COALESCE(SUM(total) FILTER (WHERE payment_status = 'paid' AND status NOT IN ('cancelled', 'refunded') AND payment_status IS DISTINCT FROM 'refunded'), 0)::bigint AS paid_gross,
+              COUNT(*) FILTER (WHERE COALESCE(payment_method, 'online') = 'cod' AND status NOT IN ('cancelled', 'refunded') AND payment_status IS DISTINCT FROM 'refunded')::int AS cod_count,
+              COALESCE(SUM(total) FILTER (WHERE COALESCE(payment_method, 'online') = 'cod' AND status NOT IN ('cancelled', 'refunded') AND payment_status IS DISTINCT FROM 'refunded'), 0)::bigint AS cod_revenue,
+              COUNT(*) FILTER (WHERE payment_status = 'pending')::int AS pending_payments,
+              COUNT(*) FILTER (WHERE status = 'pending_payment' OR payment_status = 'pending')::int AS pending_orders,
+              COUNT(*) FILTER (WHERE status = 'processing')::int AS processing_orders,
+              COUNT(*) FILTER (WHERE shipment_status IN ('shipped', 'in_transit', 'out_for_delivery'))::int AS shipped_orders,
+              COUNT(*) FILTER (WHERE shipment_status = 'delivered')::int AS delivered_orders,
+              COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled_orders,
+              COUNT(*) FILTER (WHERE shipment_status IN ('rto_initiated', 'rto_delivered'))::int AS rto_orders,
+              COUNT(*) FILTER (WHERE status = 'returned')::int AS return_orders
             FROM orders
           `
             .catch(async (err) => {
               console.warn(
-                "[Admin Overview] Orders direct query notice, falling back to legacy schema:",
+                "[Admin Overview] Orders SQL aggregate notice, checking legacy schema:",
                 err?.message,
               );
-              const legacy = await sql<Omit<DbOrderOverviewRow, "payment_method">[]>`
-                SELECT id, total, status, payment_status, shipment_status, created_at
+              const legacy = await sql<
+                Array<{
+                  total_orders: number;
+                  paid_count: number;
+                  paid_gross: number;
+                  pending_payments: number;
+                  pending_orders: number;
+                  processing_orders: number;
+                  shipped_orders: number;
+                  delivered_orders: number;
+                  cancelled_orders: number;
+                  rto_orders: number;
+                  return_orders: number;
+                }>
+              >`
+                SELECT
+                  COUNT(*)::int AS total_orders,
+                  COUNT(*) FILTER (WHERE payment_status = 'paid' AND status NOT IN ('cancelled', 'refunded') AND payment_status IS DISTINCT FROM 'refunded')::int AS paid_count,
+                  COALESCE(SUM(total) FILTER (WHERE payment_status = 'paid' AND status NOT IN ('cancelled', 'refunded') AND payment_status IS DISTINCT FROM 'refunded'), 0)::bigint AS paid_gross,
+                  COUNT(*) FILTER (WHERE payment_status = 'pending')::int AS pending_payments,
+                  COUNT(*) FILTER (WHERE status = 'pending_payment' OR payment_status = 'pending')::int AS pending_orders,
+                  COUNT(*) FILTER (WHERE status = 'processing')::int AS processing_orders,
+                  COUNT(*) FILTER (WHERE shipment_status IN ('shipped', 'in_transit', 'out_for_delivery'))::int AS shipped_orders,
+                  COUNT(*) FILTER (WHERE shipment_status = 'delivered')::int AS delivered_orders,
+                  COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled_orders,
+                  COUNT(*) FILTER (WHERE shipment_status IN ('rto_initiated', 'rto_delivered'))::int AS rto_orders,
+                  COUNT(*) FILTER (WHERE status = 'returned')::int AS return_orders
                 FROM orders
               `.catch(() => []);
-              return legacy.map((r) => ({
-                ...r,
-                payment_method:
-                  (r as { payment_method?: string | null }).payment_method || "online",
-              }));
+              return legacy.map((r) => ({ ...r, cod_count: 0, cod_revenue: 0 }));
             })
             .catch(() => []),
-          sql<DbRefundRow[]>`SELECT order_id, amount FROM payment_refunds`
-            .catch(() => sql<DbRefundRow[]>`SELECT order_id, amount FROM refunds`)
-            .catch(() => []),
+          sql<Array<{ day_key: string; orders_count: number; paid_revenue: number }>>`
+            SELECT
+              to_char((created_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS day_key,
+              COUNT(*) FILTER (WHERE status NOT IN ('cancelled', 'refunded') AND payment_status IS DISTINCT FROM 'refunded')::int AS orders_count,
+              COALESCE(SUM(total) FILTER (WHERE payment_status = 'paid' AND status NOT IN ('cancelled', 'refunded') AND payment_status IS DISTINCT FROM 'refunded'), 0)::bigint AS paid_revenue
+            FROM orders
+            WHERE created_at >= date_trunc('month', now() - interval '12 months')
+            GROUP BY 1
+          `.catch(() => []),
+          sql<Array<{ total_refunded: number; active_paid_refunds: number }>>`
+            SELECT
+              COALESCE(SUM(r.amount), 0)::bigint AS total_refunded,
+              COALESCE(
+                SUM(r.amount) FILTER (
+                  WHERE o.payment_status = 'paid'
+                    AND o.status NOT IN ('cancelled', 'refunded')
+                    AND o.payment_status IS DISTINCT FROM 'refunded'
+                ),
+                0
+              )::bigint AS active_paid_refunds
+            FROM payment_refunds r
+            LEFT JOIN orders o ON o.id = r.order_id
+          `
+            .catch(
+              () =>
+                sql<Array<{ total_refunded: number; active_paid_refunds: number }>>`
+                  SELECT
+                    COALESCE(SUM(r.amount), 0)::bigint AS total_refunded,
+                    COALESCE(
+                      SUM(r.amount) FILTER (
+                        WHERE o.payment_status = 'paid'
+                          AND o.status NOT IN ('cancelled', 'refunded')
+                          AND o.payment_status IS DISTINCT FROM 'refunded'
+                      ),
+                      0
+                    )::bigint AS active_paid_refunds
+                  FROM refunds r
+                  LEFT JOIN orders o ON o.id = r.order_id
+                `,
+            )
+            .catch(() => [{ total_refunded: 0, active_paid_refunds: 0 }]),
           sql<DbRecentOrderRow[]>`
             SELECT id, order_number, customer_name, customer_email, total, status, payment_status, created_at
             FROM orders
@@ -623,9 +759,34 @@ export const getAdminOverviewServerFn = createServerFn({ method: "POST" })
           `.catch(() => []),
         ]);
 
-        const allOrders = orders || [];
-        const totalOrders = allOrders.length;
-        const agg = computeOverviewSalesAndCounts(allOrders, refunds || []);
+        const summary = orderSummaryRows[0];
+        const refSummary = refundAggRows[0];
+        const totalOrders = Number(summary?.total_orders) || 0;
+        const totalPaidOrders = Number(summary?.paid_count) || 0;
+        const totalCodOrders = Number(summary?.cod_count) || 0;
+        const totalCodRevenue = Number(summary?.cod_revenue) || 0;
+        const totalRefunded = Number(refSummary?.total_refunded) || 0;
+        const activePaidRefunds = Number(refSummary?.active_paid_refunds) || 0;
+        const totalPaidRevenue = Math.max(
+          0,
+          (Number(summary?.paid_gross) || 0) - activePaidRefunds,
+        );
+
+        const buckets = initSalesBuckets();
+        for (const row of dailyAggRows || []) {
+          if (!row.day_key) continue;
+          const dateObj = new Date(`${row.day_key}T12:00:00.000Z`);
+          if (Number.isNaN(dateObj.getTime())) continue;
+          addToSalesBuckets(
+            buckets,
+            dateObj,
+            Number(row.orders_count) || 0,
+            Number(row.paid_revenue) || 0,
+          );
+        }
+        const dailySales = Array.from(buckets.dailySalesMap.values());
+        const weeklySales = buckets.weeklyBuckets.map((b) => b.entry);
+        const monthlySales = Array.from(buckets.monthlySalesMap.values());
 
         // Calculate live inventory alerts directly from public.inventory
         let outOfStockCount = 0;
@@ -679,34 +840,34 @@ export const getAdminOverviewServerFn = createServerFn({ method: "POST" })
           newCustomers: newCustRow[0]?.count ?? 0,
           totalProducts: prodCountRows[0]?.count ?? 0,
           totalOrders,
-          totalPaidRevenue: agg.totalPaidRevenue,
-          totalCodRevenue: agg.totalCodRevenue,
-          totalPaidOrders: agg.paidOrders.length,
-          totalCodOrders: agg.codOrders.length,
-          pendingPayments: agg.pendingPayments,
-          pendingOrders: agg.pendingOrders,
-          processingOrders: agg.processingOrders,
-          shippedOrders: agg.shippedOrders,
-          deliveredOrders: agg.deliveredOrders,
-          cancelledOrders: agg.cancelledOrders,
-          rtoOrders: agg.rtoOrders,
-          returnOrders: agg.returnOrders,
+          totalPaidRevenue,
+          totalCodRevenue,
+          totalPaidOrders,
+          totalCodOrders,
+          pendingPayments: Number(summary?.pending_payments) || 0,
+          pendingOrders: Number(summary?.pending_orders) || 0,
+          processingOrders: Number(summary?.processing_orders) || 0,
+          shippedOrders: Number(summary?.shipped_orders) || 0,
+          deliveredOrders: Number(summary?.delivered_orders) || 0,
+          cancelledOrders: Number(summary?.cancelled_orders) || 0,
+          rtoOrders: Number(summary?.rto_orders) || 0,
+          returnOrders: Number(summary?.return_orders) || 0,
           pendingReturns: pendingReturnsRow[0]?.count ?? 0,
-          totalRefunded: agg.totalRefunded,
+          totalRefunded,
           lowStockCount,
           outOfStockCount,
           lowStockAlerts,
-          dailySales: agg.dailySales,
-          weeklySales: agg.weeklySales,
-          monthlySales: agg.monthlySales,
+          dailySales,
+          weeklySales,
+          monthlySales,
           paymentMethodBreakdown: {
             online: {
-              count: agg.paidOrders.length,
-              revenue: agg.totalPaidRevenue,
+              count: totalPaidOrders,
+              revenue: totalPaidRevenue,
             },
             cod: {
-              count: agg.codOrders.length,
-              revenue: agg.totalCodRevenue,
+              count: totalCodOrders,
+              revenue: totalCodRevenue,
             },
           },
           topSellingProducts: (topSellingRows || []).map((t) => ({
@@ -2972,6 +3133,7 @@ export const saveAdminVariantServerFn = createServerFn({ method: "POST" })
         .select()
         .single();
       if (error) throw new Error(error.message);
+      invalidateCatalogCache();
       await recordAdminAuditLog(admin, "variant_update", "variant", data.id, variantPayload);
       return { success: true, variant: updated };
     } else {
@@ -2981,6 +3143,7 @@ export const saveAdminVariantServerFn = createServerFn({ method: "POST" })
         .select()
         .single();
       if (error) throw new Error(error.message);
+      invalidateCatalogCache();
       await recordAdminAuditLog(admin, "variant_create", "variant", created.id, variantPayload);
       return { success: true, variant: created };
     }
@@ -2992,6 +3155,7 @@ export const deleteAdminVariantServerFn = createServerFn({ method: "POST" })
     const admin = await verifyAdminSession(data.authToken);
     const { error } = await supabaseAdmin.from("product_variants").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
+    invalidateCatalogCache();
     await recordAdminAuditLog(admin, "variant_delete", "variant", data.id, {});
     return { success: true };
   });
@@ -3133,6 +3297,16 @@ export const updateAdminReviewStatusServerFn = createServerFn({ method: "POST" }
       .select()
       .single();
     if (error) throw new Error(error.message);
+    if (updated?.product_id) {
+      const { data: prod } = await supabaseAdmin
+        .from("products")
+        .select("slug")
+        .eq("id", updated.product_id)
+        .maybeSingle();
+      invalidateProductReviewsCache(prod?.slug);
+    } else {
+      invalidateProductReviewsCache();
+    }
     await recordAdminAuditLog(admin, "review_status_update", "review", data.reviewId, {
       status: data.status,
     });
@@ -3143,8 +3317,23 @@ export const deleteAdminReviewServerFn = createServerFn({ method: "POST" })
   .validator((params: { authToken?: string | undefined; reviewId: string }) => params)
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
-    const { error } = await supabaseAdmin.from("product_reviews").delete().eq("id", data.reviewId);
+    const { data: deleted, error } = await supabaseAdmin
+      .from("product_reviews")
+      .delete()
+      .eq("id", data.reviewId)
+      .select("product_id")
+      .maybeSingle();
     if (error) throw new Error(error.message);
+    if (deleted?.product_id) {
+      const { data: prod } = await supabaseAdmin
+        .from("products")
+        .select("slug")
+        .eq("id", deleted.product_id)
+        .maybeSingle();
+      invalidateProductReviewsCache(prod?.slug);
+    } else {
+      invalidateProductReviewsCache();
+    }
     await recordAdminAuditLog(admin, "review_delete", "review", data.reviewId, {});
     return { success: true };
   });

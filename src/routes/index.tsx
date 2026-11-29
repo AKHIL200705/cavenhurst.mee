@@ -3,16 +3,18 @@ import { ArrowRight, Gem, RefreshCw, ShieldCheck, Truck } from "lucide-react";
 import { ProductCard } from "@/components/site/ProductCard";
 import { WingMark } from "@/components/site/Logo";
 import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
-import type { Product } from "@/lib/products";
+import { resolveProductSrcSet, type Product } from "@/lib/products";
 import { buildSeoHead, websiteJsonLd } from "@/lib/seo";
 import { getStoreCatalogServerFn } from "@/server/catalog";
-import hero from "@/assets/hero-urban-motion.jpg";
-import teeCream from "@/assets/tee-cream.jpg";
-import hoodie from "@/assets/hoodie-navy.jpg";
-import graphic from "@/assets/tee-graphic.jpg";
-import fan from "@/assets/tee-fan-black.jpg";
-import teeNavy from "@/assets/tee-navy.jpg";
-import fabric from "@/assets/fabric-navy.jpg";
+import hero from "@/assets/hero-urban-motion.webp";
+import heroSm from "@/assets/hero-urban-motion-sm.webp";
+import teeCream from "@/assets/tee-cream.webp";
+import hoodie from "@/assets/hoodie-navy.webp";
+import graphic from "@/assets/tee-graphic.webp";
+import fan from "@/assets/tee-fan-black.webp";
+import teeNavy from "@/assets/tee-navy.webp";
+import fabric from "@/assets/fabric-navy.webp";
+import fabricSm from "@/assets/fabric-navy-sm.webp";
 
 export const Route = createFileRoute("/")({
   loader: async (): Promise<{ products: Product[] }> => {
@@ -53,9 +55,12 @@ function Home() {
       <section className="relative overflow-hidden">
         <img
           src={hero}
+          srcSet={`${heroSm} 800w, ${hero} 1600w`}
+          sizes="100vw"
           alt="Model wearing the CAVENHUSRT Urban Motion hoodie"
           width={1600}
           height={1008}
+          loading="eager"
           fetchPriority="high"
           decoding="async"
           className="absolute inset-0 h-full w-full object-cover object-[70%_center]"
@@ -119,7 +124,11 @@ function Home() {
             >
               <img
                 src={c.img}
+                srcSet={resolveProductSrcSet(c.img)}
+                sizes="(min-width: 1024px) 20vw, 50vw"
                 alt={`CAVENHUSRT ${c.title} apparel collection`}
+                width={800}
+                height={1008}
                 loading="lazy"
                 decoding="async"
                 className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-110"
@@ -158,8 +167,12 @@ function Home() {
       <section className="relative overflow-hidden border-y border-border">
         <img
           src={fabric}
+          srcSet={`${fabricSm} 800w, ${fabric} 1600w`}
+          sizes="100vw"
           alt=""
           aria-hidden="true"
+          width={1600}
+          height={1008}
           loading="lazy"
           decoding="async"
           className="absolute inset-0 h-full w-full object-cover"
@@ -195,7 +208,11 @@ function Home() {
         <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 py-16 md:grid-cols-2">
           <img
             src={hero}
+            srcSet={`${heroSm} 800w, ${hero} 1600w`}
+            sizes="(min-width: 768px) 50vw, 100vw"
             alt="CAVENHUSRT Urban Motion heavyweight streetwear campaign"
+            width={1600}
+            height={1008}
             loading="lazy"
             decoding="async"
             className="aspect-[16/10] w-full rounded-xl object-cover"

@@ -23,7 +23,20 @@ export default defineConfig(({ mode }) => {
         server: { entry: "server" },
       }),
       viteReact(),
-      nitro(nitroPreset ? { preset: nitroPreset } : {}),
+      nitro(
+        nitroPreset === "vercel"
+          ? {
+              preset: "vercel",
+              vercel: {
+                functions: {
+                  regions: ["sin1"],
+                },
+              },
+            }
+          : nitroPreset
+            ? { preset: nitroPreset }
+            : {},
+      ),
     ],
     resolve: {
       alias: {

@@ -125,11 +125,14 @@ function Account() {
     if (!user) return;
 
     try {
+      const checkAdminOnServer = user.isAdmin === undefined || user.isAdmin === null;
       const [addrs, ords, prof, adminCheck] = await Promise.all([
         getCustomerAddressesServerFn({ data: { authToken: sessionToken || undefined } }),
         getCustomerOrdersServerFn({ data: { authToken: sessionToken || undefined } }),
         getCustomerProfileServerFn({ data: { authToken: sessionToken || undefined } }),
-        verifyCurrentAdminServerFn({ data: { authToken: sessionToken || undefined } }),
+        checkAdminOnServer
+          ? verifyCurrentAdminServerFn({ data: { authToken: sessionToken || undefined } })
+          : Promise.resolve({ isAdmin: Boolean(user.isAdmin) }),
       ]);
       setAddresses((addrs as Address[]) || []);
       setOrders((ords as Order[]) || []);
@@ -522,6 +525,10 @@ function Account() {
                     <img
                       src={itemImage}
                       alt={itemName}
+                      width={64}
+                      height={80}
+                      loading="lazy"
+                      decoding="async"
                       className="h-20 w-16 rounded object-cover"
                     />
                   ) : (
@@ -566,6 +573,10 @@ function Account() {
                     <img
                       src={imageFor(p, p.colors[0]?.name ?? "")}
                       alt={p.name}
+                      width={800}
+                      height={1008}
+                      loading="lazy"
+                      decoding="async"
                       className="aspect-[3/4] w-full rounded-lg object-cover"
                     />
                     <p className="mt-2 text-sm">{p.name}</p>
@@ -830,6 +841,10 @@ function Account() {
                       <img
                         src={firstImg}
                         alt={items[0]?.name || "Order item"}
+                        width={44}
+                        height={56}
+                        loading="lazy"
+                        decoding="async"
                         className="h-14 w-11 shrink-0 rounded object-cover border border-border/60"
                       />
                     ) : null}

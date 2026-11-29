@@ -21,6 +21,7 @@ import {
   resolveIsActiveAdmin,
   readSessionCookieToken,
   setSessionCookie,
+  setSessionHintCookie,
   signSessionToken,
   verifyGoogleIdToken,
   verifyGoogleAccessToken,
@@ -363,7 +364,8 @@ export interface GoogleCheckSessionResult {
 export const checkGoogleSessionServerFn = createServerFn({ method: "POST" })
   .validator((input?: { sessionToken?: string | undefined }) => input || {})
   .handler(async ({ data }): Promise<GoogleCheckSessionResult> => {
-    const token = data?.sessionToken || readSessionCookieToken(false);
+    const cookieToken = readSessionCookieToken(false);
+    const token = data?.sessionToken || cookieToken;
     if (!token) {
       return { valid: false, user: null, isAdmin: false };
     }
@@ -371,6 +373,10 @@ export const checkGoogleSessionServerFn = createServerFn({ method: "POST" })
     const session = await verifyGoogleSessionOrToken(token);
     if (!session) {
       return { valid: false, user: null, isAdmin: false };
+    }
+
+    if (!data?.sessionToken && cookieToken) {
+      setSessionHintCookie();
     }
 
     const activeAdmin = session.isAdmin

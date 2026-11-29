@@ -175,6 +175,15 @@
 .page-transition {
   animation: page-reveal 300ms var(--ease-store) both;
 }
+[data-auth-checking-overlay] {
+  display: none;
+}
+html[data-auth-checking="1"] [data-storefront-shell] {
+  visibility: hidden;
+}
+html[data-auth-checking="1"] [data-auth-checking-overlay] {
+  display: flex;
+}
 .luxury-skeleton {
   position: relative;
   overflow: hidden;

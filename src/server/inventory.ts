@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
+import { invalidateCatalogCache } from "./catalog";
 import type { Json } from "@/integrations/supabase/types";
 
 export interface InventoryOrderItem {
@@ -131,6 +132,7 @@ export async function syncProductAggregateStock(
       SET stock = ${runner.json(agg)}, updated_at = NOW()
       WHERE id = ${productId}::uuid
     `;
+    invalidateCatalogCache();
     return;
   }
 
@@ -161,6 +163,7 @@ export async function syncProductAggregateStock(
     .from("products")
     .update({ stock: agg as unknown as Json, updated_at: new Date().toISOString() })
     .eq("id", productId);
+  invalidateCatalogCache();
 }
 
 let lastExpiredSweepMs = 0;
@@ -240,6 +243,7 @@ export async function releaseExpiredInventoryReservations(force = false): Promis
           }
         }
 
+        if (expiredRows.length > 0) invalidateCatalogCache();
         return expiredRows.length;
       });
     } catch (err) {
@@ -399,6 +403,7 @@ export async function reserveOrderInventory(
           `;
         }
 
+        invalidateCatalogCache();
         return { success: true };
       });
     } catch (err) {
@@ -460,6 +465,7 @@ export async function reserveOrderInventory(
       });
       if (resErr) throw new Error(resErr.message);
     }
+    invalidateCatalogCache();
     return { success: true };
   } catch (err) {
     return {
@@ -730,6 +736,7 @@ export async function releaseOrderInventoryReservations(
         WHERE order_id = ${orderId} AND status = 'active'
       `;
 
+      invalidateCatalogCache();
       return { success: true };
     } catch (err) {
       console.error("[Inventory Release Error]", err);
@@ -769,6 +776,7 @@ export async function releaseOrderInventoryReservations(
           .eq("id", res.id);
       }
     }
+    invalidateCatalogCache();
     return { success: true };
   } catch {
     return { success: false };

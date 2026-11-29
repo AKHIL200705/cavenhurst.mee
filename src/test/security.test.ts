@@ -149,6 +149,8 @@ describe("Step 1-2 Security Hardening Tests", () => {
   it("prevents client JS bundles from embedding hardcoded admin emails or unsigned JWT fallbacks", () => {
     const adminServerSrc = fs.readFileSync(path.resolve("src/server/admin.ts"), "utf8");
     expect(adminServerSrc).not.toMatch(/Parse unencrypted JWT claims/);
+    expect(adminServerSrc).not.toMatch(/base64url/);
+    expect(adminServerSrc).toMatch(/auth\.getClaims/);
     expect(adminServerSrc).not.toMatch(/admin_root/);
 
     const gateSrc = fs.readFileSync(path.resolve("src/components/admin/AdminAuthGate.tsx"), "utf8");

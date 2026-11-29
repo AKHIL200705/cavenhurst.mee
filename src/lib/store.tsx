@@ -1,5 +1,14 @@
 import type React from "react";
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { getProduct, imageFor, type Size } from "./products";
 import { type CouponPricingRule } from "./pricing";
 import { useAuth } from "./auth";
@@ -329,12 +338,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const setCoupon = (c: string | null, rule?: CouponPricingRule | null) => {
-    setCouponState(c);
-    setCouponRule(c ? (rule ?? null) : null);
-  };
-
-  const startDirectBuy = (item: CartItem) => {
+  const startDirectBuy = useCallback((item: CartItem) => {
     const max = stockFor(item);
     if (max <= 0 || item.qty <= 0 || item.qty > max) return false;
     const cleanItem: CartItem = { ...item, maxStock: max };
@@ -350,32 +354,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // Ignore storage quota issues
     }
     return true;
-  };
+  }, []);
 
-  const setDirectBuyQty = (qty: number) => {
+  const setDirectBuyQty = useCallback((qty: number) => {
     setDirectBuyItem((prev) => {
       if (!prev) return null;
       const max = stockFor(prev);
       const finalQty = Math.max(1, Math.min(qty, max > 0 ? max : qty));
       return { ...prev, qty: finalQty };
     });
-  };
-
-  const setDirectBuyCoupon = (c: string | null, rule?: CouponPricingRule | null) => {
-    setDirectBuyCouponState(c);
-    setDirectBuyCouponRule(c ? (rule ?? null) : null);
-  };
-
-  const clearDirectBuy = () => {
-    setDirectBuyItem(null);
-    setDirectBuyCouponState(null);
-    setDirectBuyCouponRule(null);
-    try {
-      sessionStorage.removeItem(DIRECT_BUY_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
-  };
+  }, []);
 
   const toggleWish = (slug: string) => {
     const has = wishlist.includes(slug);
@@ -394,39 +382,79 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return !has;
   };
 
-  const subtotal = cart.reduce((s, c) => {
-    const unitPrice = c.price ?? getProduct(c.slug)?.price ?? 0;
-    return s + unitPrice * c.qty;
-  }, 0);
-
-  return (
-    <Ctx.Provider
-      value={{
-        cart,
-        wishlist,
-        coupon,
-        couponRule,
-        directBuyItem,
-        directBuyCoupon,
-        directBuyCouponRule,
-        add,
-        setQty,
-        updateVariant,
-        remove,
-        clear,
-        toggleWish,
-        setCoupon,
-        startDirectBuy,
-        setDirectBuyQty,
-        setDirectBuyCoupon,
-        clearDirectBuy,
-        count: cart.reduce((s, c) => s + c.qty, 0),
-        subtotal,
-      }}
-    >
-      {children}
-    </Ctx.Provider>
+  const subtotal = useMemo(
+    () =>
+      cart.reduce((s, c) => {
+        const unitPrice = c.price ?? getProduct(c.slug)?.price ?? 0;
+        return s + unitPrice * c.qty;
+      }, 0),
+    [cart],
   );
+
+  const count = useMemo(() => cart.reduce((s, c) => s + c.qty, 0), [cart]);
+
+  const setCoupon = useCallback((c: string | null, rule?: CouponPricingRule | null) => {
+    setCouponState(c);
+    setCouponRule(c ? (rule ?? null) : null);
+  }, []);
+
+  const setDirectBuyCoupon = useCallback((c: string | null, rule?: CouponPricingRule | null) => {
+    setDirectBuyCouponState(c);
+    setDirectBuyCouponRule(c ? (rule ?? null) : null);
+  }, []);
+
+  const clearDirectBuy = useCallback(() => {
+    setDirectBuyItem(null);
+    setDirectBuyCouponState(null);
+    setDirectBuyCouponRule(null);
+    try {
+      sessionStorage.removeItem(DIRECT_BUY_STORAGE_KEY);
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, []);
+
+  const value = useMemo<Store>(
+    () => ({
+      cart,
+      wishlist,
+      coupon,
+      couponRule,
+      directBuyItem,
+      directBuyCoupon,
+      directBuyCouponRule,
+      add,
+      setQty,
+      updateVariant,
+      remove,
+      clear,
+      toggleWish,
+      setCoupon,
+      startDirectBuy,
+      setDirectBuyQty,
+      setDirectBuyCoupon,
+      clearDirectBuy,
+      count,
+      subtotal,
+    }),
+    // Handlers close over current cart/wishlist/user; value recomputes only when store data or auth identity changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      cart,
+      wishlist,
+      coupon,
+      couponRule,
+      directBuyItem,
+      directBuyCoupon,
+      directBuyCouponRule,
+      user,
+      sessionToken,
+      count,
+      subtotal,
+    ],
+  );
+
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
 export function useStore() {

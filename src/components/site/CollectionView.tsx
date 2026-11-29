@@ -8,7 +8,8 @@ import { SIZES, inStock, type Product } from "@/lib/products";
 import { formatINR } from "@/lib/pricing";
 import { ProductCard } from "./ProductCard";
 import { cn } from "@/lib/utils";
-import fabric from "@/assets/fabric-navy.jpg";
+import fabric from "@/assets/fabric-navy.webp";
+import fabricSm from "@/assets/fabric-navy-sm.webp";
 
 const SORTS = {
   newest: "Newest",
@@ -82,11 +83,15 @@ export function CollectionView({
       <section className="relative overflow-hidden border-b border-border">
         <img
           src={fabric}
+          srcSet={`${fabricSm} 800w, ${fabric} 1600w`}
+          sizes="100vw"
           alt=""
+          aria-hidden="true"
+          fetchPriority="high"
           decoding="async"
           className="absolute inset-0 h-full w-full object-cover opacity-70"
           width={1600}
-          height={1000}
+          height={1008}
         />
         <div className="absolute inset-0 bg-hero-gradient" />
         <div className="relative mx-auto max-w-7xl px-4 py-16 sm:py-24">
@@ -290,8 +295,14 @@ export function CollectionView({
                 : "grid-cols-1 lg:grid-cols-2",
             )}
           >
-            {list.map((p) => (
-              <ProductCard key={p.slug} p={p} layout={view} />
+            {list.map((p, idx) => (
+              <ProductCard
+                key={p.slug}
+                p={p}
+                layout={view}
+                priority={idx < 4}
+                highPriority={idx < 2}
+              />
             ))}
           </div>
         )}

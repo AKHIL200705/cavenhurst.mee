@@ -70,6 +70,10 @@ function SearchPage() {
                 <img
                   src={resolveProductAsset(p.images[0])}
                   alt=""
+                  width={40}
+                  height={48}
+                  loading="lazy"
+                  decoding="async"
                   className="h-12 w-10 rounded object-cover"
                 />
                 <span className="flex-1">{p.name}</span>
