@@ -136,9 +136,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       links: [
         { rel: "preconnect", href: "https://fonts.googleapis.com" },
         { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-        ...(import.meta.env.DEV
-          ? [{ rel: "stylesheet", href: appCss }]
-          : [{ rel: "preload", as: "style", href: appCss }]),
+        ...(import.meta.env.DEV ? [{ rel: "stylesheet", href: appCss }] : []),
         { rel: "icon", href: "/favicon.png", type: "image/png" },
         { rel: "apple-touch-icon", href: "/favicon.png" },
         { rel: "manifest", href: "/site.webmanifest" },
@@ -165,7 +163,6 @@ function RootShell({ children }: { children: ReactNode }) {
         {!import.meta.env.DEV && (
           <style id="caven-critical-css" dangerouslySetInnerHTML={{ __html: CRITICAL_CSS }} />
         )}
-        <link rel="preload" as="style" href={GOOGLE_FONTS_URL} />
         <noscript>
           {!import.meta.env.DEV && <link rel="stylesheet" href={appCss} />}
           <link rel="stylesheet" href={GOOGLE_FONTS_URL} />
@@ -176,17 +173,30 @@ function RootShell({ children }: { children: ReactNode }) {
             __html: `(function(){
   try{
     if(!document.getElementById('caven-app-css')&&!${JSON.stringify(import.meta.env.DEV)}){
+      document.documentElement.classList.add('caven-css-pending');
       var ac=document.createElement('link');
       ac.id='caven-app-css';
       ac.rel='stylesheet';
+      ac.media='print';
       ac.href=${JSON.stringify(appCss)};
+      ac.onload=function(){
+        this.media='all';
+        requestAnimationFrame(function(){
+          requestAnimationFrame(function(){
+            document.documentElement.classList.remove('caven-css-pending');
+          });
+        });
+      };
       document.head.appendChild(ac);
+      setTimeout(function(){document.documentElement.classList.remove('caven-css-pending');},3000);
     }
     if(!document.getElementById('caven-gfonts')){
       var gf=document.createElement('link');
       gf.id='caven-gfonts';
       gf.rel='stylesheet';
+      gf.media='print';
       gf.href=${JSON.stringify(GOOGLE_FONTS_URL)};
+      gf.onload=function(){this.media='all';};
       document.head.appendChild(gf);
     }
     var p=location.pathname||'/';

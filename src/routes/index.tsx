@@ -156,7 +156,7 @@ function Home() {
               <div className="absolute inset-0 bg-fade-gradient" />
               <span className="absolute bottom-3 left-3 right-3 flex items-center gap-1.5 font-heading text-base font-bold uppercase tracking-wide sm:bottom-4 sm:left-4 sm:right-4 sm:gap-2 sm:text-xl">
                 {c.title}{" "}
-                <ArrowRight className="h-4 w-4 shrink-0 transition group-hover:translate-x-1" />
+                <ArrowRight className="h-4 w-4 shrink-0 transition-transform group-hover:translate-x-1" />
               </span>
             </Link>
           ))}
@@ -170,7 +170,7 @@ function Home() {
           </h2>
           <Link
             to="/new-arrivals"
-            className="flex items-center gap-2 font-sans text-xs sm:text-sm font-bold uppercase tracking-wider text-silver hover:text-foreground transition-all"
+            className="flex items-center gap-2 font-sans text-xs sm:text-sm font-bold uppercase tracking-wider text-silver hover:text-foreground transition-colors"
           >
             View All <ArrowRight className="h-4 w-4" />
           </Link>
@@ -219,7 +219,7 @@ function Home() {
             <Link
               to="/collections/$slug"
               params={{ slug: "oversized" }}
-              className="mt-6 inline-flex items-center gap-3 rounded-md bg-primary px-7 py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.16em] text-primary-foreground transition hover:opacity-90 shadow-lg"
+              className="mt-6 inline-flex items-center gap-3 rounded-md bg-primary px-7 py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.16em] text-primary-foreground transition-opacity hover:opacity-90 shadow-lg"
             >
               Shop Oversized <ArrowRight className="h-4 w-4" />
             </Link>
@@ -252,7 +252,7 @@ function Home() {
             </p>
             <Link
               to="/about"
-              className="mt-6 inline-flex items-center gap-3 rounded-md bg-paper-foreground px-7 py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.16em] text-paper transition hover:opacity-90 shadow-lg"
+              className="mt-6 inline-flex items-center gap-3 rounded-md bg-paper-foreground px-7 py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.16em] text-paper transition-opacity hover:opacity-90 shadow-lg"
             >
               Read Our Story <ArrowRight className="h-4 w-4" />
             </Link>

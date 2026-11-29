@@ -278,7 +278,7 @@ html[data-auth-checking="1"] [data-auth-checking-overlay] {
   }
 }
 .store-motion {
-  transition-property: background-color, color, border-color, box-shadow, transform;
+  transition-property: background-color, color, border-color, transform;
   transition-duration: 220ms;
   transition-timing-function: var(--ease-store);
 }
