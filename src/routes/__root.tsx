@@ -14,6 +14,8 @@ import { useAuth } from "@/lib/auth";
 
 import appCss from "../styles.css?url";
 import { CRITICAL_CSS } from "@/lib/critical-css";
+import hero from "@/assets/hero-urban-motion.webp";
+import heroSm from "@/assets/hero-urban-motion-sm.webp";
 import { StoreProvider } from "@/lib/store";
 import { AuthProvider } from "@/lib/auth";
 import { AnnouncementBar, Header } from "@/components/site/Header";
@@ -156,9 +158,28 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 });
 
 function RootShell({ children }: { children: ReactNode }) {
+  const isHome = useRouterState({ select: (s) => s.location.pathname === "/" });
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        {isHome && (
+          <>
+            <link
+              rel="preload"
+              as="image"
+              href={heroSm}
+              media="(max-width: 767px)"
+              fetchPriority="high"
+            />
+            <link
+              rel="preload"
+              as="image"
+              href={hero}
+              media="(min-width: 768px)"
+              fetchPriority="high"
+            />
+          </>
+        )}
         <HeadContent />
         {!import.meta.env.DEV && (
           <style id="caven-critical-css" dangerouslySetInnerHTML={{ __html: CRITICAL_CSS }} />

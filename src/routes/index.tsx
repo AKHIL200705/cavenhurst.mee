@@ -26,36 +26,15 @@ export const Route = createFileRoute("/")({
       return { products: [] };
     }
   },
-  head: () => {
-    const seo = buildSeoHead({
+  head: () =>
+    buildSeoHead({
       title: "CAVENHUSRT — Urban Motion | Heavyweight Streetwear & Essentials",
       description:
         "Modern fits. Premium comfort. Designed for the city. Shop heavyweight oversized tees, brushed fleece hoodies, graphic prints, and fan edition drops from CAVENHUSRT across India.",
       path: "/",
       rawTitle: true,
       jsonLd: websiteJsonLd(),
-    });
-    return {
-      ...seo,
-      links: [
-        ...(seo.links ?? []),
-        {
-          rel: "preload",
-          as: "image",
-          href: heroSm,
-          media: "(max-width: 767px)",
-          fetchPriority: "high",
-        },
-        {
-          rel: "preload",
-          as: "image",
-          href: hero,
-          media: "(min-width: 768px)",
-          fetchPriority: "high",
-        },
-      ],
-    };
-  },
+    }),
   component: Home,
   pendingComponent: () => <RouteLoadingSkeleton variant="home" />,
 });
