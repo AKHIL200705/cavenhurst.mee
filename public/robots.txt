@@ -11,4 +11,4 @@ Disallow: /login
 Disallow: /welcome
 Disallow: /wishlist
 
-Sitemap: https://cavenhusrt.in/sitemap.xml
+Sitemap: https://www.cavenhusrt.in/sitemap.xml

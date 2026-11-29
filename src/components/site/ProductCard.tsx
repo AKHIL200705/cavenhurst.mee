@@ -215,7 +215,7 @@ export const ProductCard = memo(function ProductCard({
             </span>
             {off > 0 && (
               <>
-                <span className="text-xs font-medium text-paper-foreground/50 line-through">
+                <span className="text-xs font-medium text-paper-foreground/75 line-through">
                   {formatINR(p.mrp)}
                 </span>
                 <span className="rounded border border-paper-foreground/15 bg-paper-foreground/10 px-1.5 py-0.5 font-heading text-[10px] font-bold uppercase tracking-wider text-paper-foreground">
@@ -254,7 +254,7 @@ export const ProductCard = memo(function ProductCard({
               disabled={!available}
               onClick={quickAdd}
               className={cn(
-                "rounded-lg transition-all active:scale-95",
+                "rounded-lg transition-[background-color,color,transform,opacity] active:scale-95",
                 !available
                   ? "border border-red-500/85 bg-red-500/15 text-red-600 opacity-90"
                   : justAdded

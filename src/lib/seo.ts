@@ -2,7 +2,7 @@ import type * as React from "react";
 import { inStock, resolveProductAsset, type Product } from "@/lib/products";
 
 export const SITE_NAME = "CAVENHUSRT";
-export const DEFAULT_SITE_URL = "https://cavenhusrt.in";
+export const DEFAULT_SITE_URL = "https://www.cavenhusrt.in";
 export const DEFAULT_OG_IMAGE_PATH = "/og-cover.jpg";
 export const DEFAULT_SITE_DESCRIPTION =
   "Premium Indian unisex apparel crafted for everyday movement. Shop heavyweight oversized tees, brushed fleece hoodies, graphic prints, and fan edition essentials.";

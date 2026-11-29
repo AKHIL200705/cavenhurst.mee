@@ -131,12 +131,12 @@ export function AnalyticsTab({ data, onNavigateTab }: AnalyticsTabProps) {
             <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#0d223a] flex">
               <div
                 style={{ width: `${onlinePct}%` }}
-                className="bg-white transition-all duration-500"
+                className="bg-white transition-[width] duration-500"
                 title={`Online (Razorpay): ${onlinePct}%`}
               />
               <div
                 style={{ width: `${codPct}%` }}
-                className="bg-[#647a96] transition-all duration-500"
+                className="bg-[#647a96] transition-[width] duration-500"
                 title={`COD: ${codPct}%`}
               />
             </div>

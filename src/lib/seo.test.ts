@@ -18,15 +18,15 @@ describe("SEO utilities and Schema.org structured data", () => {
       path: "/shop",
     });
 
-    expect(head.links).toEqual([{ rel: "canonical", href: "https://cavenhusrt.in/shop" }]);
+    expect(head.links).toEqual([{ rel: "canonical", href: "https://www.cavenhusrt.in/shop" }]);
     expect(head.meta).toEqual(
       expect.arrayContaining([
         { title: "Shop All | CAVENHUSRT" },
         { name: "description", content: "Shop all CAVENHUSRT apparel." },
         { name: "robots", content: "index, follow, max-image-preview:large" },
-        { property: "og:url", content: "https://cavenhusrt.in/shop" },
-        { property: "og:image", content: "https://cavenhusrt.in/og-cover.jpg" },
-        { name: "twitter:image", content: "https://cavenhusrt.in/og-cover.jpg" },
+        { property: "og:url", content: "https://www.cavenhusrt.in/shop" },
+        { property: "og:image", content: "https://www.cavenhusrt.in/og-cover.jpg" },
+        { name: "twitter:image", content: "https://www.cavenhusrt.in/og-cover.jpg" },
       ]),
     );
   });

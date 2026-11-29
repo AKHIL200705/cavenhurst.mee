@@ -55,8 +55,6 @@ function Home() {
       <section className="relative overflow-hidden">
         <img
           src={hero}
-          srcSet={`${heroSm} 800w, ${hero} 1600w`}
-          sizes="100vw"
           alt="Model wearing the CAVENHUSRT Urban Motion hoodie"
           width={1600}
           height={1008}
@@ -182,7 +180,7 @@ function Home() {
             <WingMark className="h-32 w-auto text-silver drop-shadow-2xl" />
           </div>
           <div className="md:border-l md:border-border md:pl-10">
-            <p className="font-heading text-xs font-bold uppercase tracking-brand text-electric">
+            <p className="font-heading text-xs font-bold uppercase tracking-brand text-silver">
               THE ESSENTIALS EDIT
             </p>
             <h2 className="mt-3 font-heading text-4xl sm:text-6xl font-bold uppercase leading-none tracking-tight">
