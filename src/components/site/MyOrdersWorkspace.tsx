@@ -1,0 +1,530 @@
+import { Link } from "@tanstack/react-router";
+import { Calendar, ChevronRight, Package, ShoppingBag } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  CustomerOrderDetailsPanel,
+  statusBadgeClasses,
+} from "@/components/site/CustomerOrderDetailsPanel";
+import {
+  MY_ORDERS_FILTERS,
+  filterCustomerOrders,
+  formatOrderDate,
+  formatPaymentPresentation,
+  resolveOrderDisplayState,
+  type CustomerOrderDetailDTO,
+  type CustomerOrderSummaryDTO,
+  type MyOrdersFilterKey,
+} from "@/lib/customer-orders";
+import { formatINR } from "@/lib/pricing";
+import { cn } from "@/lib/utils";
+import { getCustomerOrderDetailsServerFn } from "@/server/customers";
+
+export interface MyOrdersWorkspaceProps {
+  orders: CustomerOrderSummaryDTO[] | null;
+  sessionToken: string | null;
+  initialOrderId?: string | undefined;
+  /** Incrementing timestamp/signal from parent Supabase realtime listener */
+  realtimeTick?: number | undefined;
+  /** Optional custom fetcher override for component unit testing */
+  fetchOrderDetail?:
+    | ((params: {
+        orderId: string;
+        syncTracking?: boolean;
+        forceSync?: boolean;
+      }) => Promise<CustomerOrderDetailDTO>)
+    | undefined;
+  /** Start desktop split-view auto-selected with first order when orders load */
+  autoSelectFirstOnDesktop?: boolean | undefined;
+  onOrderSynced?: ((detail: CustomerOrderDetailDTO) => void) | undefined;
+}
+
+function getIsDesktopViewport(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return true;
+  }
+  return window.matchMedia("(min-width: 1024px)").matches;
+}
+
+export function MyOrdersWorkspace({
+  orders,
+  sessionToken,
+  initialOrderId,
+  realtimeTick = 0,
+  fetchOrderDetail,
+  autoSelectFirstOnDesktop = true,
+  onOrderSynced,
+}: MyOrdersWorkspaceProps) {
+  const [filter, setFilter] = useState<MyOrdersFilterKey>("all");
+  const [prevInitialOrderId, setPrevInitialOrderId] = useState(initialOrderId);
+  const [explicitSelectedId, setExplicitSelectedId] = useState<string | null>(null);
+  const [dismissedSelection, setDismissedSelection] = useState(false);
+
+  if (initialOrderId !== prevInitialOrderId) {
+    setPrevInitialOrderId(initialOrderId);
+    setExplicitSelectedId(initialOrderId?.trim() || null);
+    setDismissedSelection(false);
+  }
+
+  const [detailCache, setDetailCache] = useState<Record<string, CustomerOrderDetailDTO>>({});
+  const [loadingOrderId, setLoadingOrderId] = useState<string | null>(null);
+  const [refreshingOrderId, setRefreshingOrderId] = useState<string | null>(null);
+  const lastFetchedAtRef = useRef<Record<string, number>>({});
+  const inFlightOrderRef = useRef<string | null>(null);
+
+  const filteredOrders = useMemo(
+    () => (orders ? filterCustomerOrders(orders, filter) : []),
+    [orders, filter],
+  );
+
+  const filterCounts = useMemo(() => {
+    const counts: Record<MyOrdersFilterKey, number> = {
+      all: orders?.length ?? 0,
+      processing: 0,
+      shipped: 0,
+      delivered: 0,
+      cancelled: 0,
+      returned: 0,
+    };
+    if (!orders) return counts;
+    for (const o of orders) {
+      const cat = resolveOrderDisplayState(o).filterCategory;
+      counts[cat] += 1;
+    }
+    return counts;
+  }, [orders]);
+
+  const effectiveSelectedId = useMemo(() => {
+    if (!orders || orders.length === 0) return null;
+    if (explicitSelectedId) return explicitSelectedId;
+    if (dismissedSelection) return null;
+
+    if (initialOrderId?.trim()) {
+      const target = initialOrderId.trim().toLowerCase();
+      const matched = orders.find(
+        (o) => o.id.toLowerCase() === target || (o.order_number || "").toLowerCase() === target,
+      );
+      if (matched) return matched.id;
+    }
+
+    if (autoSelectFirstOnDesktop && getIsDesktopViewport()) {
+      return (filteredOrders[0] || orders[0])?.id || null;
+    }
+    return null;
+  }, [
+    orders,
+    explicitSelectedId,
+    dismissedSelection,
+    initialOrderId,
+    autoSelectFirstOnDesktop,
+    filteredOrders,
+  ]);
+
+  const selectedOrder = useMemo(() => {
+    if (!orders || !effectiveSelectedId) return null;
+    return (
+      orders.find(
+        (o) =>
+          o.id === effectiveSelectedId ||
+          (o.order_number || "").toLowerCase() === effectiveSelectedId.toLowerCase(),
+      ) || null
+    );
+  }, [orders, effectiveSelectedId]);
+
+  const loadOrderDetail = useCallback(
+    async (orderId: string, opts: { forceSync?: boolean; background?: boolean } = {}) => {
+      if (!orderId) return;
+      if (inFlightOrderRef.current === orderId && !opts.forceSync) return;
+
+      const lastFetched = lastFetchedAtRef.current[orderId] || 0;
+      const recentlyLoaded = Date.now() - lastFetched < 45 * 1000;
+      if (recentlyLoaded && !opts.forceSync && !opts.background && detailCache[orderId]) {
+        return;
+      }
+
+      inFlightOrderRef.current = orderId;
+      if (opts.forceSync || detailCache[orderId]) {
+        setRefreshingOrderId(orderId);
+      } else {
+        setLoadingOrderId(orderId);
+      }
+
+      try {
+        const res = fetchOrderDetail
+          ? await fetchOrderDetail({
+              orderId,
+              syncTracking: true,
+              forceSync: Boolean(opts.forceSync),
+            })
+          : await getCustomerOrderDetailsServerFn({
+              data: {
+                authToken: sessionToken || undefined,
+                orderId,
+                syncTracking: true,
+                forceSync: Boolean(opts.forceSync),
+              },
+            });
+
+        lastFetchedAtRef.current[orderId] = Date.now();
+        setDetailCache((prev) => ({
+          ...prev,
+          [orderId]: res,
+        }));
+        onOrderSynced?.(res);
+      } catch {
+        // Order summary from loaded order list remains intact smoothly without blocking user
+      } finally {
+        if (inFlightOrderRef.current === orderId) {
+          inFlightOrderRef.current = null;
+        }
+        setLoadingOrderId((cur) => (cur === orderId ? null : cur));
+        setRefreshingOrderId((cur) => (cur === orderId ? null : cur));
+      }
+    },
+    [detailCache, fetchOrderDetail, onOrderSynced, sessionToken],
+  );
+
+  // Instant background enrichment whenever selected order changes
+  useEffect(() => {
+    if (!selectedOrder?.id) return;
+    let active = true;
+    const targetId = selectedOrder.id;
+    void Promise.resolve().then(() => {
+      if (active) return loadOrderDetail(targetId, { forceSync: false });
+      return undefined;
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedOrder?.id, loadOrderDetail]);
+
+  // Live refresh when Supabase realtime signals an update on orders/shipments/events
+  useEffect(() => {
+    if (!realtimeTick || !selectedOrder?.id) return;
+    let active = true;
+    const targetId = selectedOrder.id;
+    void Promise.resolve().then(() => {
+      if (active) return loadOrderDetail(targetId, { forceSync: false, background: true });
+      return undefined;
+    });
+    return () => {
+      active = false;
+    };
+  }, [realtimeTick, selectedOrder?.id, loadOrderDetail]);
+
+  // Safe background sync every 60s when viewing a non-terminal active shipment
+  useEffect(() => {
+    if (!selectedOrder) return;
+    const state = resolveOrderDisplayState(selectedOrder);
+    if (state.isDelivered || state.isCancelled) return;
+    if (typeof window === "undefined") return;
+
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        void loadOrderDetail(selectedOrder.id, { forceSync: false, background: true });
+      }
+    }, 60 * 1000);
+
+    return () => window.clearInterval(timer);
+  }, [selectedOrder, loadOrderDetail]);
+
+  const handleSelectOrder = (order: CustomerOrderSummaryDTO) => {
+    setExplicitSelectedId(order.id);
+    setDismissedSelection(false);
+  };
+
+  if (orders === null) {
+    return (
+      <div className="space-y-4">
+        <div className="h-10 w-full max-w-md rounded-lg luxury-skeleton" />
+        <div className="grid gap-5 lg:grid-cols-12">
+          <div className="space-y-3 lg:col-span-5">
+            <div className="h-32 rounded-xl luxury-skeleton" />
+            <div className="h-32 rounded-xl luxury-skeleton" />
+          </div>
+          <div className="hidden lg:block lg:col-span-7">
+            <div className="h-96 rounded-2xl luxury-skeleton" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (orders.length === 0) {
+    return (
+      <div
+        data-testid="my-orders-empty"
+        className="rounded-2xl border border-border/80 bg-card p-10 text-center space-y-4"
+      >
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-border bg-background/60 text-silver">
+          <ShoppingBag className="h-5 w-5" />
+        </div>
+        <div className="space-y-1.5">
+          <h3 className="font-heading text-base font-bold uppercase tracking-wider text-foreground">
+            No orders yet
+          </h3>
+          <p className="mx-auto max-w-md text-xs text-muted-foreground">
+            Once you place an order, you can view full pricing details and real-time Shiprocket
+            delivery milestones directly here.
+          </p>
+        </div>
+        <div className="pt-2">
+          <Link
+            to="/shop"
+            className="store-motion inline-flex items-center justify-center rounded-md bg-primary px-6 py-2.5 font-ui text-xs font-bold uppercase tracking-[0.16em] text-primary-foreground hover:opacity-90"
+          >
+            Explore Collection
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Status Filter Pills */}
+      <div
+        role="tablist"
+        aria-label="Filter orders by status"
+        className="flex items-center gap-2 overflow-x-auto pb-1"
+      >
+        {MY_ORDERS_FILTERS.map((tab) => {
+          const count = filterCounts[tab.key];
+          const active = filter === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => {
+                setFilter(tab.key);
+                if (getIsDesktopViewport()) {
+                  const nextList = filterCustomerOrders(orders, tab.key);
+                  const firstMatch = nextList[0];
+                  if (
+                    firstMatch &&
+                    (!effectiveSelectedId || !nextList.some((o) => o.id === effectiveSelectedId))
+                  ) {
+                    setExplicitSelectedId(firstMatch.id);
+                    setDismissedSelection(false);
+                  }
+                }
+              }}
+              className={cn(
+                "store-motion inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1.5 font-ui text-xs font-semibold transition",
+                active
+                  ? "border-electric bg-electric/15 text-foreground"
+                  : "border-border/80 bg-card/60 text-silver hover:border-silver/50 hover:text-foreground",
+              )}
+            >
+              <span>{tab.label}</span>
+              <span
+                className={cn(
+                  "rounded-full px-1.5 py-0.5 font-mono text-[10px]",
+                  active
+                    ? "bg-electric/30 text-foreground"
+                    : "bg-background/60 text-muted-foreground",
+                )}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Responsive Split View on Desktop; List -> Full-Screen Details on Mobile */}
+      <div className="grid gap-6 lg:grid-cols-12">
+        {/* Order Cards Column */}
+        <div className={cn("space-y-3 lg:col-span-5", selectedOrder ? "hidden lg:block" : "block")}>
+          {filteredOrders.length === 0 ? (
+            <div className="rounded-xl border border-border/70 bg-card/70 p-6 text-center text-xs text-muted-foreground">
+              No orders in this category.
+            </div>
+          ) : (
+            <ul className="space-y-3" data-testid="orders-card-list">
+              {filteredOrders.map((order) => {
+                const detail = detailCache[order.id] ?? null;
+                const activeOrder = detail?.order ?? order;
+                const display = resolveOrderDisplayState(activeOrder);
+                const payment = formatPaymentPresentation(
+                  activeOrder.payment_method,
+                  activeOrder.payment_status,
+                  activeOrder.razorpay_payment_id,
+                );
+                const firstItem = activeOrder.items[0];
+                const extraItemsCount = Math.max(0, activeOrder.items.length - 1);
+                const orderRef =
+                  activeOrder.order_number || activeOrder.id.slice(0, 8).toUpperCase();
+                const orderDate = formatOrderDate(activeOrder.created_at) || activeOrder.created_at;
+                const etaDate = formatOrderDate(
+                  detail?.shipment?.estimated_delivery || activeOrder.estimated_delivery,
+                );
+                const isSelected = selectedOrder?.id === activeOrder.id;
+
+                return (
+                  <li key={activeOrder.id}>
+                    <button
+                      type="button"
+                      data-testid={`order-card-${orderRef}`}
+                      aria-pressed={isSelected}
+                      onClick={() => handleSelectOrder(order)}
+                      className={cn(
+                        "store-motion group w-full rounded-2xl border p-4 text-left transition",
+                        isSelected
+                          ? "border-electric bg-card shadow-card"
+                          : "border-border/80 bg-card/70 hover:border-silver/45 hover:bg-card",
+                      )}
+                    >
+                      {/* Top row: Order ID & Date + Status Badge */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-foreground">
+                            #{orderRef}
+                          </span>
+                          <span className="text-[11px] text-muted-foreground">· {orderDate}</span>
+                        </div>
+                        <span
+                          className={cn(
+                            "inline-flex items-center rounded-full border px-2.5 py-0.5 font-ui text-[10px] font-semibold uppercase tracking-wider",
+                            statusBadgeClasses(display.tone),
+                          )}
+                        >
+                          {display.badgeLabel}
+                        </span>
+                      </div>
+
+                      {/* Middle: Product Summary Preview */}
+                      <div className="mt-3 flex items-start gap-3">
+                        {firstItem?.image ? (
+                          <img
+                            src={firstItem.image}
+                            alt={firstItem.name}
+                            className="h-16 w-14 shrink-0 rounded-lg border border-border/60 object-cover bg-background"
+                          />
+                        ) : (
+                          <div className="flex h-16 w-14 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-background text-muted-foreground">
+                            <Package className="h-4 w-4" />
+                          </div>
+                        )}
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="truncate font-heading text-sm font-bold uppercase tracking-wide text-foreground">
+                            {firstItem?.name || "CAVENHURST Order"}
+                          </p>
+                          {firstItem && (
+                            <p className="text-xs text-muted-foreground">
+                              {[
+                                firstItem.size ? `Size ${firstItem.size}` : null,
+                                firstItem.color || null,
+                                `Qty ${firstItem.qty}`,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </p>
+                          )}
+                          {extraItemsCount > 0 && (
+                            <p className="font-ui text-[11px] font-medium text-silver">
+                              + {extraItemsCount} more {extraItemsCount === 1 ? "piece" : "pieces"}
+                            </p>
+                          )}
+                        </div>
+
+                        <ChevronRight
+                          className={cn(
+                            "mt-1 h-4 w-4 shrink-0 transition-transform",
+                            isSelected
+                              ? "text-electric translate-x-0.5"
+                              : "text-muted-foreground group-hover:text-silver",
+                          )}
+                        />
+                      </div>
+
+                      {/* Bottom row: Total + Payment + Estimated Delivery */}
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="font-mono font-bold text-foreground tabular-nums">
+                            {formatINR(activeOrder.total)}
+                          </span>
+                          <span className="text-muted-foreground">·</span>
+                          <span className="text-silver">
+                            {payment.isCod ? "Cash on Delivery" : payment.methodLabel}
+                          </span>
+                          <span
+                            className={cn(
+                              "font-medium",
+                              payment.isPaidVerified ? "text-emerald-300" : "text-muted-foreground",
+                            )}
+                          >
+                            (
+                            {payment.isCod
+                              ? payment.isPaidVerified
+                                ? "Collected"
+                                : "COD"
+                              : payment.isPaidVerified
+                                ? "Paid"
+                                : payment.isRefunded
+                                  ? "Refunded"
+                                  : payment.isFailed
+                                    ? "Failed"
+                                    : "Pending"}
+                            )
+                          </span>
+                        </div>
+
+                        {etaDate &&
+                          !display.isDelivered &&
+                          !display.isCancelled &&
+                          !display.isReturnedOrRto && (
+                            <span className="inline-flex items-center gap-1 font-medium text-silver">
+                              <Calendar className="h-3 w-3 text-electric" />
+                              Est. {etaDate}
+                            </span>
+                          )}
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        {/* Instant Detail & Shiprocket Timeline Column */}
+        <div
+          className={cn(
+            "lg:col-span-7 lg:sticky lg:top-24 lg:self-start",
+            selectedOrder ? "block" : "hidden lg:block",
+          )}
+        >
+          {selectedOrder ? (
+            <CustomerOrderDetailsPanel
+              order={selectedOrder}
+              detail={detailCache[selectedOrder.id] ?? null}
+              loadingDetail={loadingOrderId === selectedOrder.id}
+              refreshing={refreshingOrderId === selectedOrder.id}
+              onRefreshTracking={() =>
+                void loadOrderDetail(selectedOrder.id, { forceSync: true, background: true })
+              }
+              onBack={() => {
+                setExplicitSelectedId(null);
+                setDismissedSelection(true);
+              }}
+            />
+          ) : (
+            <div className="hidden lg:flex min-h-[360px] flex-col items-center justify-center rounded-2xl border border-dashed border-border/80 bg-card/40 p-10 text-center space-y-2">
+              <Package className="h-7 w-7 text-muted-foreground" />
+              <p className="font-heading text-sm font-bold uppercase tracking-wider text-foreground">
+                Select an order
+              </p>
+              <p className="max-w-xs text-xs text-muted-foreground">
+                Click any order card on the left to inspect item pricing, delivery address, and the
+                complete Shiprocket shipment timeline.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

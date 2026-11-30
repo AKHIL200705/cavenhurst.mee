@@ -1,8 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
-import { sanitizeCarrierUrl } from "@/lib/tracking";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
 import { getAuthenticatedCustomerId, resolveIsActiveAdmin } from "./auth-helpers";
+import {
+  fetchAuthenticatedCustomerOrderDetails,
+  listAuthenticatedCustomerOrders,
+} from "./customer-orders";
 
 function postgrestLiteral(val: string): string {
   return `"${val.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -59,7 +62,8 @@ export const getCustomerAddressesServerFn = createServerFn({ method: "POST" })
   });
 
 /**
- * Server Function: Get customer orders
+ * Server Function: Get authenticated customer's orders with pricing, delivery address,
+ * and latest shipment status/ETD metadata for instant order details rendering.
  */
 export const getCustomerOrdersServerFn = createServerFn({ method: "POST" })
   .validator((params?: { authToken?: string | undefined }) => params || {})
@@ -68,56 +72,29 @@ export const getCustomerOrdersServerFn = createServerFn({ method: "POST" })
     if (!auth) {
       return [];
     }
+    return listAuthenticatedCustomerOrders(auth);
+  });
 
-    const sql = getDb();
-    if (sql) {
-      try {
-        const custUuid =
-          auth.customerUuid &&
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(auth.customerUuid)
-            ? auth.customerUuid
-            : null;
-        const rows = await sql`
-          SELECT id, order_number, total, shipping_fee, shipping_charge, status, payment_method,
-                 payment_status, shipment_status, awb_number, awb_code, courier_partner, courier_name,
-                 tracking_url, pickup_status, shiprocket_order_id, shiprocket_shipment_id, created_at, items
-          FROM public.orders
-          WHERE user_id = ${auth.id}
-             OR (${custUuid ? sql`customer_id = ${custUuid}::uuid` : sql`false`})
-          ORDER BY created_at DESC
-        `;
-        return Array.from(rows || []).map((row) => ({
-          ...row,
-          tracking_url: sanitizeCarrierUrl(row["tracking_url"] as string | null | undefined),
-        }));
-      } catch (dbErr) {
-        console.warn("[Customer Orders] Direct DB notice, falling back to REST:", dbErr);
-      }
-    }
-
-    const orClauses: string[] = [];
-    if (auth.customerUuid) {
-      orClauses.push(`customer_id.eq.${postgrestLiteral(auth.customerUuid)}`);
-    }
-    orClauses.push(`user_id.eq.${postgrestLiteral(auth.id)}`);
-
-    const { data: orders, error } = await supabaseAdmin
-      .from("orders")
-      .select(
-        "id,order_number,total,shipping_fee,shipping_charge,status,payment_method,payment_status,shipment_status,awb_number,awb_code,courier_partner,courier_name,tracking_url,pickup_status,shiprocket_order_id,shiprocket_shipment_id,created_at,items",
-      )
-      .or(orClauses.join(","))
-      .order("created_at", { ascending: false });
-
-    if (error) {
-      console.error("[Customer Orders] Fetch error:", error);
-      return [];
-    }
-
-    return (orders || []).map((order) => ({
-      ...order,
-      tracking_url: sanitizeCarrierUrl(order.tracking_url),
-    }));
+/**
+ * Server Function: Get full details & Shiprocket tracking timeline for a single
+ * customer-owned order (strictly rejects unauthenticated callers & non-owners).
+ */
+export const getCustomerOrderDetailsServerFn = createServerFn({ method: "POST" })
+  .validator(
+    (params: {
+      authToken?: string | undefined;
+      orderId: string;
+      syncTracking?: boolean | undefined;
+      forceSync?: boolean | undefined;
+    }) => params,
+  )
+  .handler(async ({ data }) => {
+    const auth = await getAuthenticatedCustomerId(data?.authToken);
+    return fetchAuthenticatedCustomerOrderDetails(auth, {
+      orderId: data.orderId,
+      syncTracking: data.syncTracking,
+      forceSync: data.forceSync,
+    });
   });
 
 /**

@@ -352,6 +352,7 @@ html[data-auth-checking="1"] [data-auth-checking-overlay] {
   .welcome-reveal,
   .page-transition,
   .page-transition-nav,
+  .orders-detail-enter,
   .luxury-skeleton::after,
   .product-image,
   .animate-heart-pop,
@@ -443,6 +444,21 @@ html[data-auth-checking="1"] [data-auth-checking-overlay] {
 
 .shimmer-sweep {
   animation: shimmer-sweep 2.4s infinite;
+}
+
+@keyframes orders-detail-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.orders-detail-enter {
+  animation: orders-detail-in 240ms var(--ease-store) both;
 }
 
 @utility fade-in {

@@ -405,17 +405,17 @@ function Checkout() {
 
         <div className="mt-10 flex flex-wrap justify-center gap-4">
           <Link
-            to="/account"
+            to="/account/orders"
+            search={{ order: orderSuccess.orderNumber }}
             className="rounded-md bg-primary px-8 py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.16em] text-primary-foreground shadow-lg transition hover:opacity-90"
           >
-            View in My Account
+            View My Orders
           </Link>
           <Link
-            to="/track-order"
-            search={{ order: orderSuccess.awbNumber || orderSuccess.orderNumber }}
+            to="/shop"
             className="rounded-md border border-border px-8 py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.16em] transition hover:bg-accent"
           >
-            Track Shipment
+            Continue Shopping
           </Link>
         </div>
       </div>

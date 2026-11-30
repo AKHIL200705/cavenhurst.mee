@@ -1,16 +1,16 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
-import { Truck, Shield, Plus, Trash2, Edit2, Check, X, Loader2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Package, Shield, Plus, Trash2, Edit2, Check, X, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { meta } from "@/components/site/InfoPage";
-import { OrderTrackingProgress } from "@/components/site/OrderTrackingProgress";
-import { normalizeCustomerTrackingStage, sanitizeCarrierUrl } from "@/lib/tracking";
+import { MyOrdersWorkspace } from "@/components/site/MyOrdersWorkspace";
+import { useCustomerOrdersRealtime } from "@/hooks/useCustomerOrdersRealtime";
+import type { CustomerOrderSummaryDTO } from "@/lib/customer-orders";
 import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
 import { useAuth } from "@/lib/auth";
 import { useStore } from "@/lib/store";
 import { getProduct, imageFor, resolveProductAsset } from "@/lib/products";
 import { formatINR } from "@/lib/pricing";
-import { supabase } from "@/integrations/supabase/client";
 import {
   getCustomerAddressesServerFn,
   getCustomerOrdersServerFn,
@@ -62,26 +62,6 @@ const STATES = [
   "West Bengal",
 ];
 
-type Order = {
-  id: string;
-  order_number: string | null;
-  total: number;
-  shipping_fee?: number | null | undefined;
-  shipping_charge?: number | null | undefined;
-  status: string;
-  payment_method?: string | null | undefined;
-  payment_status: string | null;
-  shipment_status: string | null;
-  awb_number: string | null;
-  awb_code?: string | null | undefined;
-  courier_partner?: string | null | undefined;
-  courier_name?: string | null | undefined;
-  tracking_url?: string | null | undefined;
-  pickup_status?: string | null | undefined;
-  created_at: string;
-  items: unknown;
-};
-
 type Address = {
   id: string;
   address_type: string;
@@ -98,7 +78,8 @@ type Address = {
 function Account() {
   const { user, sessionToken, ready, signOut, refreshProfile } = useAuth();
   const { cart, wishlist } = useStore();
-  const [orders, setOrders] = useState<Order[] | null>(null);
+  const [orders, setOrders] = useState<CustomerOrderSummaryDTO[] | null>(null);
+  const [realtimeTick, setRealtimeTick] = useState(0);
   const [addresses, setAddresses] = useState<Address[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
   const navigate = useNavigate();
@@ -145,7 +126,7 @@ function Account() {
           : Promise.resolve({ isAdmin: Boolean(user.isAdmin) }),
       ]);
       setAddresses((addrs as Address[]) || []);
-      setOrders((ords as Order[]) || []);
+      setOrders((ords as CustomerOrderSummaryDTO[]) || []);
       setIsAdmin(Boolean(adminCheck?.isAdmin));
       if (prof) {
         setProfileData({
@@ -160,40 +141,26 @@ function Account() {
   }, [user, sessionToken]);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
-  // Real-time updates for customer orders when authenticated via Supabase Auth JWT
-  useEffect(() => {
-    if (!user) return;
     let active = true;
-    let activeChannel: ReturnType<typeof supabase.channel> | null = null;
-
-    void supabase.auth.getSession().then(({ data: { session } }) => {
-      if (!active || !session?.access_token) return;
-      activeChannel = supabase
-        .channel(`customer-orders-${user.id}`)
-        .on(
-          "postgres_changes",
-          {
-            event: "*",
-            schema: "public",
-            table: "orders",
-          },
-          () => {
-            void loadData();
-          },
-        )
-        .subscribe();
+    void Promise.resolve().then(() => {
+      if (active) return loadData();
+      return undefined;
     });
-
     return () => {
       active = false;
-      if (activeChannel) {
-        void supabase.removeChannel(activeChannel);
-      }
     };
-  }, [user, loadData]);
+  }, [loadData]);
+
+  const orderIds = useMemo(() => (orders ? orders.map((o) => o.id) : []), [orders]);
+
+  useCustomerOrdersRealtime({
+    userId: user?.id,
+    orderIds,
+    onUpdate: () => {
+      void loadData();
+      setRealtimeTick((t) => t + 1);
+    },
+  });
 
   const resetForm = () => {
     setAddressForm({
@@ -367,7 +334,14 @@ function Account() {
           </h1>
           <p className="mt-2 font-medium text-silver">{name}</p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            to="/account/orders"
+            className="flex items-center gap-2 rounded-md border border-border px-4 py-2 font-ui text-xs font-bold uppercase tracking-wider text-silver hover:border-electric hover:text-foreground transition-colors"
+          >
+            <Package className="h-3.5 w-3.5 text-electric" />
+            My Orders{orders && orders.length > 0 ? ` (${orders.length})` : ""}
+          </Link>
           {isAdmin && (
             <Link
               to="/admin"
@@ -377,6 +351,7 @@ function Account() {
             </Link>
           )}
           <button
+            type="button"
             onClick={async () => {
               await signOut();
               void navigate({ to: "/login", replace: true });
@@ -805,146 +780,39 @@ function Account() {
         )}
       </section>
 
-      {/* ORDER HISTORY */}
-      <section>
-        <h2 className="mb-4 font-heading text-base font-bold uppercase tracking-wider text-foreground">
-          ORDER HISTORY
-        </h2>
-        {orders === null ? (
-          <div className="space-y-3">
-            {[1, 2].map((n) => (
-              <div key={n} className="luxury-skeleton h-20 rounded-xl border border-border" />
-            ))}
+      {/* MY ORDERS & INSTANT SHIPMENT TIMELINE */}
+      <section aria-label="My Orders">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-heading text-base font-bold uppercase tracking-wider text-foreground">
+              MY ORDERS
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Select any order to view full details and real-time Shiprocket tracking below.
+            </p>
           </div>
-        ) : orders.length === 0 ? (
-          <div className="rounded-xl border border-border bg-card/50 p-6 text-center">
-            <p className="text-sm text-muted-foreground">You haven&apos;t placed any orders yet.</p>
-            <Link
-              to="/shop"
-              className="mt-3 inline-block rounded-md bg-primary px-5 py-2 text-xs font-bold uppercase tracking-wider text-primary-foreground hover:opacity-90"
-            >
-              Explore Collection
-            </Link>
-          </div>
-        ) : (
-          <ul className="divide-y divide-border rounded-xl border border-border bg-card/40">
-            {orders.map((o) => {
-              const items = Array.isArray(o.items)
-                ? (o.items as Array<{
-                    name?: string;
-                    size?: string;
-                    color?: string;
-                    qty?: number;
-                    price?: number;
-                    image?: string | null;
-                  }>)
-                : [];
-              const firstImg = resolveProductAsset(items[0]?.image);
-              const refCode = o.awb_code || o.awb_number || o.order_number || o.id;
-              const trackingHref = sanitizeCarrierUrl(o.tracking_url);
-              return (
-                <li
-                  key={o.id}
-                  className="flex flex-col gap-3 p-4 text-sm transition-colors hover:bg-accent/20"
-                >
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex items-start gap-3">
-                      {firstImg ? (
-                        <img
-                          src={firstImg}
-                          alt={items[0]?.name || "Order item"}
-                          width={44}
-                          height={56}
-                          loading="lazy"
-                          decoding="async"
-                          className="h-14 w-11 shrink-0 rounded object-cover border border-border/60"
-                        />
-                      ) : null}
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="font-mono font-bold">
-                            #{o.order_number || o.id.slice(0, 8).toUpperCase()}
-                          </p>
-                          <span
-                            className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                              o.payment_status === "paid"
-                                ? "bg-emerald-500/15 text-emerald-400"
-                                : o.status === "cancelled"
-                                  ? "bg-amber-500/15 text-amber-300"
-                                  : "bg-secondary text-muted-foreground"
-                            }`}
-                          >
-                            {o.status === "cancelled" ? "Cancelled" : o.payment_status || "Pending"}
-                          </span>
-                        </div>
-                        {items.length > 0 && (
-                          <p className="mt-1 text-xs text-silver">
-                            {items
-                              .slice(0, 2)
-                              .map(
-                                (item) =>
-                                  `${item.name || "Item"} (${item.size || "-"}) ×${item.qty || 1}`,
-                              )
-                              .join(" · ")}
-                            {items.length > 2 ? ` +${items.length - 2} more` : ""}
-                          </p>
-                        )}
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {new Date(o.created_at).toLocaleDateString("en-IN", {
-                            day: "numeric",
-                            month: "short",
-                            year: "numeric",
-                          })}
-                        </p>
-                      </div>
-                    </div>
+          <Link
+            to="/account/orders"
+            className="font-ui text-xs font-semibold text-silver underline-offset-4 hover:text-foreground hover:underline"
+          >
+            Open Dedicated Orders Page →
+          </Link>
+        </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 sm:justify-end sm:text-right">
-                      {o.status !== "cancelled" && (
-                        <Link
-                          to="/track-order"
-                          search={{ order: refCode }}
-                          className="flex items-center gap-1.5 rounded border border-border px-2.5 py-1 text-xs text-silver transition hover:border-electric hover:text-foreground"
-                        >
-                          <Truck className="h-3.5 w-3.5" />{" "}
-                          {o.awb_code || o.awb_number
-                            ? `Track #${o.awb_code || o.awb_number}`
-                            : "Track Order"}
-                        </Link>
-                      )}
-                      {trackingHref && (
-                        <a
-                          href={trackingHref}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-xs font-mono text-electric hover:underline"
-                        >
-                          Carrier Link →
-                        </a>
-                      )}
-                      <div>
-                        <p className="font-mono font-bold">{formatINR(o.total)}</p>
-                        <p className="text-xs text-silver">
-                          {normalizeCustomerTrackingStage(o.status, o.shipment_status).label}
-                        </p>
-                        {(o.courier_name || o.courier_partner) && (
-                          <p className="text-[11px] font-mono text-muted-foreground">
-                            {o.courier_name || o.courier_partner}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  <OrderTrackingProgress
-                    compact
-                    orderStatus={o.status}
-                    shipmentStatus={o.shipment_status}
-                  />
-                </li>
-              );
-            })}
-          </ul>
-        )}
+        <MyOrdersWorkspace
+          orders={orders}
+          sessionToken={sessionToken}
+          realtimeTick={realtimeTick}
+          onOrderSynced={(detail) => {
+            setOrders((prev) =>
+              prev
+                ? prev.map((existing) =>
+                    existing.id === detail.order.id ? detail.order : existing,
+                  )
+                : prev,
+            );
+          }}
+        />
       </section>
     </div>
   );

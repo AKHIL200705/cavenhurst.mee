@@ -30,6 +30,7 @@ import { Route as TermsRouteImport } from './routes/terms'
 import { Route as TrackOrderRouteImport } from './routes/track-order'
 import { Route as WelcomeRouteImport } from './routes/welcome'
 import { Route as WishlistRouteImport } from './routes/wishlist'
+import { Route as AccountOrdersRouteImport } from './routes/account_.orders'
 import { Route as AdminLoginRouteImport } from './routes/admin.login'
 import { Route as CollectionsSlugRouteImport } from './routes/collections.$slug'
 import { Route as ProductSlugRouteImport } from './routes/product.$slug'
@@ -139,6 +140,11 @@ const WishlistRoute = WishlistRouteImport.update({
   path: '/wishlist',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AccountOrdersRoute = AccountOrdersRouteImport.update({
+  id: '/account_/orders',
+  path: '/account/orders',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AdminLoginRoute = AdminLoginRouteImport.update({
   id: '/login',
   path: '/login',
@@ -177,6 +183,7 @@ export interface FileRoutesByFullPath {
   '/track-order': typeof TrackOrderRoute
   '/welcome': typeof WelcomeRoute
   '/wishlist': typeof WishlistRoute
+  '/account/orders': typeof AccountOrdersRoute
   '/admin/login': typeof AdminLoginRoute
   '/collections/$slug': typeof CollectionsSlugRoute
   '/product/$slug': typeof ProductSlugRoute
@@ -203,6 +210,7 @@ export interface FileRoutesByTo {
   '/track-order': typeof TrackOrderRoute
   '/welcome': typeof WelcomeRoute
   '/wishlist': typeof WishlistRoute
+  '/account/orders': typeof AccountOrdersRoute
   '/admin/login': typeof AdminLoginRoute
   '/collections/$slug': typeof CollectionsSlugRoute
   '/product/$slug': typeof ProductSlugRoute
@@ -230,6 +238,7 @@ export interface FileRoutesById {
   '/track-order': typeof TrackOrderRoute
   '/welcome': typeof WelcomeRoute
   '/wishlist': typeof WishlistRoute
+  '/account_/orders': typeof AccountOrdersRoute
   '/admin/login': typeof AdminLoginRoute
   '/collections/$slug': typeof CollectionsSlugRoute
   '/product/$slug': typeof ProductSlugRoute
@@ -258,6 +267,7 @@ export interface FileRouteTypes {
     | '/track-order'
     | '/welcome'
     | '/wishlist'
+    | '/account/orders'
     | '/admin/login'
     | '/collections/$slug'
     | '/product/$slug'
@@ -284,6 +294,7 @@ export interface FileRouteTypes {
     | '/track-order'
     | '/welcome'
     | '/wishlist'
+    | '/account/orders'
     | '/admin/login'
     | '/collections/$slug'
     | '/product/$slug'
@@ -310,6 +321,7 @@ export interface FileRouteTypes {
     | '/track-order'
     | '/welcome'
     | '/wishlist'
+    | '/account_/orders'
     | '/admin/login'
     | '/collections/$slug'
     | '/product/$slug'
@@ -337,6 +349,7 @@ export interface RootRouteChildren {
   TrackOrderRoute: typeof TrackOrderRoute
   WelcomeRoute: typeof WelcomeRoute
   WishlistRoute: typeof WishlistRoute
+  AccountOrdersRoute: typeof AccountOrdersRoute
   CollectionsSlugRoute: typeof CollectionsSlugRoute
   ProductSlugRoute: typeof ProductSlugRoute
 }
@@ -490,6 +503,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WishlistRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/account_/orders': {
+      id: '/account_/orders'
+      path: '/account/orders'
+      fullPath: '/account/orders'
+      preLoaderRoute: typeof AccountOrdersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/admin/login': {
       id: '/admin/login'
       path: '/login'
@@ -546,6 +566,7 @@ const rootRouteChildren: RootRouteChildren = {
   TrackOrderRoute: TrackOrderRoute,
   WelcomeRoute: WelcomeRoute,
   WishlistRoute: WishlistRoute,
+  AccountOrdersRoute: AccountOrdersRoute,
   CollectionsSlugRoute: CollectionsSlugRoute,
   ProductSlugRoute: ProductSlugRoute,
 }
