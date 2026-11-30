@@ -204,6 +204,7 @@ function Checkout() {
     orderNumber: string;
     isCod: boolean;
     awbNumber?: string | undefined;
+    courierPartner?: string | undefined;
   } | null>(null);
 
   const [savedAddresses, setSavedAddresses] = useState<SavedAddressOption[]>([]);
@@ -383,10 +384,22 @@ function Checkout() {
           dispatch from our logistics hub.
         </p>
 
-        {orderSuccess.awbNumber && (
-          <div className="mt-6 inline-block rounded-lg border border-border bg-card p-4 text-sm">
-            <span className="text-muted-foreground">Shiprocket AWB: </span>
-            <span className="font-mono font-bold text-foreground">{orderSuccess.awbNumber}</span>
+        {(orderSuccess.awbNumber || orderSuccess.courierPartner) && (
+          <div className="mt-6 inline-flex flex-wrap items-center justify-center gap-3 rounded-lg border border-border bg-card px-5 py-3.5 text-sm">
+            {orderSuccess.courierPartner && (
+              <span>
+                <span className="text-muted-foreground">Courier: </span>
+                <span className="font-semibold text-foreground">{orderSuccess.courierPartner}</span>
+              </span>
+            )}
+            {orderSuccess.awbNumber && (
+              <span>
+                <span className="text-muted-foreground">Shiprocket AWB: </span>
+                <span className="font-mono font-bold text-foreground">
+                  {orderSuccess.awbNumber}
+                </span>
+              </span>
+            )}
           </div>
         )}
 
@@ -399,6 +412,7 @@ function Checkout() {
           </Link>
           <Link
             to="/track-order"
+            search={{ order: orderSuccess.awbNumber || orderSuccess.orderNumber }}
             className="rounded-md border border-border px-8 py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.16em] transition hover:bg-accent"
           >
             Track Shipment
@@ -469,6 +483,7 @@ function Checkout() {
           orderNumber: orderRes.orderNumber,
           isCod: true,
           awbNumber: orderRes.awbNumber,
+          courierPartner: orderRes.courierPartner,
         });
         toast.success(`Order #${orderRes.orderNumber} placed successfully via Cash on Delivery!`);
         setBusy(false);
@@ -552,6 +567,8 @@ function Checkout() {
                 setOrderSuccess({
                   orderNumber: verifyRes.orderNumber,
                   isCod: false,
+                  awbNumber: verifyRes.awbNumber,
+                  courierPartner: verifyRes.courierPartner,
                 });
                 toast.success(`Payment verified! Order #${verifyRes.orderNumber} confirmed.`);
               } else {

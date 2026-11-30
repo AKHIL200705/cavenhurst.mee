@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  AlertTriangle,
   Truck,
   RefreshCw,
   FileText,
@@ -9,6 +10,7 @@ import {
   ClipboardList,
   ExternalLink,
   Search,
+  MapPin,
 } from "lucide-react";
 import { toast } from "sonner";
 import { formatINR } from "@/lib/pricing";
@@ -20,6 +22,9 @@ import {
   generateAdminManifestServerFn,
   cancelAdminShipmentServerFn,
   refreshAdminTrackingServerFn,
+  syncAllAdminShipmentsTrackingServerFn,
+  handleAdminNdrActionServerFn,
+  updateAdminCodRemittanceServerFn,
 } from "@/server/admin";
 
 export interface AdminShipmentItem {
@@ -36,6 +41,9 @@ export interface AdminShipmentItem {
   payment_mode?: string | null | undefined;
   pickup_pincode?: string | null | undefined;
   delivery_pincode?: string | null | undefined;
+  shiprocket_origin?: string | null | undefined;
+  shiprocket_destination?: string | null | undefined;
+  current_tracking_location?: string | null | undefined;
   package_weight_grams?: number | null | undefined;
   package_weight?: number | null | undefined;
   shipping_charge?: number | null | undefined;
@@ -47,6 +55,12 @@ export interface AdminShipmentItem {
   manifest_url?: string | null | undefined;
   tracking_url?: string | null | undefined;
   estimated_delivery?: string | null | undefined;
+  last_tracking_synced_at?: string | null | undefined;
+  ndr_status?: string | null | undefined;
+  ndr_reason?: string | null | undefined;
+  ndr_attempts?: number | null | undefined;
+  cod_remittance_status?: string | null | undefined;
+  cod_remittance_reference?: string | null | undefined;
 }
 
 interface ShipmentsTabProps {
@@ -196,6 +210,69 @@ export function ShipmentsTab({ shipments, loading, authToken, onRefresh }: Shipm
     }
   };
 
+  const handleBatchSyncTracking = async () => {
+    setBusyId("batch-sync");
+    try {
+      const res = await syncAllAdminShipmentsTrackingServerFn({
+        data: { authToken, limit: 25 },
+      });
+      toast.success(
+        `Synced ${res.syncedCount} shipments (${res.updatedCount} updated${res.failedCount ? `, ${res.failedCount} failed` : ""}).`,
+      );
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to batch sync shipments");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleNdrAction = async (s: AdminShipmentItem, action: "re-attempt" | "return") => {
+    const awb = s.awb_code || s.awb_number;
+    if (!awb) {
+      toast.error("AWB required to submit NDR resolution.");
+      return;
+    }
+    setBusyId(`ndr:${s.id}`);
+    try {
+      const res = await handleAdminNdrActionServerFn({
+        data: {
+          authToken,
+          shipmentId: s.id,
+          orderId: s.order_id || undefined,
+          awb,
+          action,
+        },
+      });
+      toast.success(res.message);
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to submit NDR action");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleMarkCodRemitted = async (s: AdminShipmentItem) => {
+    if (!s.order_id) return;
+    setBusyId(`cod:${s.id}`);
+    try {
+      const res = await updateAdminCodRemittanceServerFn({
+        data: {
+          authToken,
+          orderId: s.order_id,
+          codRemittanceStatus: "remitted",
+        },
+      });
+      toast.success(res.message);
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to mark COD remitted");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -205,7 +282,7 @@ export function ShipmentsTab({ shipments, loading, authToken, onRefresh }: Shipm
           </h2>
           <p className="text-xs text-muted-foreground font-sans">
             Dispatch control panel for AWBs, shipping charges, courier pickups, labels, manifests,
-            and live Shiprocket tracking updates.
+            NDR/RTO resolution, COD remittance, and live Shiprocket tracking sync.
           </p>
         </div>
 
@@ -220,11 +297,20 @@ export function ShipmentsTab({ shipments, loading, authToken, onRefresh }: Shipm
             <Search className="absolute right-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
           </div>
           <button
+            type="button"
+            onClick={() => void handleBatchSyncTracking()}
+            disabled={loading || busyId !== null}
+            className="flex items-center gap-1.5 rounded-md border border-electric/40 bg-electric/15 px-3 py-1.5 text-xs font-bold text-electric hover:bg-electric/25 transition disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${busyId === "batch-sync" ? "animate-spin" : ""}`} />
+            Batch Sync Active
+          </button>
+          <button
             onClick={onRefresh}
             disabled={loading}
             className="flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-semibold hover:bg-accent transition disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Sync Tracking
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
           </button>
         </div>
       </div>
@@ -236,9 +322,9 @@ export function ShipmentsTab({ shipments, loading, authToken, onRefresh }: Shipm
               <tr>
                 <th className="p-3.5">Order / Shiprocket IDs</th>
                 <th className="p-3.5">AWB & Courier</th>
-                <th className="p-3.5">Mode & Charge</th>
-                <th className="p-3.5">Route & Weight</th>
-                <th className="p-3.5">Shipment & Pickup</th>
+                <th className="p-3.5">Mode & COD</th>
+                <th className="p-3.5">Route & Location</th>
+                <th className="p-3.5">Shipment & Sync</th>
                 <th className="p-3.5">Documents & Track</th>
                 <th className="p-3.5 text-right">Actions</th>
               </tr>
@@ -319,13 +405,31 @@ export function ShipmentsTab({ shipments, loading, authToken, onRefresh }: Shipm
                         <span className="block text-[11px] text-foreground">
                           {s.shipping_charge != null ? formatINR(Number(s.shipping_charge)) : "—"}
                         </span>
+                        {s.payment_mode === "cod" && (
+                          <span
+                            className={`block text-[9px] uppercase ${
+                              s.cod_remittance_status === "remitted"
+                                ? "text-emerald-400"
+                                : "text-amber-300/80"
+                            }`}
+                          >
+                            COD: {s.cod_remittance_status || "pending"}
+                          </span>
+                        )}
                       </td>
 
-                      <td className="p-3.5 font-mono text-[11px] space-y-0.5">
+                      <td className="p-3.5 font-mono text-[11px] space-y-1">
                         <span className="block text-foreground">
-                          {s.pickup_pincode || "521212"} → {s.delivery_pincode || "—"}
+                          {s.shiprocket_origin || s.pickup_pincode || "521212"} →{" "}
+                          {s.shiprocket_destination || s.delivery_pincode || "—"}
                         </span>
                         <span className="block text-muted-foreground">{weightKg} kg</span>
+                        {s.current_tracking_location && (
+                          <span className="inline-flex items-center gap-1 text-[10px] text-electric">
+                            <MapPin className="h-2.5 w-2.5 shrink-0" />
+                            {s.current_tracking_location}
+                          </span>
+                        )}
                       </td>
 
                       <td className="p-3.5 space-y-1">
@@ -335,6 +439,21 @@ export function ShipmentsTab({ shipments, loading, authToken, onRefresh }: Shipm
                         <span className="block text-[10px] font-mono text-muted-foreground uppercase">
                           Pickup: {s.pickup_status || "unscheduled"}
                         </span>
+                        {s.ndr_status && (
+                          <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-mono text-amber-300">
+                            <AlertTriangle className="h-2.5 w-2.5" /> NDR:{" "}
+                            {s.ndr_status.replace(/_/g, " ")}
+                          </span>
+                        )}
+                        {s.last_tracking_synced_at && (
+                          <span className="block text-[9px] font-mono text-muted-foreground">
+                            Sync:{" "}
+                            {new Date(s.last_tracking_synced_at).toLocaleString("en-IN", {
+                              dateStyle: "short",
+                              timeStyle: "short",
+                            })}
+                          </span>
+                        )}
                       </td>
 
                       <td className="p-3.5 space-y-1">
@@ -424,6 +543,39 @@ export function ShipmentsTab({ shipments, loading, authToken, onRefresh }: Shipm
                             />{" "}
                             Track
                           </button>
+                          {s.ndr_status && awb && !isCancelled && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleNdrAction(s, "re-attempt")}
+                                disabled={busyId !== null}
+                                className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+                              >
+                                Re-attempt
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleNdrAction(s, "return")}
+                                disabled={busyId !== null}
+                                className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/20 disabled:opacity-50"
+                              >
+                                Request RTO
+                              </button>
+                            </>
+                          )}
+                          {s.payment_mode === "cod" &&
+                            shipStatus === "delivered" &&
+                            s.cod_remittance_status !== "remitted" &&
+                            s.order_id && (
+                              <button
+                                type="button"
+                                onClick={() => void handleMarkCodRemitted(s)}
+                                disabled={busyId !== null}
+                                className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                              >
+                                Mark COD Remitted
+                              </button>
+                            )}
                           {!isCancelled && hasShiprocketRecord && (
                             <button
                               type="button"

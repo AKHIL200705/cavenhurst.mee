@@ -9,7 +9,10 @@ import {
   processVerifyPaymentApi,
   verifyRazorpayWebhookSignature,
 } from "./server/razorpay";
-import { handleShiprocketWebhookHttpRequest } from "./server/shiprocket";
+import {
+  handleCronSyncTrackingHttpRequest,
+  handleShiprocketWebhookHttpRequest,
+} from "./server/shiprocket";
 import {
   processSendOtpApi,
   processVerifyOtpApi,
@@ -93,6 +96,17 @@ async function handleWebhookRoute(request: Request, url: URL): Promise<Response 
     return await handleShiprocketWebhookHttpRequest(request);
   }
 
+  return null;
+}
+
+/**
+ * Handles scheduled cron jobs such as `/api/cron/sync-tracking` authenticated via CRON_SECRET.
+ */
+async function handleCronRoute(request: Request, url: URL): Promise<Response | null> {
+  const pathname = url.pathname.replace(/\/+$/, "");
+  if (pathname === "/api/cron/sync-tracking") {
+    return await handleCronSyncTrackingHttpRequest(request);
+  }
   return null;
 }
 
@@ -304,6 +318,12 @@ export default createServerEntry({
       const webhookResponse = await handleWebhookRoute(request, url);
       if (webhookResponse) {
         return webhookResponse;
+      }
+
+      // Scheduled Cron route interceptor (/api/cron/sync-tracking)
+      const cronResponse = await handleCronRoute(request, url);
+      if (cronResponse) {
+        return cronResponse;
       }
 
       // REST Auth API route interceptor (/api/auth/send-otp, verify-otp, resend-otp, register)

@@ -22,11 +22,15 @@ import {
   cancelAdminOrderServerFn,
   createAdminShipmentServerFn,
   assignAdminAwbServerFn,
+  getAdminCourierOptionsServerFn,
+  reassignAdminCourierServerFn,
   generateAdminLabelServerFn,
   scheduleAdminPickupServerFn,
   generateAdminManifestServerFn,
   cancelAdminShipmentServerFn,
   refreshAdminTrackingServerFn,
+  handleAdminNdrActionServerFn,
+  updateAdminCodRemittanceServerFn,
   initiateAdminRefundServerFn,
 } from "@/server/admin";
 
@@ -68,6 +72,8 @@ export interface OrderDetailsOrder {
   label_url?: string | null | undefined;
   manifest_url?: string | null | undefined;
   tracking_url?: string | null | undefined;
+  last_tracking_synced_at?: string | null | undefined;
+  cod_remittance_status?: string | null | undefined;
   customer_name?: string | null | undefined;
   customer_email?: string | null | undefined;
   customer_phone?: string | null | undefined;
@@ -123,6 +129,21 @@ export interface OrderDetailsShipment {
   status?: string | null | undefined;
   shipment_status?: string | null | undefined;
   pickup_status?: string | null | undefined;
+  delivery_pincode?: string | null | undefined;
+  pickup_pincode?: string | null | undefined;
+  shiprocket_origin?: string | null | undefined;
+  shiprocket_destination?: string | null | undefined;
+  current_tracking_location?: string | null | undefined;
+  estimated_delivery?: string | null | undefined;
+  pickup_date?: string | null | undefined;
+  delivered_date?: string | null | undefined;
+  last_tracking_synced_at?: string | null | undefined;
+  ndr_status?: string | null | undefined;
+  ndr_reason?: string | null | undefined;
+  ndr_attempts?: number | null | undefined;
+  cod_remittance_status?: string | null | undefined;
+  cod_remitted_at?: string | null | undefined;
+  cod_remittance_reference?: string | null | undefined;
   shipping_charge?: number | null | undefined;
   package_weight?: number | null | undefined;
   shipping_label_url?: string | null | undefined;
@@ -175,6 +196,11 @@ export function OrderDetailsDialog({
   const [refundAmount, setRefundAmount] = useState<string>(String(order.total || 0));
   const [refundReason, setRefundReason] = useState("");
   const [showRefundForm, setShowRefundForm] = useState(false);
+  const [courierOptions, setCourierOptions] = useState<
+    Array<{ courierCompanyId: number; courierName: string; rate: number; etd?: string }>
+  >([]);
+  const [selectedCourierId, setSelectedCourierId] = useState<string>("");
+  const [codRefInput, setCodRefInput] = useState(shipment?.cod_remittance_reference || "");
 
   const handleUpdateStatus = async () => {
     setLoading(true);
@@ -328,6 +354,110 @@ export function OrderDetailsDialog({
       onUpdated();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to cancel shipment");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLoadCourierOptions = async () => {
+    const pin = address?.pincode || shipment?.delivery_pincode || "";
+    if (!/^[1-9]\d{5}$/.test(pin.trim())) {
+      toast.error("Valid 6-digit destination pincode is required to fetch couriers.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await getAdminCourierOptionsServerFn({
+        data: {
+          authToken,
+          deliveryPincode: pin.trim(),
+          paymentMode: (order.payment_method || "").toLowerCase() === "cod" ? "cod" : "prepaid",
+          weightGrams: Math.round(
+            Number(order.package_weight ?? shipment?.package_weight ?? 0.5) * 1000,
+          ),
+        },
+      });
+      const couriers = res.couriers || [];
+      if (!res.serviceable || couriers.length === 0) {
+        toast.info(res.message || "No serviceable Shiprocket couriers found for this pincode.");
+      } else {
+        setCourierOptions(couriers);
+        setSelectedCourierId(String(couriers[0]?.courierCompanyId || ""));
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to fetch courier options");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleReassignCourier = async () => {
+    const courierIdNum = Number(selectedCourierId);
+    if (!courierIdNum) {
+      toast.error("Select a courier partner first.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await reassignAdminCourierServerFn({
+        data: {
+          authToken,
+          orderId: order.id,
+          shipmentId: shipment?.id,
+          courierCompanyId: courierIdNum,
+        },
+      });
+      toast.success(`Courier assigned: ${res.courierName || "Updated"} (AWB ${res.awbCode || ""})`);
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Courier reassignment failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleNdrAction = async (action: "re-attempt" | "return") => {
+    const awb =
+      order.awb_code || order.awb_number || shipment?.awb_code || shipment?.awb_number || "";
+    if (!awb) {
+      toast.error("AWB required to submit NDR resolution.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await handleAdminNdrActionServerFn({
+        data: {
+          authToken,
+          orderId: order.id,
+          shipmentId: shipment?.id,
+          awb,
+          action,
+        },
+      });
+      toast.success(res.message);
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "NDR action failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMarkCodRemitted = async () => {
+    setLoading(true);
+    try {
+      const res = await updateAdminCodRemittanceServerFn({
+        data: {
+          authToken,
+          orderId: order.id,
+          codRemittanceStatus: "remitted",
+          codRemittanceReference: codRefInput.trim() || undefined,
+        },
+      });
+      toast.success(res.message);
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "COD remittance update failed");
     } finally {
       setLoading(false);
     }
@@ -521,6 +651,91 @@ export function OrderDetailsDialog({
                   · {order.package_weight ?? shipment?.package_weight ?? 0.5} kg
                 </span>
               </div>
+              {(shipment?.shiprocket_origin || shipment?.shiprocket_destination) && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Origin → Destination:</span>
+                  <span className="font-mono text-[11px]">
+                    {shipment.shiprocket_origin || shipment.pickup_pincode || "521212"} →{" "}
+                    {shipment.shiprocket_destination || shipment.delivery_pincode || "—"}
+                  </span>
+                </div>
+              )}
+              {shipment?.current_tracking_location && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Current Tracking Location:</span>
+                  <span className="font-semibold text-electric text-[11px]">
+                    {shipment.current_tracking_location}
+                  </span>
+                </div>
+              )}
+              {(order.last_tracking_synced_at || shipment?.last_tracking_synced_at) && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Last Tracking Sync:</span>
+                  <span className="font-mono text-[11px]">
+                    {new Date(
+                      shipment?.last_tracking_synced_at || order.last_tracking_synced_at || "",
+                    ).toLocaleString()}
+                  </span>
+                </div>
+              )}
+              {shipment?.ndr_status && (
+                <div className="rounded border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-200 space-y-1">
+                  <div className="font-bold uppercase">
+                    NDR Exception: {shipment.ndr_status.replace(/_/g, " ")} (
+                    {shipment.ndr_attempts || 1} attempt)
+                  </div>
+                  {shipment.ndr_reason && (
+                    <p className="text-amber-100/80">{shipment.ndr_reason}</p>
+                  )}
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleNdrAction("re-attempt")}
+                      disabled={loading}
+                      className="rounded border border-amber-400/50 px-2 py-0.5 text-[10px] font-bold hover:bg-amber-500/20"
+                    >
+                      Schedule Re-attempt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleNdrAction("return")}
+                      disabled={loading}
+                      className="rounded border border-amber-400/50 px-2 py-0.5 text-[10px] font-bold hover:bg-amber-500/20"
+                    >
+                      Initiate RTO
+                    </button>
+                  </div>
+                </div>
+              )}
+              {(order.payment_method || "").toLowerCase() === "cod" && (
+                <div className="rounded border border-border/60 bg-card/70 p-2 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-muted-foreground">COD Remittance:</span>
+                    <span className="font-mono font-bold uppercase text-foreground">
+                      {shipment?.cod_remittance_status || order.cod_remittance_status || "pending"}
+                    </span>
+                  </div>
+                  {(shipment?.cod_remittance_status || order.cod_remittance_status) !==
+                    "remitted" && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        value={codRefInput}
+                        onChange={(e) => setCodRefInput(e.target.value)}
+                        placeholder="UTR / Remittance Ref"
+                        className="flex-1 min-w-0 rounded border border-input bg-background px-2 py-1 text-[10px] outline-none focus:border-electric"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleMarkCodRemitted()}
+                        disabled={loading}
+                        className="rounded bg-emerald-500/20 border border-emerald-500/40 px-2 py-1 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/30"
+                      >
+                        Mark Remitted
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
               {(() => {
                 const labelHref = sanitizeCarrierUrl(
                   order.label_url || shipment?.label_url || shipment?.shipping_label_url,
@@ -717,23 +932,28 @@ export function OrderDetailsDialog({
                 <Truck className="h-3.5 w-3.5 text-electric" /> Carrier Live Scans
               </div>
               <div className="grid gap-2 sm:grid-cols-2">
-                {tracking.map((t, idx) => (
-                  <div
-                    key={t.id || idx}
-                    className="rounded-lg border border-border/70 bg-card/60 p-2 text-[11px] space-y-0.5"
-                  >
-                    <div className="flex items-center justify-between font-mono font-bold text-foreground">
-                      <span>{t.status}</span>
-                      <span className="text-muted-foreground text-[10px]">
-                        {t.event_time ? new Date(t.event_time).toLocaleDateString() : ""}
-                      </span>
+                {[...tracking]
+                  .sort(
+                    (a, b) =>
+                      new Date(b.event_time || 0).getTime() - new Date(a.event_time || 0).getTime(),
+                  )
+                  .map((t, idx) => (
+                    <div
+                      key={t.id || idx}
+                      className="rounded-lg border border-border/70 bg-card/60 p-2 text-[11px] space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between font-mono font-bold text-foreground">
+                        <span>{t.status}</span>
+                        <span className="text-muted-foreground text-[10px]">
+                          {t.event_time ? new Date(t.event_time).toLocaleString() : ""}
+                        </span>
+                      </div>
+                      {t.location && <p className="text-muted-foreground">{t.location}</p>}
+                      {t.details && (
+                        <p className="text-muted-foreground italic text-[10px]">{t.details}</p>
+                      )}
                     </div>
-                    {t.location && <p className="text-muted-foreground">{t.location}</p>}
-                    {t.details && (
-                      <p className="text-muted-foreground italic text-[10px]">{t.details}</p>
-                    )}
-                  </div>
-                ))}
+                  ))}
               </div>
             </div>
           )}
@@ -821,6 +1041,46 @@ export function OrderDetailsDialog({
                   >
                     <Truck className="h-3.5 w-3.5" /> Assign AWB
                   </button>
+                )}
+
+              {(order.shiprocket_shipment_id || shipment?.shiprocket_shipment_id) &&
+                order.status !== "cancelled" &&
+                order.status !== "delivered" && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {courierOptions.length === 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleLoadCourierOptions()}
+                        disabled={loading}
+                        className="flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-semibold hover:bg-accent transition"
+                      >
+                        <Truck className="h-3.5 w-3.5 text-silver" /> Select / Reassign Courier
+                      </button>
+                    ) : (
+                      <>
+                        <select
+                          value={selectedCourierId}
+                          onChange={(e) => setSelectedCourierId(e.target.value)}
+                          className="rounded-md border border-input bg-background px-2.5 py-1.5 text-xs outline-none focus:border-electric"
+                        >
+                          {courierOptions.map((c) => (
+                            <option key={c.courierCompanyId} value={String(c.courierCompanyId)}>
+                              {c.courierName} (₹{Math.round(c.rate)}
+                              {c.etd ? ` · ETD ${c.etd}` : ""})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => void handleReassignCourier()}
+                          disabled={loading}
+                          className="rounded-md bg-electric/20 border border-electric/40 px-3 py-1.5 text-xs font-bold text-electric hover:bg-electric/30 transition"
+                        >
+                          Apply Courier
+                        </button>
+                      </>
+                    )}
+                  </div>
                 )}
 
               {(order.shiprocket_shipment_id || shipment?.shiprocket_shipment_id) &&

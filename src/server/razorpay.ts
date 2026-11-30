@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
 import { commitOrderInventory, releaseOrderInventoryReservations } from "./inventory";
 import { logStructuredServerError } from "./logger";
+import { dispatchShiprocketForPaidOrder } from "./shiprocket";
 import type { Json } from "@/integrations/supabase/types";
 
 const RazorpayCtor = (Razorpay as unknown as { default?: typeof Razorpay }).default ?? Razorpay;
@@ -826,6 +827,13 @@ export async function processRazorpayWebhook(
           }
         } catch (invErr) {
           console.error("[Webhook Payment Captured] Inventory commit error:", invErr);
+        }
+
+        // Dispatch Shiprocket order automatically & idempotently if client confirm timed out
+        try {
+          await dispatchShiprocketForPaidOrder(order.id);
+        } catch (shipErr) {
+          console.error("[Webhook Payment Captured] Auto Shiprocket dispatch note:", shipErr);
         }
       }
     } else if (eventType === "payment.failed") {

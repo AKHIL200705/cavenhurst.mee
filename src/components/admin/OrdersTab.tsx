@@ -27,6 +27,9 @@ export interface AdminOrderItem {
   payment_method?: string | null | undefined;
   payment_status: string;
   status: string;
+  shipment_status?: string | null | undefined;
+  cod_remittance_status?: string | null | undefined;
+  last_tracking_synced_at?: string | null | undefined;
   total: number;
   awb_number?: string | null | undefined;
   awb_code?: string | null | undefined;
@@ -217,6 +220,17 @@ export function OrdersTab({
                       >
                         {o.payment_status || "pending"}
                       </span>
+                      {o.payment_method === "cod" && o.cod_remittance_status && (
+                        <span
+                          className={`block mt-1 text-[9px] uppercase ${
+                            o.cod_remittance_status === "remitted"
+                              ? "text-emerald-400"
+                              : "text-amber-300/80"
+                          }`}
+                        >
+                          COD: {o.cod_remittance_status}
+                        </span>
+                      )}
                     </td>
                     <td className="p-3.5">
                       {o.awb_code || o.awb_number ? (
@@ -224,9 +238,14 @@ export function OrdersTab({
                           <span className="font-mono text-electric font-bold block">
                             {o.awb_code || o.awb_number}
                           </span>
-                          <span className="text-[10px] text-muted-foreground">
+                          <span className="text-[10px] text-muted-foreground block">
                             {o.courier_name || o.courier_partner || "Shiprocket"}
                           </span>
+                          {o.shipment_status && (
+                            <span className="text-[9px] font-mono uppercase text-silver">
+                              {o.shipment_status.replace(/_/g, " ")}
+                            </span>
+                          )}
                         </div>
                       ) : (
                         <span className="text-muted-foreground text-[11px] italic">Unassigned</span>

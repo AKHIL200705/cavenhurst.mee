@@ -952,3 +952,588 @@ describe("/api/webhooks/shipping-updates HTTP endpoint (valid, invalid & duplica
     expect(errText).not.toContain("super_secret_password");
   });
 });
+
+describe("Complete Shiprocket automation, real-time tracking, cron sync, NDR/RTO & notification tests", () => {
+  const originalEnv = { ...process.env };
+  const originalFetch = globalThis.fetch;
+
+  function createFullLogisticsMockDb(seed?: {
+    orders?: Array<Record<string, unknown>>;
+    shipments?: Array<Record<string, unknown>>;
+    trackingEvents?: Array<Record<string, unknown>>;
+  }) {
+    const orders = seed?.orders ?? [];
+    const shipments = seed?.shipments ?? [];
+    const trackingEvents = seed?.trackingEvents ?? [];
+    const webhookEvents: Array<Record<string, unknown>> = [];
+    const history: Array<Record<string, unknown>> = [];
+    const notifications: Array<Record<string, unknown>> = [];
+
+    const tableMap: Record<string, Array<Record<string, unknown>>> = {
+      orders,
+      shipments,
+      shipment_tracking_events: trackingEvents,
+      shipping_webhook_events: webhookEvents,
+      order_status_history: history,
+      notifications,
+      customers: [{ id: "cust-uuid-1", auth_provider_uid: "uid-1", email: "buyer@cavenhusrt.com" }],
+      shipping_settings: [
+        {
+          id: "default",
+          pickup_pincode: "521212",
+          pickup_address_name: "CAVENHURST Hub",
+          shiprocket_pickup_location: "Primary",
+          default_package_weight_grams: 500,
+          default_length_cm: 30,
+          default_breadth_cm: 25,
+          default_height_cm: 4,
+          package_type: "One packed T-shirt",
+          cod_enabled: true,
+        },
+      ],
+    };
+
+    const makeBuilder = (table: string) => {
+      const filters: Array<(row: Record<string, unknown>) => boolean> = [];
+      let pendingUpdate: Record<string, unknown> | null = null;
+      let sortCol: string | null = null;
+      let sortAsc = true;
+      let limitVal: number | null = null;
+
+      const queryRows = () => {
+        const list = [...(tableMap[table] || [])].filter((r) => filters.every((fn) => fn(r)));
+        if (sortCol) {
+          const col = sortCol;
+          list.sort((a, b) => {
+            const av = a[col] ? String(a[col]) : "";
+            const bv = b[col] ? String(b[col]) : "";
+            return sortAsc ? av.localeCompare(bv) : bv.localeCompare(av);
+          });
+        }
+        return limitVal !== null ? list.slice(0, limitVal) : list;
+      };
+
+      const builder: Record<string, unknown> = {
+        select: () => builder,
+        eq: (col: string, val: unknown) => {
+          filters.push((r) => String(r[col] ?? "") === String(val ?? ""));
+          return builder;
+        },
+        not: (col: string, op: string, val: unknown) => {
+          filters.push((r) => {
+            if (op === "is" && val === null) return r[col] !== null && r[col] !== undefined;
+            if (op === "in" && typeof val === "string") {
+              const items = val
+                .replace(/^\(|\)$/g, "")
+                .split(",")
+                .map((s) => s.trim());
+              return !items.includes(String(r[col] ?? ""));
+            }
+            return true;
+          });
+          return builder;
+        },
+        order: (col: string, opts?: { ascending?: boolean }) => {
+          sortCol = col;
+          sortAsc = opts?.ascending !== false;
+          return builder;
+        },
+        limit: (n: number) => {
+          limitVal = n;
+          return builder;
+        },
+        maybeSingle: async () => {
+          const rows = queryRows();
+          return { data: rows[0] ? { ...rows[0] } : null, error: null };
+        },
+        single: async () => {
+          const rows = queryRows();
+          return { data: rows[0] ? { ...rows[0] } : { id: `${table}-new` }, error: null };
+        },
+        insert: (payload: Record<string, unknown> | Array<Record<string, unknown>>) => {
+          const rows = Array.isArray(payload) ? payload : [payload];
+          for (const row of rows) {
+            if (table === "notifications") {
+              const dup = notifications.some(
+                (n) =>
+                  n["order_id"] === row["order_id"] &&
+                  n["event_key"] &&
+                  n["event_key"] === row["event_key"],
+              );
+              if (dup) {
+                return Promise.resolve({
+                  error: { code: "23505", message: "duplicate uq_notifications_order_event_key" },
+                });
+              }
+            }
+            const inserted = { id: `${table}-${(tableMap[table]?.length || 0) + 1}`, ...row };
+            tableMap[table]?.push(inserted);
+            filters.splice(0, filters.length, (r) => r["id"] === inserted.id);
+          }
+          if (table === "shipments" && !Array.isArray(payload)) {
+            return builder;
+          }
+          return Promise.resolve({ error: null });
+        },
+        update: (payload: Record<string, unknown>) => {
+          pendingUpdate = payload;
+          return builder;
+        },
+        then: (resolve: (val: unknown) => unknown) => {
+          if (pendingUpdate) {
+            for (const row of tableMap[table] || []) {
+              if (filters.every((fn) => fn(row))) {
+                Object.assign(row, pendingUpdate);
+              }
+            }
+            return Promise.resolve({ error: null }).then(resolve);
+          }
+          return Promise.resolve({ data: queryRows().map((r) => ({ ...r })), error: null }).then(
+            resolve,
+          );
+        },
+      };
+      return builder;
+    };
+
+    vi.doMock("@/server/db", () => ({ getDb: () => null }));
+    vi.doMock("@/integrations/supabase/client.server", () => ({
+      supabaseAdmin: {
+        from: (table: string) => makeBuilder(table),
+      },
+    }));
+
+    return { orders, shipments, trackingEvents, webhookEvents, history, notifications };
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+    process.env = { ...originalEnv };
+    process.env["SHIPROCKET_EMAIL"] = "api@cavenhurst.test";
+    process.env["SHIPROCKET_PASSWORD"] = "secret-pass";
+    process.env["SHIPROCKET_WEBHOOK_SECRET"] = "test_sr_webhook_secret_key_2026";
+    process.env["CRON_SECRET"] = "test_cron_secret_2026";
+    process.env["E2E_DRY_RUN_EMAILJS"] = "true";
+    process.env["SHIPPING_EMAIL_NOTIFICATIONS_ENABLED"] = "true";
+    delete process.env["UPSTASH_REDIS_REST_URL"];
+    delete process.env["UPSTASH_REDIS_REST_TOKEN"];
+  });
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    globalThis.fetch = originalFetch;
+    vi.doUnmock("@/integrations/supabase/client.server");
+    vi.doUnmock("@/server/db");
+  });
+
+  it("classifies all courier milestones & exceptions accurately without falsely marking delays as delivered", async () => {
+    const { classifyCourierScanMilestone, normalizeCustomerTrackingStage } =
+      await import("@/lib/tracking");
+
+    expect(classifyCourierScanMilestone("Reached at Destination Hub").key).toBe(
+      "reached_destination_hub",
+    );
+    expect(classifyCourierScanMilestone("Arrived at Nearest Delivery Centre").key).toBe(
+      "reached_nearest_delivery_hub",
+    );
+    expect(classifyCourierScanMilestone("Departed Origin Hub").key).toBe("departed_origin_hub");
+    expect(classifyCourierScanMilestone("Delivery Delayed - Weather").key).toBe("delivery_delayed");
+    expect(classifyCourierScanMilestone("Undelivered - Customer not available").key).toBe(
+      "customer_unavailable",
+    );
+    expect(classifyCourierScanMilestone("NDR Raised - Incomplete Address").key).toBe(
+      "address_issue",
+    );
+    expect(classifyCourierScanMilestone("RTO IN TRANSIT").key).toBe("rto_in_transit");
+    expect(classifyCourierScanMilestone("RTO DELIVERED").key).toBe("rto_delivered");
+    expect(classifyCourierScanMilestone("PICKUP EXCEPTION").key).toBe("pickup_failed");
+
+    // Undelivered / Delayed / Delivery Attempted must NEVER collapse to "Delivered"
+    expect(normalizeCustomerTrackingStage("in_transit", "delivery_delayed").stage).toBe(
+      "in_transit",
+    );
+    expect(normalizeCustomerTrackingStage("in_transit", "undelivered").stage).toBe("in_transit");
+    expect(normalizeCustomerTrackingStage("in_transit", "delivery_attempted").stage).toBe(
+      "in_transit",
+    );
+    expect(normalizeCustomerTrackingStage("delivered", "delivered").stage).toBe("delivered");
+  });
+
+  it("Case A: dispatches prepaid paid order with multi-qty weight, deduplicates notifications & omits PII in tracking DTO", async () => {
+    const orderUuid = "11111111-1111-4111-8111-111111111111";
+    const db = createFullLogisticsMockDb({
+      orders: [
+        {
+          id: orderUuid,
+          order_number: "CVH-PREPAID-100",
+          customer_name: "Secret Name",
+          customer_email: "secret.buyer@cavenhusrt.com",
+          customer_phone: "9988776655",
+          user_id: "uid-1",
+          payment_method: "online",
+          payment_status: "paid",
+          status: "confirmed",
+          shipment_status: "unfulfilled",
+          subtotal: 3998,
+          discount: 0,
+          shipping_fee: 0,
+          total: 3998,
+          items: [
+            {
+              slug: "cavenhurst-heritage-tee",
+              name: "Heritage Navy Tee",
+              size: "M",
+              color: "Navy",
+              qty: 2,
+              price: 1999,
+            },
+          ],
+          shipping: {
+            fullName: "Secret Name",
+            address: "Flat 404 Secret Street",
+            city: "Bengaluru",
+            state: "Karnataka",
+            pincode: "560001",
+            phone: "9988776655",
+          },
+          created_at: "2026-12-01T08:00:00Z",
+          updated_at: "2026-12-01T08:00:00Z",
+        },
+      ],
+    });
+
+    let capturedWeight: unknown = null;
+    let emailCalled = false;
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url.includes("emailjs.com")) {
+        emailCalled = true;
+        return new Response("OK", { status: 200 });
+      }
+      if (url.endsWith("/auth/login")) {
+        return new Response(JSON.stringify({ token: "tok-a" }), { status: 200 });
+      }
+      if (url.endsWith("/settings/company/pickup")) {
+        return new Response(
+          JSON.stringify({
+            data: { shipping_address: [{ pickup_location: "Home", pin_code: "521212" }] },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/orders/create/adhoc")) {
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        capturedWeight = body["weight"];
+        return new Response(JSON.stringify({ order_id: 901, shipment_id: 902 }), { status: 200 });
+      }
+      if (url.endsWith("/courier/assign/awb")) {
+        return new Response(
+          JSON.stringify({
+            response: {
+              data: {
+                awb_code: "AWB-PREPAID-902",
+                courier_name: "Blue Dart Air",
+                courier_company_id: 24,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    const { dispatchShiprocketForPaidOrder, trackShiprocketShipment, resetShiprocketCaches } =
+      await import("@/server/shiprocket");
+    const { notifyOrderShippingMilestone } = await import("@/server/notifications");
+    resetShiprocketCaches();
+
+    const dispatchRes = await dispatchShiprocketForPaidOrder(orderUuid);
+    expect(dispatchRes?.success).toBe(true);
+    expect(dispatchRes?.awbCode).toBe("AWB-PREPAID-902");
+    expect(capturedWeight).toBe(1); // 2 items * 500g = 1.0kg
+    expect(db.notifications).toHaveLength(1);
+    expect(db.notifications[0]?.["event_key"]).toBe("shipment_created");
+    // Dry run must prevent live EmailJS delivery in tests
+    expect(emailCalled).toBe(false);
+
+    // Duplicate notification call is strictly idempotent
+    const dupNotif = await notifyOrderShippingMilestone({
+      orderId: orderUuid,
+      eventKey: "shipment_created",
+      title: "Duplicate",
+      message: "Should be deduplicated",
+    });
+    expect(dupNotif.created).toBe(false);
+    expect(dupNotif.deduplicated).toBe(true);
+    expect(db.notifications).toHaveLength(1);
+
+    // Public tracking response strips customer PII and keeps safe city/state/items
+    db.shipments[0]!["last_tracking_synced_at"] = new Date().toISOString();
+    const trackRes = await trackShiprocketShipment("CVH-PREPAID-100");
+    expect(trackRes.found).toBe(true);
+    expect(trackRes.order?.destination_city).toBe("Bengaluru");
+    expect(trackRes.order?.destination_state).toBe("Karnataka");
+    expect(trackRes.order?.items?.[0]?.qty).toBe(2);
+    const serialized = JSON.stringify(trackRes);
+    expect(serialized).not.toContain("Secret Name");
+    expect(serialized).not.toContain("secret.buyer@cavenhusrt.com");
+    expect(serialized).not.toContain("9988776655");
+    expect(serialized).not.toContain("Flat 404 Secret Street");
+  });
+
+  it("Case B: supports courier reassignment, pickup failure handling, NDR resolution & COD remittance", async () => {
+    const orderUuid = "22222222-2222-4222-8222-222222222222";
+    const db = createFullLogisticsMockDb({
+      orders: [
+        {
+          id: orderUuid,
+          order_number: "CVH-COD-200",
+          customer_email: "cod@cavenhusrt.com",
+          payment_method: "cod",
+          payment_status: "pending",
+          status: "ready_to_ship",
+          shipment_status: "ready_to_ship",
+          total: 1499,
+          created_at: "2026-12-01T09:00:00Z",
+          updated_at: "2026-12-01T09:00:00Z",
+        },
+      ],
+      shipments: [
+        {
+          id: "ship-cod-200",
+          order_id: orderUuid,
+          order_number: "CVH-COD-200",
+          provider: "shiprocket",
+          shiprocket_order_id: "501",
+          shiprocket_shipment_id: "601",
+          awb_code: "AWB-OLD-1",
+          awb_number: "AWB-OLD-1",
+          courier_name: "Old Courier",
+          status: "ready_to_ship",
+          shipment_status: "ready_to_ship",
+          pickup_pincode: "521212",
+          delivery_pincode: "500001",
+          created_at: "2026-12-01T09:00:00Z",
+          updated_at: "2026-12-01T09:00:00Z",
+        },
+      ],
+    });
+
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/auth/login")) {
+        return new Response(JSON.stringify({ token: "tok-b" }), { status: 200 });
+      }
+      if (url.endsWith("/courier/assign/awb")) {
+        return new Response(
+          JSON.stringify({
+            response: {
+              data: {
+                awb_code: "AWB-NEW-2",
+                courier_name: "Delhivery Surface",
+                courier_company_id: 51,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/courier/generate/pickup")) {
+        return new Response(JSON.stringify({ message: "Warehouse closed - pickup failed" }), {
+          status: 422,
+        });
+      }
+      if (url.endsWith("/ndr/AWB-NEW-2/action")) {
+        return new Response(JSON.stringify({ message: "Re-attempt scheduled" }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    const mod = await import("@/server/shiprocket");
+    mod.resetShiprocketCaches();
+
+    const reassignRes = await mod.reassignShiprocketAwb({
+      orderId: orderUuid,
+      courierCompanyId: 51,
+    });
+    expect(reassignRes.success).toBe(true);
+    expect(reassignRes.awbCode).toBe("AWB-NEW-2");
+    expect(db.shipments[0]?.["courier_name"]).toBe("Delhivery Surface");
+
+    // Pickup failure records diagnostic & triggers pickup_failed notification
+    const failPickup = await mod.scheduleShiprocketPickup({ orderId: orderUuid });
+    expect(failPickup.success).toBe(false);
+    expect(failPickup.pickupStatus).toBe("failed");
+    expect(db.shipments[0]?.["pickup_status"]).toBe("failed");
+    expect(db.notifications.some((n) => n["event_key"] === "pickup_failed")).toBe(true);
+
+    // NDR re-attempt action updates state
+    const ndrRes = await mod.submitShiprocketNdrAction({
+      orderId: orderUuid,
+      action: "re-attempt",
+      comments: "Customer confirmed afternoon slot",
+    });
+    expect(ndrRes.success).toBe(true);
+    expect(db.shipments[0]?.["shipment_status"]).toBe("delivery_rescheduled");
+
+    // COD Remittance reconciliation marks remitted + reference
+    const remitRes = await mod.updateCodRemittanceAndRtoState({
+      orderId: orderUuid,
+      codRemittanceStatus: "remitted",
+      codRemittanceReference: "UTR-SR-9988",
+    });
+    expect(remitRes.success).toBe(true);
+    expect(db.shipments[0]?.["cod_remittance_status"]).toBe("remitted");
+    expect(db.shipments[0]?.["cod_remittance_reference"]).toBe("UTR-SR-9988");
+  });
+
+  it("Case C & E: tracks via shipment_id fallback, handles 429 rate-limits, stops on terminal orders & runs Cron sync securely", async () => {
+    const orderActiveId = "33333333-3333-4333-8333-333333333333";
+    const orderDeliveredId = "44444444-4444-4444-8444-444444444444";
+    const db = createFullLogisticsMockDb({
+      orders: [
+        {
+          id: orderActiveId,
+          order_number: "CVH-SYNC-1",
+          payment_method: "online",
+          payment_status: "paid",
+          status: "in_transit",
+          shipment_status: "in_transit",
+          created_at: "2026-12-01T08:00:00Z",
+          updated_at: "2026-12-01T08:00:00Z",
+        },
+        {
+          id: orderDeliveredId,
+          order_number: "CVH-TERM-2",
+          payment_method: "online",
+          payment_status: "paid",
+          status: "delivered",
+          shipment_status: "delivered",
+          created_at: "2026-11-28T08:00:00Z",
+          updated_at: "2026-11-29T18:00:00Z",
+        },
+      ],
+      shipments: [
+        {
+          id: "ship-sync-1",
+          order_id: orderActiveId,
+          order_number: "CVH-SYNC-1",
+          provider: "shiprocket",
+          shiprocket_shipment_id: "77665544",
+          awb_code: null,
+          awb_number: null,
+          status: "in_transit",
+          shipment_status: "in_transit",
+          pickup_pincode: "521212",
+          delivery_pincode: "400001",
+          last_tracking_synced_at: null,
+          created_at: "2026-12-01T08:00:00Z",
+          updated_at: "2026-12-01T08:00:00Z",
+        },
+        {
+          id: "ship-term-2",
+          order_id: orderDeliveredId,
+          order_number: "CVH-TERM-2",
+          provider: "shiprocket",
+          shiprocket_shipment_id: "11223344",
+          awb_code: "AWB-DONE-2",
+          status: "delivered",
+          shipment_status: "delivered",
+          pickup_pincode: "521212",
+          delivery_pincode: "560001",
+          created_at: "2026-11-28T08:00:00Z",
+          updated_at: "2026-11-29T18:00:00Z",
+        },
+      ],
+    });
+
+    let shipTrackHits = 0;
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/auth/login")) {
+        return new Response(JSON.stringify({ token: "tok-c" }), { status: 200 });
+      }
+      if (url.includes("/courier/track/shipment/77665544")) {
+        shipTrackHits += 1;
+        // First hit returns 429 rate-limit -> automatic retry recovers seamlessly!
+        if (shipTrackHits === 1) {
+          return new Response(JSON.stringify({ message: "Too Many Requests" }), { status: 429 });
+        }
+        return new Response(
+          JSON.stringify({
+            tracking_data: {
+              track_status: 1,
+              shipment_status: 38,
+              etd: "2026-12-04",
+              shipment_track: [
+                {
+                  current_status: "Reached at Destination Hub",
+                  current_status_id: 38,
+                  origin: "Vijayawada",
+                  destination: "Mumbai",
+                  awb_code: "AWB-FALLBACK-776",
+                  pickup_date: "2026-12-01 14:00:00",
+                },
+              ],
+              shipment_track_activities: [
+                {
+                  date: "2026-12-02 09:30:00",
+                  status: "REACHED_DESTINATION_HUB",
+                  "sr-status-label": "Reached at Destination Hub",
+                  activity: "Arrived at Mumbai Bhiwandi Hub",
+                  location: "Bhiwandi, Maharashtra",
+                },
+                {
+                  date: "2026-12-01 18:10:00",
+                  status: "IN_TRANSIT",
+                  "sr-status-label": "In Transit",
+                  activity: "Linehaul departed Vijayawada Hub",
+                  location: "Vijayawada, AP",
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/courier/track/awb/AWB-DONE-2")) {
+        throw new Error("Terminal delivered shipment must NEVER be polled automatically!");
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    const { handleCronSyncTrackingHttpRequest, trackShiprocketShipment, resetShiprocketCaches } =
+      await import("@/server/shiprocket");
+    resetShiprocketCaches();
+
+    // Unauthorized cron call fails closed
+    const unauthCron = await handleCronSyncTrackingHttpRequest(
+      new Request("https://www.cavenhusrt.in/api/cron/sync-tracking", { method: "GET" }),
+    );
+    expect(unauthCron.status).toBe(401);
+
+    // Authorized cron sync recovers from 429, hits shipment_id fallback, skips delivered shipment
+    const authCron = await handleCronSyncTrackingHttpRequest(
+      new Request("https://www.cavenhusrt.in/api/cron/sync-tracking", {
+        method: "GET",
+        headers: { Authorization: "Bearer test_cron_secret_2026" },
+      }),
+    );
+    expect(authCron.status).toBe(200);
+    const cronBody = (await authCron.json()) as Record<string, unknown>;
+    expect(cronBody["syncedCount"]).toBe(1);
+    expect(db.shipments[0]?.["current_tracking_location"]).toBe("Bhiwandi, Maharashtra");
+    expect(db.shipments[0]?.["shiprocket_origin"]).toBe("Vijayawada");
+    expect(db.shipments[0]?.["shiprocket_destination"]).toBe("Mumbai");
+    expect(db.trackingEvents).toHaveLength(2);
+    // Chronological latest-first check when fetched via trackShiprocketShipment (respects 3-min cooldown!)
+    const cachedTrack = await trackShiprocketShipment("CVH-SYNC-1");
+    expect(cachedTrack.syncSource).toBe("cached");
+    expect(cachedTrack.events[0]?.location).toBe("Bhiwandi, Maharashtra");
+    expect(cachedTrack.events[0]?.classified_key).toBe("reached_destination_hub");
+    // Terminal delivered check never calls Shiprocket API automatically
+    const termTrack = await trackShiprocketShipment("CVH-TERM-2");
+    expect(termTrack.syncSource).toBe("database");
+  });
+});

@@ -1,9 +1,19 @@
 import { timingSafeEqual, createHash } from "node:crypto";
-import { sanitizeCarrierUrl } from "@/lib/tracking";
+import { PRODUCTS } from "@/lib/products";
+import {
+  classifyCourierScanMilestone,
+  SHIPROCKET_COURIER_STATUS_IDS,
+  sanitizeCarrierUrl,
+} from "@/lib/tracking";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
 import { getRedis } from "@/server/redis";
 import { extractErrorMessage, logStructuredServerError } from "./logger";
+import {
+  buildCustomerTrackingNotificationCopy,
+  notifyOrderShippingMilestone,
+  type ShippingNotificationEventKey,
+} from "./notifications";
 import type { Database, Json } from "@/integrations/supabase/types";
 
 export type OrderTrackingStage =
@@ -111,6 +121,17 @@ export interface CreateShipmentParams {
   assignAwbImmediately?: boolean | undefined;
 }
 
+export interface TrackingOrderItemDTO {
+  product_id?: string | number;
+  title?: string;
+  name?: string;
+  qty: number;
+  size?: string | null;
+  color?: string | null;
+  price?: number | null;
+  image?: string | null;
+}
+
 export interface TrackingEventDTO {
   id: string;
   shipment_id: string | null;
@@ -122,6 +143,11 @@ export interface TrackingEventDTO {
   status_location: string | null;
   details: string | null;
   activity: string | null;
+  courier_scan_code?: string | null;
+  classified_key?: string;
+  classified_label?: string;
+  category?: string;
+  is_exception?: boolean;
   event_time: string | null;
   status_time: string | null;
   created_at: string;
@@ -149,6 +175,16 @@ export interface TrackingOrderDTO {
   courier_name: string | null;
   tracking_url: string | null;
   shipping_charge: number | null;
+  subtotal?: number | null | undefined;
+  discount?: number | null | undefined;
+  shipping_fee?: number | null | undefined;
+  total?: number | null | undefined;
+  items?: TrackingOrderItemDTO[] | undefined;
+  destination_city?: string | null | undefined;
+  destination_state?: string | null | undefined;
+  destination_pincode?: string | null | undefined;
+  last_tracking_synced_at?: string | null | undefined;
+  cod_remittance_status?: string | null | undefined;
   created_at: string;
   updated_at: string;
 }
@@ -166,11 +202,25 @@ export interface TrackingShipmentDTO {
   courier_name: string | null;
   status: string;
   shipment_status: string | null;
+  shipment_status_id?: number | null;
   pickup_status: string | null;
   pickup_pincode: string;
   delivery_pincode: string;
+  shiprocket_origin?: string | null;
+  shiprocket_destination?: string | null;
+  current_tracking_location?: string | null;
   shipping_charge: number | null;
   estimated_delivery: string | null;
+  pickup_date?: string | null;
+  delivered_date?: string | null;
+  actual_delivery_date?: string | null;
+  last_tracking_synced_at?: string | null;
+  ndr_status?: string | null;
+  ndr_reason?: string | null;
+  ndr_attempts?: number | null;
+  cod_remittance_status?: string | null;
+  cod_remitted_at?: string | null;
+  cod_remittance_reference?: string | null;
   tracking_url: string | null;
   created_at: string;
   updated_at: string;
@@ -184,6 +234,9 @@ export interface TrackOrderResponseDTO {
   shipment?: TrackingShipmentDTO | null | undefined;
   trackingStage?: OrderTrackingStage | undefined;
   trackingStageLabel?: string | undefined;
+  trackingException?: { key: string; label: string } | null | undefined;
+  lastSyncedAt?: string | null | undefined;
+  syncSource?: "live" | "cached" | "database" | undefined;
   events: TrackingEventDTO[];
   history: OrderStatusHistoryDTO[];
 }
@@ -297,38 +350,45 @@ export function isValidIndianPincode(pincode: string): boolean {
 }
 
 /**
- * Normalizes a tracking/shipment string across courier statuses into canonical storefront stages.
+ * Normalizes a tracking/shipment status string or numeric Shiprocket status ID
+ * into canonical storefront stages and specific shipment statuses without fabricating events.
  */
 export function mapShiprocketStatus(rawStatus: string | number | null | undefined): {
   stage: OrderTrackingStage;
   shipmentStatus: string;
   label: string;
 } {
-  const raw = String(rawStatus || "")
-    .trim()
-    .toUpperCase();
+  const rawStr = String(rawStatus ?? "").trim();
+  const numericId = /^\d+$/.test(rawStr) ? Number(rawStr) : null;
+  const fromStatusId = numericId !== null ? SHIPROCKET_COURIER_STATUS_IDS[numericId] : undefined;
+
+  const normalizedInput = fromStatusId ? fromStatusId.status : rawStr;
+  const raw = normalizedInput.trim().toUpperCase();
   const s = raw.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
 
   if (s.includes("RTO DELIVERED") || raw === "18_RTO_DELIVERED") {
-    return { stage: "rto", shipmentStatus: "rto_delivered", label: "RTO / Return to origin" };
+    return { stage: "rto", shipmentStatus: "rto_delivered", label: "RTO delivered" };
   }
-  if (
-    s.includes("RTO") ||
-    s.includes("RETURN TO ORIGIN") ||
-    s === "9" ||
-    s === "10" ||
-    s === "17" ||
-    s === "19" ||
-    s === "20"
-  ) {
-    return { stage: "rto", shipmentStatus: "rto_initiated", label: "RTO / Return to origin" };
+  if (s.includes("RTO IN TRANSIT") || s.includes("RTO OFD") || s.includes("RETURN IN TRANSIT")) {
+    return { stage: "rto", shipmentStatus: "rto_in_transit", label: "RTO in transit" };
   }
-  if (s.includes("CANCEL") || raw === "8") {
+  if (s.includes("RTO") || s.includes("RETURN TO ORIGIN") || s === "RETURNED") {
+    return { stage: "rto", shipmentStatus: "rto_initiated", label: "RTO initiated" };
+  }
+  if (s.includes("CANCEL")) {
     return { stage: "cancelled", shipmentStatus: "cancelled", label: "Cancelled" };
   }
-  if (s === "DELIVERED" || s === "DLVD" || raw === "7") {
-    return { stage: "delivered", shipmentStatus: "delivered", label: "Delivered" };
+
+  // Exceptions that keep shipment active (or held/delayed/NDR) — never collapse to Delivered
+  const classified = classifyCourierScanMilestone(normalizedInput);
+  if (classified.isException && classified.category === "exception") {
+    return {
+      stage: classified.key === "pickup_failed" ? "ready_to_ship" : "in_transit",
+      shipmentStatus: classified.key,
+      label: classified.label,
+    };
   }
+
   if (s.includes("OUT FOR DELIVERY") || s === "OFD") {
     return {
       stage: "out_for_delivery",
@@ -339,32 +399,51 @@ export function mapShiprocketStatus(rawStatus: string | number | null | undefine
   if (
     s.includes("IN TRANSIT") ||
     s.includes("REACHED") ||
+    s.includes("DESTINATION HUB") ||
+    s.includes("ORIGIN HUB") ||
+    s.includes("TRANSIT HUB") ||
+    s.includes("DELIVERY CENTRE") ||
+    s.includes("DELIVERY CENTER") ||
     s.includes("DISPATCHED") ||
-    s.includes("DELAYED") ||
-    s.includes("UNDELIVERED") ||
-    raw === "18" ||
     raw === "18_TRANSIT" ||
-    raw === "20_TRANSIT" ||
-    raw === "38"
+    raw === "20_TRANSIT"
   ) {
     return { stage: "in_transit", shipmentStatus: "in_transit", label: "In transit" };
   }
-  if (s.includes("PICKED UP") || s.includes("SHIPPED") || raw === "6" || raw === "42") {
+  if ((/\bDELIVERED\b/.test(s) && !s.includes("OUT")) || s === "DLVD") {
+    return { stage: "delivered", shipmentStatus: "delivered", label: "Delivered" };
+  }
+  if (
+    s.includes("PICKED UP") ||
+    s.includes("SHIPPED") ||
+    s.includes("HANDED OVER") ||
+    s.includes("PICKUP COMPLETED")
+  ) {
     return { stage: "shipped", shipmentStatus: "shipped", label: "Shipped" };
   }
   if (
     s.includes("READY TO SHIP") ||
+    s.includes("READY FOR DISPATCH") ||
     s.includes("PICKUP SCHEDULED") ||
+    s.includes("PICKUP QUEUED") ||
+    s.includes("PICKUP BOOKED") ||
     s.includes("PICKUP GENERATED") ||
+    s.includes("OUT FOR PICKUP") ||
     s.includes("MANIFEST") ||
     s.includes("AWB ASSIGNED") ||
     s.includes("LABEL GENERATED") ||
-    raw === "3" ||
-    raw === "4"
+    s === "PACKED" ||
+    s === "SHIPMENT CREATED"
   ) {
     return { stage: "ready_to_ship", shipmentStatus: "ready_to_ship", label: "Ready to ship" };
   }
-  if (s === "NEW" || s === "INVOICED" || s.includes("PROCESS") || s === "CREATED" || raw === "1") {
+  if (
+    s === "NEW" ||
+    s === "INVOICED" ||
+    s.includes("PROCESS") ||
+    s === "CREATED" ||
+    s === "PENDING"
+  ) {
     return { stage: "processing", shipmentStatus: "created", label: "Processing" };
   }
   return { stage: "confirmed", shipmentStatus: "confirmed", label: "Order confirmed" };
@@ -1034,6 +1113,103 @@ async function findActiveShipmentByOrderId(
   return (data as ExistingShipmentRecord | null) || null;
 }
 
+const TRACKING_SYNC_COOLDOWN_MS = 180_000;
+
+function safeIsoTimestamp(value: unknown): string | null {
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+function parseNumericStatusId(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.round(value);
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value.trim());
+  return null;
+}
+
+function sanitizeTrackingItems(rawItems: unknown): NonNullable<TrackingOrderDTO["items"]> {
+  if (!Array.isArray(rawItems)) return [];
+  return rawItems.map((entry) => {
+    const item = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
+    const rawSlug = item["slug"] ?? item["productSlug"] ?? item["product_slug"];
+    const rawName = String(item["title"] || item["name"] || "").trim();
+    const productMeta = PRODUCTS.find(
+      (p) =>
+        (rawSlug !== undefined && rawSlug !== null && p.slug === String(rawSlug)) ||
+        (rawName && p.name.toLowerCase() === rawName.toLowerCase()),
+    );
+    const resolvedTitle = rawName || productMeta?.name || "CAVENHUSRT Piece";
+    const rawImage =
+      typeof item["image"] === "string" && item["image"].trim()
+        ? item["image"].trim()
+        : productMeta?.images?.[0] || null;
+    const rawId = item["product_id"] ?? item["productId"] ?? item["id"];
+
+    return {
+      ...(rawId !== undefined && rawId !== null ? { product_id: String(rawId) } : {}),
+      title: resolvedTitle,
+      name: resolvedTitle,
+      qty: Math.max(1, Number(item["qty"] ?? item["quantity"] ?? 1) || 1),
+      size: typeof item["size"] === "string" ? item["size"] : null,
+      color: typeof item["color"] === "string" ? item["color"] : null,
+      price: item["price"] !== undefined && item["price"] !== null ? Number(item["price"]) : null,
+      image: rawImage,
+    };
+  });
+}
+
+function extractSafeDestination(rawShipping: unknown): {
+  city: string | null;
+  state: string | null;
+  pincode: string | null;
+} {
+  if (!rawShipping || typeof rawShipping !== "object") {
+    return { city: null, state: null, pincode: null };
+  }
+  const s = rawShipping as Record<string, unknown>;
+  const city = typeof s["city"] === "string" && s["city"].trim() ? s["city"].trim() : null;
+  const state = typeof s["state"] === "string" && s["state"].trim() ? s["state"].trim() : null;
+  const pincode =
+    typeof s["pincode"] === "string" && s["pincode"].trim()
+      ? s["pincode"].trim()
+      : typeof s["zip"] === "string" && s["zip"].trim()
+        ? s["zip"].trim()
+        : null;
+  return { city, state, pincode };
+}
+
+async function emitTrackingMilestoneNotification(params: {
+  orderId: string;
+  orderNumber: string;
+  eventKey: ShippingNotificationEventKey;
+  courierName?: string | null | undefined;
+  awbCode?: string | null | undefined;
+  location?: string | null | undefined;
+  trackingUrl?: string | null | undefined;
+}): Promise<void> {
+  const copy = buildCustomerTrackingNotificationCopy({
+    eventKey: params.eventKey,
+    orderNumber: params.orderNumber,
+    courierName: params.courierName ?? null,
+    awbCode: params.awbCode ?? null,
+    location: params.location ?? null,
+  });
+
+  await notifyOrderShippingMilestone({
+    orderId: params.orderId,
+    eventKey: params.eventKey,
+    title: copy.title,
+    message: copy.message,
+    orderNumber: params.orderNumber,
+    awbCode: params.awbCode ?? null,
+    courierName: params.courierName ?? null,
+    location: params.location ?? null,
+    trackingUrl: params.trackingUrl ?? null,
+  });
+}
+
 async function syncOrderLogisticsColumns(
   orderId: string,
   fields: {
@@ -1050,6 +1226,8 @@ async function syncOrderLogisticsColumns(
     shipmentStatus?: string | null;
     orderStatus?: string | null;
     deliveredAt?: string | null;
+    lastTrackingSyncedAt?: string | null;
+    codRemittanceStatus?: string | null;
     markCodPaid?: boolean | undefined;
     trackingData?: Json | undefined;
   },
@@ -1099,6 +1277,12 @@ async function syncOrderLogisticsColumns(
   if (fields.deliveredAt !== undefined) {
     updatePayload.delivered_at = fields.deliveredAt;
   }
+  if (fields.lastTrackingSyncedAt !== undefined) {
+    updatePayload.last_tracking_synced_at = fields.lastTrackingSyncedAt;
+  }
+  if (fields.codRemittanceStatus !== undefined) {
+    updatePayload.cod_remittance_status = fields.codRemittanceStatus;
+  }
   if (fields.markCodPaid) {
     updatePayload.payment_status = "paid";
   }
@@ -1119,10 +1303,12 @@ export async function createShiprocketShipment(
 ): Promise<ShipmentResponse> {
   const settings = await loadDispatchSettings();
   const config = getShiprocketConfig();
-  const weightGrams = Math.max(
-    100,
-    params.weightGrams || settings.defaultWeightGrams || SHIPROCKET_DEFAULTS.DEFAULT_WEIGHT_GRAMS,
+  const totalUnits = Math.max(
+    1,
+    params.items.reduce((sum, item) => sum + Math.max(1, Number(item.qty) || 1), 0),
   );
+  const perUnitGrams = settings.defaultWeightGrams || SHIPROCKET_DEFAULTS.DEFAULT_WEIGHT_GRAMS;
+  const weightGrams = Math.max(100, params.weightGrams || perUnitGrams * totalUnits);
   const weightKg = Number((weightGrams / 1000).toFixed(3));
   const lengthCm = params.lengthCm || settings.defaultLengthCm;
   const breadthCm = params.breadthCm || settings.defaultBreadthCm;
@@ -1454,6 +1640,15 @@ export async function createShiprocketShipment(
       changed_by: "system_shiprocket",
     });
 
+    await emitTrackingMilestoneNotification({
+      orderId: params.orderId,
+      orderNumber: params.orderNumber,
+      eventKey: awbCode ? "shipment_created" : "order_confirmed",
+      courierName: courierName || null,
+      awbCode: awbCode || null,
+      trackingUrl,
+    });
+
     return {
       success: true,
       providerStatus: "connected",
@@ -1494,6 +1689,7 @@ async function resolveShipmentForOrderOrId(params: {
 }): Promise<{
   id: string;
   order_id: string;
+  order_number: string | null;
   shiprocket_order_id: string | null;
   shiprocket_shipment_id: string | null;
   awb_code: string | null;
@@ -1509,7 +1705,7 @@ async function resolveShipmentForOrderOrId(params: {
   const query = supabaseAdmin
     .from("shipments")
     .select(
-      "id, order_id, shiprocket_order_id, shiprocket_shipment_id, awb_code, awb_number, courier_name, courier_partner, status, shipment_status, label_url, manifest_url, pickup_status",
+      "id, order_id, order_number, shiprocket_order_id, shiprocket_shipment_id, awb_code, awb_number, courier_name, courier_partner, status, shipment_status, label_url, manifest_url, pickup_status",
     );
 
   if (params.shipmentId) {
@@ -1528,12 +1724,14 @@ async function resolveShipmentForOrderOrId(params: {
 }
 
 /**
- * Assigns a Shiprocket courier and generates an AWB code for an existing shipment.
+ * Assigns (or reassigns when `forceReassign` is set before dispatch) a Shiprocket courier
+ * and generates an AWB code for an existing shipment.
  */
 export async function assignShiprocketAwb(params: {
   orderId?: string | undefined;
   shipmentId?: string | undefined;
   courierCompanyId?: number | undefined;
+  forceReassign?: boolean | undefined;
 }): Promise<ShipmentResponse> {
   if (!isShiprocketConfigured()) {
     return {
@@ -1560,7 +1758,7 @@ export async function assignShiprocketAwb(params: {
   }
 
   const existingAwb = shipment.awb_code || shipment.awb_number;
-  if (existingAwb) {
+  if (existingAwb && !params.forceReassign) {
     return {
       success: true,
       providerStatus: "connected",
@@ -1573,6 +1771,19 @@ export async function assignShiprocketAwb(params: {
       courierName: shipment.courier_name || shipment.courier_partner || undefined,
       courierPartner: shipment.courier_name || shipment.courier_partner || undefined,
       shipmentStatus: shipment.shipment_status || shipment.status,
+    };
+  }
+
+  if (
+    params.forceReassign &&
+    ["shipped", "in_transit", "out_for_delivery", "delivered", "rto_delivered"].includes(
+      shipment.status,
+    )
+  ) {
+    return {
+      success: false,
+      providerStatus: "connected",
+      error: `Courier reassignment is not allowed once shipment is "${shipment.status}".`,
     };
   }
 
@@ -1591,6 +1802,7 @@ export async function assignShiprocketAwb(params: {
     body: {
       shipment_id: Number(shipment.shiprocket_shipment_id),
       ...(params.courierCompanyId ? { courier_id: params.courierCompanyId } : {}),
+      ...(params.forceReassign && params.courierCompanyId ? { status: "reassign" } : {}),
     },
   });
 
@@ -1630,6 +1842,26 @@ export async function assignShiprocketAwb(params: {
     orderStatus: "ready_to_ship",
   });
 
+  await supabaseAdmin.from("order_status_history").insert({
+    order_id: shipment.order_id,
+    status: "ready_to_ship",
+    comment: params.forceReassign
+      ? `Courier reassigned to ${courierName || "Selected Courier"} · New AWB ${awbCode}.`
+      : `AWB ${awbCode} generated via ${courierName || "Shiprocket Courier"}.`,
+    changed_by: "system_shiprocket",
+  });
+
+  if (shipment.order_number) {
+    await emitTrackingMilestoneNotification({
+      orderId: shipment.order_id,
+      orderNumber: shipment.order_number,
+      eventKey: "shipment_created",
+      courierName,
+      awbCode,
+      trackingUrl,
+    });
+  }
+
   return {
     success: true,
     providerStatus: "connected",
@@ -1640,9 +1872,24 @@ export async function assignShiprocketAwb(params: {
     awbCode,
     courierPartner: courierName || undefined,
     courierName: courierName || undefined,
+    courierCompanyId: awbData.courier_company_id || params.courierCompanyId || undefined,
     trackingUrl,
     shipmentStatus: "ready_to_ship",
   };
+}
+
+/**
+ * Reassigns an unshipped Shiprocket shipment to a different courier partner where supported.
+ */
+export async function reassignShiprocketAwb(params: {
+  orderId?: string | undefined;
+  shipmentId?: string | undefined;
+  courierCompanyId: number;
+}): Promise<ShipmentResponse> {
+  return assignShiprocketAwb({
+    ...params,
+    forceReassign: true,
+  });
 }
 
 /**
@@ -1749,9 +1996,42 @@ export async function scheduleShiprocketPickup(params: {
   });
 
   if (!res.ok) {
+    const errMsg = res.error || res.data?.message || "Shiprocket pickup scheduling failed.";
+    await supabaseAdmin
+      .from("shipments")
+      .update({
+        pickup_status: "failed",
+        ndr_status: "pickup_failed",
+        ndr_reason: errMsg.slice(0, 400),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", shipment.id);
+
+    await syncOrderLogisticsColumns(shipment.order_id, {
+      pickupStatus: "failed",
+    });
+
+    await supabaseAdmin.from("order_status_history").insert({
+      order_id: shipment.order_id,
+      status: "ready_to_ship",
+      comment: `Pickup scheduling failed: ${errMsg.slice(0, 200)}.`,
+      changed_by: "system_shiprocket",
+    });
+
+    if (shipment.order_number) {
+      await emitTrackingMilestoneNotification({
+        orderId: shipment.order_id,
+        orderNumber: shipment.order_number,
+        eventKey: "pickup_failed",
+        courierName: shipment.courier_name || shipment.courier_partner,
+        awbCode: shipment.awb_code || shipment.awb_number,
+      });
+    }
+
     return {
       success: false,
-      error: res.error || res.data?.message || "Shiprocket pickup scheduling failed.",
+      pickupStatus: "failed",
+      error: errMsg,
     };
   }
 
@@ -1779,6 +2059,23 @@ export async function scheduleShiprocketPickup(params: {
     shipmentStatus: "ready_to_ship",
     orderStatus: "ready_to_ship",
   });
+
+  await supabaseAdmin.from("order_status_history").insert({
+    order_id: shipment.order_id,
+    status: "ready_to_ship",
+    comment: `Pickup scheduled${token ? ` (Token ${token})` : ""}.`,
+    changed_by: "system_shiprocket",
+  });
+
+  if (shipment.order_number) {
+    await emitTrackingMilestoneNotification({
+      orderId: shipment.order_id,
+      orderNumber: shipment.order_number,
+      eventKey: "pickup_scheduled",
+      courierName: shipment.courier_name || shipment.courier_partner,
+      awbCode: shipment.awb_code || shipment.awb_number,
+    });
+  }
 
   return {
     success: true,
@@ -1923,11 +2220,365 @@ export async function cancelShiprocketShipment(params: {
   return { success: true, message: "Shipment cancelled." };
 }
 
+const RAW_ORDER_TRACKING_SELECT =
+  "id, order_number, status, payment_method, payment_status, shipment_status, awb_number, awb_code, courier_partner, courier_name, tracking_url, shipping_charge, subtotal, discount, shipping_fee, total, items, shipping, last_tracking_synced_at, cod_remittance_status, created_at, updated_at";
+
+const RAW_SHIPMENT_TRACKING_SELECT =
+  "id, order_id, order_number, provider, shiprocket_order_id, shiprocket_shipment_id, awb_number, awb_code, courier_partner, courier_name, status, shipment_status, shipment_status_id, pickup_status, pickup_pincode, delivery_pincode, shiprocket_origin, shiprocket_destination, current_tracking_location, shipping_charge, estimated_delivery, pickup_date, delivered_date, actual_delivery_date, last_tracking_synced_at, ndr_status, ndr_reason, ndr_attempts, cod_remittance_status, cod_remitted_at, cod_remittance_reference, tracking_url, created_at, updated_at";
+
+function toSafeTrackingOrder(
+  row: {
+    id: string;
+    order_number: string | null;
+    status: string;
+    payment_method: string | null;
+    payment_status: string | null;
+    shipment_status: string | null;
+    awb_number: string | null;
+    awb_code: string | null;
+    courier_partner: string | null;
+    courier_name: string | null;
+    tracking_url: string | null;
+    shipping_charge: number | null;
+    subtotal?: number | null;
+    discount?: number | null;
+    shipping_fee?: number | null;
+    total?: number | null;
+    items?: Json | null;
+    shipping?: Json | null;
+    last_tracking_synced_at?: string | null;
+    cod_remittance_status?: string | null;
+    created_at: string;
+    updated_at: string;
+  } | null,
+): TrackingOrderDTO | null {
+  if (!row) return null;
+  const dest = extractSafeDestination(row.shipping);
+  return {
+    id: row.id,
+    order_number: row.order_number,
+    status: row.status,
+    payment_method: row.payment_method,
+    payment_status: row.payment_status,
+    shipment_status: row.shipment_status,
+    awb_number: row.awb_number,
+    awb_code: row.awb_code,
+    courier_partner: row.courier_partner,
+    courier_name: row.courier_name,
+    tracking_url: sanitizeCarrierUrl(row.tracking_url),
+    shipping_charge: row.shipping_charge,
+    subtotal: row.subtotal ?? null,
+    discount: row.discount ?? null,
+    shipping_fee: row.shipping_fee ?? null,
+    total: row.total ?? null,
+    items: sanitizeTrackingItems(row.items),
+    destination_city: dest.city,
+    destination_state: dest.state,
+    destination_pincode: dest.pincode,
+    last_tracking_synced_at: row.last_tracking_synced_at ?? null,
+    cod_remittance_status: row.cod_remittance_status ?? null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function resolveNotificationKeyFromMilestone(
+  classifiedKey: string,
+  stage: OrderTrackingStage,
+): ShippingNotificationEventKey | null {
+  switch (classifiedKey) {
+    case "pickup_scheduled":
+      return "pickup_scheduled";
+    case "pickup_failed":
+      return "pickup_failed";
+    case "pickup_completed":
+    case "shipment_picked_up":
+      return "picked_up";
+    case "reached_destination_hub":
+    case "reached_nearest_delivery_hub":
+      return "reached_destination_hub";
+    case "out_for_delivery":
+      return "out_for_delivery";
+    case "delivery_attempted":
+    case "address_issue":
+    case "customer_unavailable":
+    case "delivery_rescheduled":
+    case "ndr":
+      return "delivery_attempted";
+    case "delivery_delayed":
+    case "shipment_held":
+    case "misrouted":
+      return "delivery_delayed";
+    case "delivered":
+      return "delivered";
+    case "rto_delivered":
+      return "rto_delivered";
+    case "rto_in_transit":
+      return "rto_in_transit";
+    case "rto_initiated":
+      return "rto_initiated";
+    case "cancelled":
+      return "cancelled";
+    default:
+      break;
+  }
+
+  switch (stage) {
+    case "shipped":
+      return "picked_up";
+    case "in_transit":
+      return "in_transit";
+    case "out_for_delivery":
+      return "out_for_delivery";
+    case "delivered":
+      return "delivered";
+    case "rto":
+      return "rto_initiated";
+    case "cancelled":
+      return "cancelled";
+    default:
+      return null;
+  }
+}
+
+async function applyShiprocketTrackingData(params: {
+  order: TrackingOrderDTO | null;
+  shipment: TrackingShipmentDTO | null;
+  td: {
+    track_status?: number;
+    shipment_status?: number | string;
+    etd?: string;
+    track_url?: string;
+    shipment_track?: Array<Record<string, unknown>>;
+    shipment_track_activities?: Array<Record<string, unknown>>;
+  };
+  targetAwb: string | null;
+}): Promise<{
+  mapped: ReturnType<typeof mapShiprocketStatus>;
+  updated: boolean;
+}> {
+  const { order, shipment, td, targetAwb } = params;
+  const primaryTrack = td.shipment_track?.[0];
+  const rawStatus =
+    (primaryTrack?.["current_status"] as string | undefined) ||
+    td.shipment_status ||
+    shipment?.shipment_status;
+  const mapped = mapShiprocketStatus(rawStatus);
+  const statusId = parseNumericStatusId(
+    td.shipment_status ?? primaryTrack?.["current_status_id"] ?? primaryTrack?.["status_id"],
+  );
+  const nowIso = new Date().toISOString();
+
+  const activities = Array.isArray(td.shipment_track_activities)
+    ? td.shipment_track_activities
+    : [];
+
+  const parsedActivities = activities.map((act) => {
+    const st = String(act["sr-status-label"] || act["status"] || "IN_TRANSIT").trim();
+    const scanCode = cleanScalarField(act["sr-status"] ?? act["sr-status-id"]) || null;
+    const loc = String(act["location"] || "").trim() || null;
+    const det = String(act["activity"] || "").trim() || null;
+    const dtRaw = act["date"] ? new Date(String(act["date"])) : new Date();
+    const isoTime = Number.isNaN(dtRaw.getTime()) ? nowIso : dtRaw.toISOString();
+    return { st, scanCode, loc, det, isoTime, raw: act };
+  });
+
+  // Sort chronological descending so index 0 is genuinely the latest scan event
+  parsedActivities.sort((a, b) => new Date(b.isoTime).getTime() - new Date(a.isoTime).getTime());
+
+  const latestScan = parsedActivities[0];
+  const origin = cleanScalarField(primaryTrack?.["origin"]) || shipment?.shiprocket_origin || null;
+  const destination =
+    cleanScalarField(primaryTrack?.["destination"]) || shipment?.shiprocket_destination || null;
+  const currentLocation =
+    latestScan?.loc ||
+    cleanScalarField(primaryTrack?.["current_location"]) ||
+    shipment?.current_tracking_location ||
+    null;
+  const pickupDate =
+    safeIsoTimestamp(primaryTrack?.["pickup_date"]) ||
+    (mapped.stage === "shipped" && !shipment?.pickup_date ? latestScan?.isoTime || nowIso : null) ||
+    shipment?.pickup_date ||
+    null;
+  const deliveredDate =
+    safeIsoTimestamp(primaryTrack?.["delivered_date"]) ||
+    (mapped.stage === "delivered" ? latestScan?.isoTime || nowIso : null) ||
+    shipment?.delivered_date ||
+    null;
+
+  const latestClassified = classifyCourierScanMilestone(
+    latestScan?.st || String(rawStatus || ""),
+    latestScan?.det || null,
+  );
+  const isNdrOrException =
+    latestClassified.isException && latestClassified.category === "exception";
+
+  const effectiveAwb =
+    targetAwb ||
+    cleanScalarField(primaryTrack?.["awb_code"]) ||
+    shipment?.awb_code ||
+    shipment?.awb_number ||
+    null;
+  const trackingUrl =
+    sanitizeCarrierUrl(typeof td.track_url === "string" ? td.track_url : null) ||
+    sanitizeCarrierUrl(shipment?.tracking_url) ||
+    (effectiveAwb ? `https://shiprocket.co/tracking/${encodeURIComponent(effectiveAwb)}` : null);
+
+  const previousStatus = shipment?.shipment_status || shipment?.status || order?.shipment_status;
+  const statusChanged = previousStatus !== mapped.shipmentStatus;
+
+  if (shipment?.id) {
+    const nextNdrAttempts =
+      isNdrOrException && statusChanged
+        ? (shipment.ndr_attempts || 0) + 1
+        : shipment.ndr_attempts || 0;
+
+    await supabaseAdmin
+      .from("shipments")
+      .update({
+        status: mapped.shipmentStatus,
+        shipment_status: mapped.shipmentStatus,
+        ...(statusId !== null ? { shipment_status_id: statusId } : {}),
+        ...(origin ? { shiprocket_origin: origin } : {}),
+        ...(destination ? { shiprocket_destination: destination } : {}),
+        ...(currentLocation ? { current_tracking_location: currentLocation } : {}),
+        ...(pickupDate ? { pickup_date: pickupDate } : {}),
+        ...(deliveredDate
+          ? { delivered_date: deliveredDate, actual_delivery_date: deliveredDate }
+          : {}),
+        ...(td.etd ? { estimated_delivery: td.etd } : {}),
+        ...(trackingUrl ? { tracking_url: trackingUrl } : {}),
+        ...(isNdrOrException
+          ? {
+              ndr_status: latestClassified.key,
+              ndr_reason: (latestScan?.det || latestClassified.label).slice(0, 400),
+              ndr_attempts: nextNdrAttempts,
+            }
+          : mapped.stage === "delivered"
+            ? { ndr_status: null, ndr_reason: null }
+            : {}),
+        last_tracking_synced_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq("id", shipment.id);
+
+    shipment.status = mapped.shipmentStatus;
+    shipment.shipment_status = mapped.shipmentStatus;
+    if (statusId !== null) shipment.shipment_status_id = statusId;
+    if (origin) shipment.shiprocket_origin = origin;
+    if (destination) shipment.shiprocket_destination = destination;
+    if (currentLocation) shipment.current_tracking_location = currentLocation;
+    if (pickupDate) shipment.pickup_date = pickupDate;
+    if (deliveredDate) {
+      shipment.delivered_date = deliveredDate;
+      shipment.actual_delivery_date = deliveredDate;
+    }
+    if (trackingUrl) shipment.tracking_url = trackingUrl;
+    if (td.etd) shipment.estimated_delivery = td.etd;
+    shipment.last_tracking_synced_at = nowIso;
+    if (isNdrOrException) {
+      shipment.ndr_status = latestClassified.key;
+      shipment.ndr_reason = (latestScan?.det || latestClassified.label).slice(0, 400);
+      shipment.ndr_attempts = nextNdrAttempts;
+    }
+  }
+
+  if (order?.id) {
+    const isTerminal = ["cancelled", "refunded", "returned"].includes(order.status);
+    const isDelivered = mapped.stage === "delivered";
+    await syncOrderLogisticsColumns(order.id, {
+      shipmentStatus: mapped.shipmentStatus,
+      ...(trackingUrl ? { trackingUrl } : {}),
+      trackingData: td as unknown as Json,
+      lastTrackingSyncedAt: nowIso,
+      ...(!isTerminal ? { orderStatus: mapped.stage } : {}),
+      ...(isDelivered ? { deliveredAt: deliveredDate || nowIso } : {}),
+      markCodPaid: isDelivered && order.payment_method === "cod" && order.payment_status !== "paid",
+    });
+
+    if (!isTerminal) {
+      order.status = mapped.stage;
+    }
+    order.shipment_status = mapped.shipmentStatus;
+    order.tracking_url = trackingUrl;
+    order.last_tracking_synced_at = nowIso;
+    if (isDelivered && order.payment_method === "cod" && order.payment_status !== "paid") {
+      order.payment_status = "paid";
+    }
+
+    if (statusChanged) {
+      await supabaseAdmin.from("order_status_history").insert({
+        order_id: order.id,
+        status: !isTerminal ? mapped.stage : order.status,
+        comment: `Shiprocket tracking sync: ${latestScan?.det || mapped.label}${currentLocation ? ` (${currentLocation})` : ""}.`,
+        changed_by: "system_shiprocket",
+      });
+    }
+
+    const notifKey = resolveNotificationKeyFromMilestone(latestClassified.key, mapped.stage);
+    if (notifKey && order.order_number) {
+      await emitTrackingMilestoneNotification({
+        orderId: order.id,
+        orderNumber: order.order_number,
+        eventKey: notifKey,
+        courierName: shipment?.courier_name || order.courier_name || order.courier_partner,
+        awbCode: effectiveAwb,
+        location: currentLocation,
+        trackingUrl,
+      });
+    }
+  }
+
+  let newEventsInserted = 0;
+  if (parsedActivities.length > 0 && effectiveAwb) {
+    const { data: existingEvents } = await supabaseAdmin
+      .from("shipment_tracking_events")
+      .select("status, location, details, event_time")
+      .eq("awb_number", effectiveAwb);
+
+    const seen = new Set(
+      (existingEvents || []).map(
+        (ev) =>
+          `${ev.status}|${ev.location || ""}|${ev.event_time ? new Date(ev.event_time).toISOString() : ""}`,
+      ),
+    );
+
+    const newRows = parsedActivities
+      .filter((r) => !seen.has(`${r.st}|${r.loc || ""}|${r.isoTime}`))
+      .map((r) => ({
+        shipment_id: shipment?.id ?? null,
+        order_id: order?.id ?? null,
+        awb_number: effectiveAwb,
+        status: r.st,
+        location: r.loc,
+        details: r.det,
+        courier_scan_code: r.scanCode,
+        event_time: r.isoTime,
+        raw_event: r.raw as unknown as Json,
+      }));
+
+    if (newRows.length > 0) {
+      const { error: insertErr } = await supabaseAdmin
+        .from("shipment_tracking_events")
+        .insert(newRows);
+      if (!insertErr) {
+        newEventsInserted = newRows.length;
+      }
+    }
+  }
+
+  return { mapped, updated: statusChanged || newEventsInserted > 0 };
+}
+
 /**
  * Fetches complete tracking status & scan history for an Order Number or AWB Code,
- * syncing live updates from Shiprocket when credentials are active.
+ * syncing live updates from Shiprocket when credentials are active, respecting
+ * terminal-status suppression and cooldown rate limiting.
  */
-export async function trackShiprocketShipment(query: string): Promise<TrackOrderResponseDTO> {
+export async function trackShiprocketShipment(
+  query: string,
+  options: { forceSync?: boolean | undefined } = {},
+): Promise<TrackOrderResponseDTO> {
   const cleanQuery = query
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, "")
@@ -1939,76 +2590,70 @@ export async function trackShiprocketShipment(query: string): Promise<TrackOrder
     throw new Error("Please enter a valid Order Number or AWB Tracking Number.");
   }
 
-  let order: TrackingOrderDTO | null = null;
-
-  const orderFields =
-    "id, order_number, status, payment_method, payment_status, shipment_status, awb_number, awb_code, courier_partner, courier_name, tracking_url, shipping_charge, created_at, updated_at";
+  let order: TrackingOrderDTO | null;
 
   const { data: orderByNum } = await supabaseAdmin
     .from("orders")
-    .select(orderFields)
+    .select(RAW_ORDER_TRACKING_SELECT)
     .eq("order_number", cleanQuery)
     .maybeSingle();
 
   if (orderByNum) {
-    order = orderByNum;
+    order = toSafeTrackingOrder(orderByNum);
   } else {
     const { data: orderByAwb } = await supabaseAdmin
       .from("orders")
-      .select(orderFields)
+      .select(RAW_ORDER_TRACKING_SELECT)
       .eq("awb_number", cleanQuery)
       .maybeSingle();
-    order = orderByAwb || null;
+    order = toSafeTrackingOrder(orderByAwb || null);
 
     if (!order) {
       const { data: orderByAwbCode } = await supabaseAdmin
         .from("orders")
-        .select(orderFields)
+        .select(RAW_ORDER_TRACKING_SELECT)
         .eq("awb_code", cleanQuery)
         .maybeSingle();
-      order = orderByAwbCode || null;
+      order = toSafeTrackingOrder(orderByAwbCode || null);
     }
   }
 
-  let shipment: TrackingShipmentDTO | null = null;
-
-  const shipmentFields =
-    "id, order_id, order_number, provider, shiprocket_order_id, shiprocket_shipment_id, awb_number, awb_code, courier_partner, courier_name, status, shipment_status, pickup_status, pickup_pincode, delivery_pincode, shipping_charge, estimated_delivery, tracking_url, created_at, updated_at";
+  let shipment: TrackingShipmentDTO | null;
 
   if (order) {
     const { data } = await supabaseAdmin
       .from("shipments")
-      .select(shipmentFields)
+      .select(RAW_SHIPMENT_TRACKING_SELECT)
       .eq("order_id", order.id)
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
-    shipment = data || null;
+    shipment = (data as TrackingShipmentDTO | null) || null;
   } else {
     const { data: byAwb } = await supabaseAdmin
       .from("shipments")
-      .select(shipmentFields)
+      .select(RAW_SHIPMENT_TRACKING_SELECT)
       .eq("awb_number", cleanQuery)
       .maybeSingle();
 
     if (byAwb) {
-      shipment = byAwb;
+      shipment = byAwb as TrackingShipmentDTO;
     } else {
       const { data: byAwbCode } = await supabaseAdmin
         .from("shipments")
-        .select(shipmentFields)
+        .select(RAW_SHIPMENT_TRACKING_SELECT)
         .eq("awb_code", cleanQuery)
         .maybeSingle();
-      shipment = byAwbCode || null;
+      shipment = (byAwbCode as TrackingShipmentDTO | null) || null;
     }
 
     if (shipment?.order_id) {
       const { data: linkedOrder } = await supabaseAdmin
         .from("orders")
-        .select(orderFields)
+        .select(RAW_ORDER_TRACKING_SELECT)
         .eq("id", shipment.order_id)
         .maybeSingle();
-      order = linkedOrder || null;
+      order = toSafeTrackingOrder(linkedOrder || null);
     }
   }
 
@@ -2024,15 +2669,60 @@ export async function trackShiprocketShipment(query: string): Promise<TrackOrder
 
   const targetAwb =
     shipment?.awb_code || shipment?.awb_number || order?.awb_code || order?.awb_number || null;
+  const targetSrShipmentId = shipment?.shiprocket_shipment_id || null;
 
-  // Fetch live Shiprocket AWB tracking when configured (skip archived non-Shiprocket rows)
+  const currentStage = mapShiprocketStatus(
+    shipment?.shipment_status || shipment?.status || order?.shipment_status || order?.status,
+  );
+  const isTerminalTrackingState =
+    currentStage.shipmentStatus === "delivered" ||
+    currentStage.shipmentStatus === "cancelled" ||
+    currentStage.shipmentStatus === "rto_delivered";
+
   const canQueryShiprocket =
-    !shipment?.provider ||
-    shipment.provider === "shiprocket" ||
-    Boolean(shipment?.shiprocket_shipment_id);
-  if (targetAwb && providerStatus === "connected" && canQueryShiprocket) {
+    (!shipment?.provider ||
+      shipment.provider === "shiprocket" ||
+      Boolean(shipment?.shiprocket_shipment_id)) &&
+    (!isTerminalTrackingState || Boolean(options.forceSync));
+
+  let syncSource: "live" | "cached" | "database" = "database";
+  const lastSyncStr = shipment?.last_tracking_synced_at || order?.last_tracking_synced_at || null;
+  const syncKey = targetAwb || targetSrShipmentId || shipment?.id || order?.id || cleanQuery;
+  const cooldownRedisKey = `shiprocket:track:cooldown:${syncKey}`;
+
+  let withinCooldown = false;
+  if (!options.forceSync) {
+    if (lastSyncStr) {
+      const elapsed = Date.now() - new Date(lastSyncStr).getTime();
+      if (Number.isFinite(elapsed) && elapsed >= 0 && elapsed < TRACKING_SYNC_COOLDOWN_MS) {
+        withinCooldown = true;
+      }
+    }
+    if (!withinCooldown) {
+      try {
+        const redis = getRedis();
+        if (redis) {
+          const cachedTick = await redis.get(cooldownRedisKey);
+          if (cachedTick) withinCooldown = true;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+
+  if (withinCooldown && canQueryShiprocket) {
+    syncSource = "cached";
+  }
+
+  if (
+    (targetAwb || targetSrShipmentId) &&
+    providerStatus === "connected" &&
+    canQueryShiprocket &&
+    !withinCooldown
+  ) {
     try {
-      const trackRes = await shiprocketRequest<{
+      type ShiprocketTrackPayload = {
         tracking_data?: {
           track_status?: number;
           shipment_status?: number | string;
@@ -2041,99 +2731,41 @@ export async function trackShiprocketShipment(query: string): Promise<TrackOrder
           shipment_track?: Array<Record<string, unknown>>;
           shipment_track_activities?: Array<Record<string, unknown>>;
         };
-      }>(`/courier/track/awb/${encodeURIComponent(targetAwb)}`);
+      };
 
-      const td = trackRes.data?.tracking_data;
-      if (trackRes.ok && td) {
-        const primaryTrack = td.shipment_track?.[0];
-        const rawStatus =
-          (primaryTrack?.["current_status"] as string | undefined) ||
-          td.shipment_status ||
-          shipment?.shipment_status;
-        const mapped = mapShiprocketStatus(rawStatus);
-        const trackingUrl =
-          sanitizeCarrierUrl(typeof td.track_url === "string" ? td.track_url : null) ||
-          sanitizeCarrierUrl(shipment?.tracking_url) ||
-          `https://shiprocket.co/tracking/${encodeURIComponent(targetAwb)}`;
+      let trackRes: {
+        ok: boolean;
+        status: number;
+        data: ShiprocketTrackPayload | null;
+        error?: string;
+      } | null = null;
 
-        if (shipment?.id) {
-          await supabaseAdmin
-            .from("shipments")
-            .update({
-              status: mapped.shipmentStatus,
-              shipment_status: mapped.shipmentStatus,
-              tracking_url: trackingUrl,
-              ...(td.etd ? { estimated_delivery: td.etd } : {}),
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", shipment.id);
-          shipment.status = mapped.shipmentStatus;
-          shipment.shipment_status = mapped.shipmentStatus;
-          shipment.tracking_url = trackingUrl;
-          if (td.etd) shipment.estimated_delivery = td.etd;
-        }
+      if (targetAwb) {
+        trackRes = await shiprocketRequest<ShiprocketTrackPayload>(
+          `/courier/track/awb/${encodeURIComponent(targetAwb)}`,
+        );
+      }
 
-        if (order?.id) {
-          const isTerminal = ["cancelled", "refunded", "returned"].includes(order.status);
-          const isDelivered = mapped.stage === "delivered";
-          await syncOrderLogisticsColumns(order.id, {
-            shipmentStatus: mapped.shipmentStatus,
-            trackingUrl,
-            trackingData: td as unknown as Json,
-            ...(!isTerminal ? { orderStatus: mapped.stage } : {}),
-            ...(isDelivered ? { deliveredAt: new Date().toISOString() } : {}),
-            markCodPaid:
-              isDelivered && order.payment_method === "cod" && order.payment_status !== "paid",
-          });
-          if (!isTerminal) {
-            order.status = mapped.stage;
+      // Official Shiprocket backup endpoint: GET /courier/track/shipment/{shipment_id}
+      if ((!trackRes?.ok || !trackRes.data?.tracking_data) && targetSrShipmentId) {
+        trackRes = await shiprocketRequest<ShiprocketTrackPayload>(
+          `/courier/track/shipment/${encodeURIComponent(targetSrShipmentId)}`,
+        );
+      }
+
+      const td = trackRes?.data?.tracking_data;
+      if (trackRes?.ok && td) {
+        await applyShiprocketTrackingData({ order, shipment, td, targetAwb });
+        syncSource = "live";
+        try {
+          const redis = getRedis();
+          if (redis) {
+            await redis.set(cooldownRedisKey, Date.now(), {
+              ex: Math.floor(TRACKING_SYNC_COOLDOWN_MS / 1000),
+            });
           }
-          order.shipment_status = mapped.shipmentStatus;
-          order.tracking_url = trackingUrl;
-        }
-
-        const activities = Array.isArray(td.shipment_track_activities)
-          ? td.shipment_track_activities
-          : [];
-        if (activities.length > 0) {
-          const { data: existingEvents } = await supabaseAdmin
-            .from("shipment_tracking_events")
-            .select("status, location, details, event_time")
-            .eq("awb_number", targetAwb);
-
-          const seen = new Set(
-            (existingEvents || []).map(
-              (ev) =>
-                `${ev.status}|${ev.location || ""}|${ev.event_time ? new Date(ev.event_time).toISOString() : ""}`,
-            ),
-          );
-
-          const newRows = activities
-            .map((act) => {
-              const st = String(act["sr-status-label"] || act["status"] || "IN_TRANSIT").trim();
-              const loc = String(act["location"] || "").trim() || null;
-              const det = String(act["activity"] || "").trim() || null;
-              const dtRaw = act["date"] ? new Date(String(act["date"])) : new Date();
-              const isoTime = Number.isNaN(dtRaw.getTime())
-                ? new Date().toISOString()
-                : dtRaw.toISOString();
-              return { st, loc, det, isoTime, raw: act };
-            })
-            .filter((r) => !seen.has(`${r.st}|${r.loc || ""}|${r.isoTime}`))
-            .map((r) => ({
-              shipment_id: shipment?.id ?? null,
-              order_id: order?.id ?? null,
-              awb_number: targetAwb,
-              status: r.st,
-              location: r.loc,
-              details: r.det,
-              event_time: r.isoTime,
-              raw_event: r.raw as unknown as Json,
-            }));
-
-          if (newRows.length > 0) {
-            await supabaseAdmin.from("shipment_tracking_events").insert(newRows);
-          }
+        } catch {
+          // Ignore Redis cache write error
         }
       }
     } catch {
@@ -2146,7 +2778,7 @@ export async function trackShiprocketShipment(query: string): Promise<TrackOrder
     const queryBuilder = supabaseAdmin
       .from("shipment_tracking_events")
       .select(
-        "id, shipment_id, order_id, awb_number, status, location, details, event_time, created_at",
+        "id, shipment_id, order_id, awb_number, status, location, details, courier_scan_code, event_time, created_at",
       )
       .order("event_time", { ascending: false });
 
@@ -2154,21 +2786,29 @@ export async function trackShiprocketShipment(query: string): Promise<TrackOrder
       ? await queryBuilder.eq("awb_number", targetAwb)
       : await queryBuilder.eq("shipment_id", shipment!.id);
 
-    events = (evData || []).map((ev) => ({
-      id: ev.id,
-      shipment_id: ev.shipment_id,
-      order_id: ev.order_id,
-      awb_number: ev.awb_number,
-      status: ev.status,
-      current_status: ev.status,
-      location: ev.location,
-      status_location: ev.location,
-      details: ev.details,
-      activity: ev.details,
-      event_time: ev.event_time,
-      status_time: ev.event_time,
-      created_at: ev.created_at || ev.event_time || "",
-    }));
+    events = (evData || []).map((ev) => {
+      const classified = classifyCourierScanMilestone(ev.status, ev.details);
+      return {
+        id: ev.id,
+        shipment_id: ev.shipment_id,
+        order_id: ev.order_id,
+        awb_number: ev.awb_number,
+        status: ev.status,
+        current_status: ev.status,
+        location: ev.location,
+        status_location: ev.location,
+        details: ev.details,
+        activity: ev.details,
+        courier_scan_code: ev.courier_scan_code ?? null,
+        classified_key: classified.key,
+        classified_label: classified.label,
+        category: classified.category,
+        is_exception: classified.isException,
+        event_time: ev.event_time,
+        status_time: ev.event_time,
+        created_at: ev.created_at || ev.event_time || "",
+      };
+    });
   }
 
   let history: OrderStatusHistoryDTO[] = [];
@@ -2184,10 +2824,12 @@ export async function trackShiprocketShipment(query: string): Promise<TrackOrder
   const normalizedStage = mapShiprocketStatus(
     shipment?.shipment_status || order?.shipment_status || order?.status,
   );
+  const latestScanClassified = events[0]
+    ? classifyCourierScanMilestone(events[0].status, events[0].details)
+    : shipment?.ndr_status
+      ? classifyCourierScanMilestone(shipment.ndr_status, shipment.ndr_reason)
+      : null;
 
-  const sanitizedOrder = order
-    ? { ...order, tracking_url: sanitizeCarrierUrl(order.tracking_url) }
-    : order;
   const sanitizedShipment = shipment
     ? { ...shipment, tracking_url: sanitizeCarrierUrl(shipment.tracking_url) }
     : shipment;
@@ -2195,13 +2837,419 @@ export async function trackShiprocketShipment(query: string): Promise<TrackOrder
   return {
     found: true,
     providerStatus,
-    order: sanitizedOrder,
+    order,
     shipment: sanitizedShipment,
     trackingStage: normalizedStage.stage,
     trackingStageLabel: normalizedStage.label,
+    trackingException:
+      latestScanClassified && latestScanClassified.isException
+        ? { key: latestScanClassified.key, label: latestScanClassified.label }
+        : null,
+    lastSyncedAt: shipment?.last_tracking_synced_at || order?.last_tracking_synced_at || null,
+    syncSource,
     events,
     history,
   };
+}
+
+/**
+ * Backup batch synchronization for active in-transit shipments.
+ * Invoked by scheduled Vercel Cron (/api/cron/sync-tracking) and Admin batch sync.
+ * Skips terminal orders cleanly and respects Shiprocket API rate limits.
+ */
+export async function syncActiveShiprocketShipmentsBatch(
+  options: { limit?: number | undefined; forceSync?: boolean | undefined } = {},
+): Promise<{
+  providerStatus: "connected" | "pending_credentials";
+  syncedCount: number;
+  updatedCount: number;
+  failedCount: number;
+  syncedAt: string;
+  results: Array<{
+    orderNumber: string;
+    awb: string | null;
+    status: string;
+    updated: boolean;
+    error?: string;
+  }>;
+}> {
+  const nowIso = new Date().toISOString();
+  if (!isShiprocketConfigured()) {
+    return {
+      providerStatus: "pending_credentials",
+      syncedCount: 0,
+      updatedCount: 0,
+      failedCount: 0,
+      syncedAt: nowIso,
+      results: [],
+    };
+  }
+
+  const limit = Math.max(1, Math.min(50, options.limit || 25));
+  const { data: candidates, error } = await supabaseAdmin
+    .from("shipments")
+    .select("id, order_number, awb_code, awb_number, shiprocket_shipment_id, status")
+    .eq("provider", "shiprocket")
+    .not("status", "in", "(delivered,cancelled,rto_delivered,failed)")
+    .order("last_tracking_synced_at", { ascending: true, nullsFirst: true })
+    .limit(limit);
+
+  if (error || !candidates || candidates.length === 0) {
+    return {
+      providerStatus: "connected",
+      syncedCount: 0,
+      updatedCount: 0,
+      failedCount: error ? 1 : 0,
+      syncedAt: nowIso,
+      results: [],
+    };
+  }
+
+  let syncedCount = 0;
+  let updatedCount = 0;
+  let failedCount = 0;
+  const results: Array<{
+    orderNumber: string;
+    awb: string | null;
+    status: string;
+    updated: boolean;
+    error?: string;
+  }> = [];
+
+  for (const row of candidates) {
+    const queryKey = row.awb_code || row.awb_number || row.order_number;
+    if (!queryKey) continue;
+
+    const beforeStatus = row.status;
+    try {
+      const res = await trackShiprocketShipment(queryKey, {
+        forceSync: Boolean(options.forceSync),
+      });
+      syncedCount++;
+      const afterStatus = res.shipment?.shipment_status || res.shipment?.status || beforeStatus;
+      const didUpdate = afterStatus !== beforeStatus || res.syncSource === "live";
+      if (didUpdate) updatedCount++;
+      results.push({
+        orderNumber: row.order_number,
+        awb: row.awb_code || row.awb_number,
+        status: afterStatus,
+        updated: didUpdate,
+      });
+    } catch (err) {
+      failedCount++;
+      results.push({
+        orderNumber: row.order_number,
+        awb: row.awb_code || row.awb_number,
+        status: beforeStatus,
+        updated: false,
+        error: extractErrorMessage(err),
+      });
+    }
+
+    if (candidates.length > 1) {
+      await delayMs(150);
+    }
+  }
+
+  return {
+    providerStatus: "connected",
+    syncedCount,
+    updatedCount,
+    failedCount,
+    syncedAt: new Date().toISOString(),
+    results,
+  };
+}
+
+/**
+ * Fetches pending/active Non-Delivery Reports (NDR) from Shiprocket (`GET /ndr/all`)
+ * alongside any local shipments flagged with NDR exceptions.
+ */
+export async function fetchShiprocketNdrList(): Promise<{
+  success: boolean;
+  items: Array<{
+    awb: string;
+    orderNumber?: string | undefined;
+    courierName?: string | undefined;
+    status: string;
+    reason?: string | undefined;
+    attempts?: number | undefined;
+    ndrDate?: string | undefined;
+  }>;
+  error?: string | undefined;
+}> {
+  const { data: localNdrs } = await supabaseAdmin
+    .from("shipments")
+    .select(
+      "order_number, awb_code, awb_number, courier_name, ndr_status, ndr_reason, ndr_attempts, updated_at",
+    )
+    .not("ndr_status", "is", null)
+    .order("updated_at", { ascending: false })
+    .limit(50);
+
+  const itemsMap = new Map<
+    string,
+    {
+      awb: string;
+      orderNumber?: string | undefined;
+      courierName?: string | undefined;
+      status: string;
+      reason?: string | undefined;
+      attempts?: number | undefined;
+      ndrDate?: string | undefined;
+    }
+  >();
+
+  for (const row of localNdrs || []) {
+    const awb = row.awb_code || row.awb_number || "";
+    if (!awb) continue;
+    itemsMap.set(awb, {
+      awb,
+      orderNumber: row.order_number,
+      courierName: row.courier_name || undefined,
+      status: row.ndr_status || "ndr",
+      reason: row.ndr_reason || undefined,
+      attempts: row.ndr_attempts || 1,
+      ndrDate: row.updated_at,
+    });
+  }
+
+  if (isShiprocketConfigured()) {
+    try {
+      const res = await shiprocketRequest<{ data?: Array<Record<string, unknown>> }>("/ndr/all");
+      if (res.ok && Array.isArray(res.data?.data)) {
+        for (const item of res.data.data) {
+          const awb = cleanScalarField(item["awb_code"] ?? item["awb"]);
+          if (!awb) continue;
+          const existing = itemsMap.get(awb);
+          itemsMap.set(awb, {
+            awb,
+            orderNumber: existing?.orderNumber || cleanScalarField(item["order_id"]) || undefined,
+            courierName:
+              existing?.courierName || cleanScalarField(item["courier_name"]) || undefined,
+            status: cleanScalarField(item["status"] ?? existing?.status) || "ndr",
+            reason:
+              cleanScalarField(item["reason"] ?? item["ndr_reason"] ?? existing?.reason) ||
+              undefined,
+            attempts:
+              Number(item["attempts"] ?? item["attempt_count"] ?? existing?.attempts ?? 1) || 1,
+            ndrDate:
+              cleanScalarField(item["updated_at"] ?? item["created_at"]) || existing?.ndrDate,
+          });
+        }
+      }
+    } catch {
+      // Fall back to local NDR cache gracefully
+    }
+  }
+
+  return { success: true, items: Array.from(itemsMap.values()) };
+}
+
+/**
+ * Submits a Shiprocket NDR resolution action (`re-attempt` or `return`) for an AWB
+ * via `POST /ndr/{awb}/action` and syncs local shipment state.
+ */
+export async function submitShiprocketNdrAction(params: {
+  orderId?: string | undefined;
+  shipmentId?: string | undefined;
+  awb?: string | undefined;
+  action: "re-attempt" | "return";
+  comments?: string | undefined;
+  nextDeliveryDate?: string | undefined;
+}): Promise<{ success: boolean; message: string }> {
+  if (!isShiprocketConfigured()) {
+    return { success: false, message: "Shiprocket credentials are not configured." };
+  }
+
+  const shipment =
+    params.orderId || params.shipmentId ? await resolveShipmentForOrderOrId(params) : null;
+  const targetAwb = params.awb?.trim() || shipment?.awb_code || shipment?.awb_number || "";
+  if (!targetAwb) {
+    return { success: false, message: "Valid AWB number is required for NDR resolution." };
+  }
+
+  const body: Record<string, unknown> = {
+    action: params.action,
+    ...(params.comments ? { comments: params.comments.slice(0, 250) } : {}),
+    ...(params.nextDeliveryDate ? { preferred_date: params.nextDeliveryDate } : {}),
+  };
+
+  const res = await shiprocketRequest<{ message?: string }>(
+    `/ndr/${encodeURIComponent(targetAwb)}/action`,
+    { method: "POST", body },
+  );
+
+  if (!res.ok) {
+    return {
+      success: false,
+      message: res.error || res.data?.message || "Shiprocket NDR action failed.",
+    };
+  }
+
+  const nextStatus = params.action === "return" ? "rto_initiated" : "delivery_rescheduled";
+  if (shipment?.id) {
+    await supabaseAdmin
+      .from("shipments")
+      .update({
+        status: nextStatus,
+        shipment_status: nextStatus,
+        ndr_status: params.action === "return" ? "rto_initiated" : "reattempt_requested",
+        ...(params.comments ? { ndr_reason: params.comments.slice(0, 250) } : {}),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", shipment.id);
+
+    await syncOrderLogisticsColumns(shipment.order_id, {
+      shipmentStatus: nextStatus,
+      orderStatus: params.action === "return" ? "rto" : "in_transit",
+    });
+
+    await supabaseAdmin.from("order_status_history").insert({
+      order_id: shipment.order_id,
+      status: params.action === "return" ? "rto" : "in_transit",
+      comment: `Admin NDR action (${params.action}) submitted for AWB ${targetAwb}${params.comments ? `: ${params.comments}` : ""}.`,
+      changed_by: "admin_ndr",
+    });
+  }
+
+  return {
+    success: true,
+    message:
+      params.action === "return"
+        ? `RTO requested for AWB ${targetAwb}.`
+        : `Re-attempt scheduled for AWB ${targetAwb}.`,
+  };
+}
+
+/**
+ * Updates COD remittance tracking or manual RTO reconciliation state cleanly in Supabase.
+ */
+export async function updateCodRemittanceAndRtoState(params: {
+  orderId: string;
+  codRemittanceStatus?: "pending" | "remitted" | "disputed" | undefined;
+  codRemittanceReference?: string | undefined;
+  rtoStatus?: "rto_initiated" | "rto_in_transit" | "rto_delivered" | undefined;
+}): Promise<{ success: boolean; message: string }> {
+  const nowIso = new Date().toISOString();
+  const shipment = await resolveShipmentForOrderOrId({ orderId: params.orderId });
+
+  if (shipment?.id) {
+    await supabaseAdmin
+      .from("shipments")
+      .update({
+        ...(params.codRemittanceStatus
+          ? {
+              cod_remittance_status: params.codRemittanceStatus,
+              ...(params.codRemittanceStatus === "remitted" ? { cod_remitted_at: nowIso } : {}),
+            }
+          : {}),
+        ...(params.codRemittanceReference !== undefined
+          ? { cod_remittance_reference: params.codRemittanceReference || null }
+          : {}),
+        ...(params.rtoStatus
+          ? { status: params.rtoStatus, shipment_status: params.rtoStatus }
+          : {}),
+        updated_at: nowIso,
+      })
+      .eq("id", shipment.id);
+  }
+
+  await syncOrderLogisticsColumns(params.orderId, {
+    ...(params.codRemittanceStatus ? { codRemittanceStatus: params.codRemittanceStatus } : {}),
+    ...(params.rtoStatus ? { shipmentStatus: params.rtoStatus, orderStatus: "rto" } : {}),
+  });
+
+  if (params.rtoStatus && shipment?.order_number) {
+    await emitTrackingMilestoneNotification({
+      orderId: params.orderId,
+      orderNumber: shipment.order_number,
+      eventKey: params.rtoStatus,
+      courierName: shipment.courier_name || shipment.courier_partner,
+      awbCode: shipment.awb_code || shipment.awb_number,
+    });
+  }
+
+  await supabaseAdmin.from("order_status_history").insert({
+    order_id: params.orderId,
+    status: params.rtoStatus ? "rto" : "delivered",
+    comment: [
+      params.codRemittanceStatus ? `COD remittance marked "${params.codRemittanceStatus}"` : "",
+      params.codRemittanceReference ? `Ref: ${params.codRemittanceReference}` : "",
+      params.rtoStatus ? `RTO status updated to "${params.rtoStatus}"` : "",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    changed_by: "admin_reconcile",
+  });
+
+  return { success: true, message: "Logistics reconciliation updated." };
+}
+
+/**
+ * Safely dispatches an already-paid CAVENHUSRT order to Shiprocket (idempotent).
+ * Called cleanly from Razorpay payment confirmation and Razorpay server webhooks.
+ */
+export async function dispatchShiprocketForPaidOrder(
+  orderId: string,
+): Promise<ShipmentResponse | null> {
+  const { data: orderRow } = await supabaseAdmin
+    .from("orders")
+    .select(
+      "id, order_number, customer_name, customer_email, customer_phone, payment_method, payment_status, subtotal, discount, shipping_fee, total, items, shipping",
+    )
+    .eq("id", orderId)
+    .maybeSingle();
+
+  if (!orderRow) return null;
+  if (orderRow.payment_status !== "paid" && orderRow.payment_method !== "cod") {
+    return null;
+  }
+
+  const shippingObj =
+    orderRow.shipping && typeof orderRow.shipping === "object"
+      ? (orderRow.shipping as Record<string, unknown>)
+      : {};
+  const pincode = String(shippingObj["pincode"] || shippingObj["zip"] || "").trim();
+  if (!pincode) return null;
+
+  const rawItems = Array.isArray(orderRow.items) ? orderRow.items : [];
+  const mappedItems = rawItems.map((entry) => {
+    const it = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
+    return {
+      productId: String(it["productId"] ?? it["product_id"] ?? it["id"] ?? "item"),
+      name: String(it["name"] || it["title"] || "CAVENHUSRT Tee"),
+      size: typeof it["size"] === "string" ? it["size"] : undefined,
+      color: typeof it["color"] === "string" ? it["color"] : undefined,
+      qty: Math.max(1, Number(it["qty"] ?? it["quantity"] ?? 1) || 1),
+      price: Math.max(0, Number(it["price"] ?? 0) || 0),
+    };
+  });
+
+  if (mappedItems.length === 0) return null;
+
+  const isCod = (orderRow.payment_method || "").toLowerCase() === "cod";
+
+  return createShiprocketShipment({
+    orderId: orderRow.id,
+    orderNumber: orderRow.order_number || orderRow.id,
+    customerName: orderRow.customer_name || String(shippingObj["fullName"] || "Customer"),
+    customerEmail: orderRow.customer_email || String(shippingObj["email"] || ""),
+    customerPhone: orderRow.customer_phone || String(shippingObj["phone"] || ""),
+    shippingAddress: {
+      line1: String(shippingObj["address"] || shippingObj["line1"] || ""),
+      city: String(shippingObj["city"] || ""),
+      state: String(shippingObj["state"] || ""),
+      pincode,
+    },
+    items: mappedItems,
+    paymentMode: isCod ? "cod" : "prepaid",
+    subTotal: Number(orderRow.total || orderRow.subtotal || 0),
+    ...(isCod ? { codAmount: Number(orderRow.total || 0) } : {}),
+    shippingCharge: Number(orderRow.shipping_fee || 0),
+    discount: Number(orderRow.discount || 0),
+    assignAwbImmediately: true,
+  });
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -2316,6 +3364,7 @@ async function insertDeduplicatedTrackingEvents(params: {
     status: string;
     location: string | null;
     details: string | null;
+    courierScanCode?: string | null;
     eventTime: string;
     rawEvent: Json;
   }>;
@@ -2343,6 +3392,7 @@ async function insertDeduplicatedTrackingEvents(params: {
       status: r.status,
       location: r.location,
       details: r.details,
+      courier_scan_code: r.courierScanCode ?? null,
       event_time: r.eventTime,
       raw_event: r.rawEvent,
     }));
@@ -2470,6 +3520,8 @@ export async function processShiprocketWebhook(
       provider: "shiprocket",
       event_type: rawStatus,
       awb_number: awb || null,
+      shipment_id: srShipmentId || null,
+      received_at: new Date().toISOString(),
       payload: payload as Json,
       processed: false,
     });
@@ -2492,6 +3544,9 @@ export async function processShiprocketWebhook(
     });
 
     const mapped = mapShiprocketStatus(rawStatus);
+    const statusId = parseNumericStatusId(
+      payload["current_status_id"] ?? payload["shipment_status_id"],
+    );
 
     if (!targetOrderId) {
       await supabaseAdmin
@@ -2515,6 +3570,57 @@ export async function processShiprocketWebhook(
     }
 
     const nowIso = new Date().toISOString();
+    const webhookEntries =
+      scans.length > 0
+        ? scans.map((sc) => {
+            const dt = sc["date"] || sc["timestamp"] || timestampStr;
+            const parsedDt = dt ? new Date(String(dt)) : new Date();
+            const evIso = Number.isNaN(parsedDt.getTime()) ? nowIso : parsedDt.toISOString();
+            return {
+              status: cleanScalarField(sc["sr-status-label"] ?? sc["status"]) || mapped.label,
+              location: cleanScalarField(sc["location"]) || null,
+              details: cleanScalarField(sc["activity"] ?? sc["details"]) || null,
+              courierScanCode: cleanScalarField(sc["sr-status"] ?? sc["sr-status-id"]) || null,
+              eventTime: evIso,
+              rawEvent: sc as unknown as Json,
+            };
+          })
+        : [
+            {
+              status: rawStatus,
+              location:
+                cleanScalarField(payload["location"] ?? payload["current_status_location"]) || null,
+              details:
+                cleanScalarField(payload["activity"] ?? payload["description"]) ||
+                `Shiprocket update: ${rawStatus}`,
+              courierScanCode: cleanScalarField(payload["current_status_id"]) || null,
+              eventTime: safeIsoTimestamp(timestampStr) || nowIso,
+              rawEvent: payload as Json,
+            },
+          ];
+
+    webhookEntries.sort(
+      (a, b) => new Date(b.eventTime).getTime() - new Date(a.eventTime).getTime(),
+    );
+
+    const latestWebhookEntry = webhookEntries[0];
+    const currentLocation =
+      latestWebhookEntry?.location ||
+      cleanScalarField(payload["current_location"] ?? payload["location"]) ||
+      null;
+    const origin = cleanScalarField(payload["origin"]) || null;
+    const destination = cleanScalarField(payload["destination"]) || null;
+    const pickupDate =
+      safeIsoTimestamp(payload["pickup_date"]) ||
+      (mapped.stage === "shipped" ? latestWebhookEntry?.eventTime || nowIso : null);
+    const deliveredDate =
+      safeIsoTimestamp(payload["delivered_date"]) ||
+      (mapped.stage === "delivered" ? latestWebhookEntry?.eventTime || nowIso : null);
+    const latestClassified = classifyCourierScanMilestone(
+      latestWebhookEntry?.status || rawStatus,
+      latestWebhookEntry?.details || null,
+    );
+    const isException = latestClassified.isException && latestClassified.category === "exception";
 
     if (targetShipment?.id) {
       await supabaseAdmin
@@ -2522,12 +3628,29 @@ export async function processShiprocketWebhook(
         .update({
           status: mapped.shipmentStatus,
           shipment_status: mapped.shipmentStatus,
+          ...(statusId !== null ? { shipment_status_id: statusId } : {}),
           ...(awb ? { awb_code: awb, awb_number: awb } : {}),
           ...(srShipmentId ? { shiprocket_shipment_id: srShipmentId } : {}),
           ...(srOrderId ? { shiprocket_order_id: srOrderId } : {}),
           ...(courierName ? { courier_name: courierName, courier_partner: courierName } : {}),
           ...(etd ? { estimated_delivery: etd } : {}),
           ...(safeTrackingUrl ? { tracking_url: safeTrackingUrl } : {}),
+          ...(origin ? { shiprocket_origin: origin } : {}),
+          ...(destination ? { shiprocket_destination: destination } : {}),
+          ...(currentLocation ? { current_tracking_location: currentLocation } : {}),
+          ...(pickupDate ? { pickup_date: pickupDate } : {}),
+          ...(deliveredDate
+            ? { delivered_date: deliveredDate, actual_delivery_date: deliveredDate }
+            : {}),
+          ...(isException
+            ? {
+                ndr_status: latestClassified.key,
+                ndr_reason: (latestWebhookEntry?.details || latestClassified.label).slice(0, 400),
+              }
+            : mapped.stage === "delivered"
+              ? { ndr_status: null, ndr_reason: null }
+              : {}),
+          last_tracking_synced_at: nowIso,
           ...(mapped.stage === "cancelled" ? { cancelled_at: nowIso } : {}),
           updated_at: nowIso,
         })
@@ -2542,48 +3665,16 @@ export async function processShiprocketWebhook(
       clientOrderNumber ||
       srOrderId;
 
-    if (scans.length > 0) {
-      const entries = scans.map((sc) => {
-        const dt = sc["date"] || sc["timestamp"] || timestampStr;
-        const parsedDt = dt ? new Date(String(dt)) : new Date();
-        const evIso = Number.isNaN(parsedDt.getTime()) ? nowIso : parsedDt.toISOString();
-        return {
-          status: cleanScalarField(sc["sr-status-label"] ?? sc["status"]) || mapped.label,
-          location: cleanScalarField(sc["location"]) || null,
-          details: cleanScalarField(sc["activity"] ?? sc["details"]) || null,
-          eventTime: evIso,
-          rawEvent: sc as unknown as Json,
-        };
-      });
-      await insertDeduplicatedTrackingEvents({
-        shipmentId: targetShipment?.id ?? null,
-        orderId: targetOrderId,
-        awbNumber: effectiveAwb,
-        entries,
-      });
-    } else {
-      const parsedDt = timestampStr ? new Date(timestampStr) : new Date();
-      const evIso = Number.isNaN(parsedDt.getTime()) ? nowIso : parsedDt.toISOString();
-      await insertDeduplicatedTrackingEvents({
-        shipmentId: targetShipment?.id ?? null,
-        orderId: targetOrderId,
-        awbNumber: effectiveAwb,
-        entries: [
-          {
-            status: rawStatus,
-            location:
-              cleanScalarField(payload["location"] ?? payload["current_status_location"]) || null,
-            details: cleanScalarField(payload["activity"]) || `Shiprocket update: ${rawStatus}`,
-            eventTime: evIso,
-            rawEvent: payload as Json,
-          },
-        ],
-      });
-    }
+    await insertDeduplicatedTrackingEvents({
+      shipmentId: targetShipment?.id ?? null,
+      orderId: targetOrderId,
+      awbNumber: effectiveAwb,
+      entries: webhookEntries,
+    });
 
     const { data: orderRow } = await supabaseAdmin
       .from("orders")
-      .select("status, payment_method, payment_status")
+      .select("order_number, status, payment_method, payment_status, courier_name, courier_partner")
       .eq("id", targetOrderId)
       .maybeSingle();
 
@@ -2606,17 +3697,31 @@ export async function processShiprocketWebhook(
         ...(courierName ? { courierName } : {}),
         ...(safeTrackingUrl ? { trackingUrl: safeTrackingUrl } : {}),
         trackingData: payload as Json,
+        lastTrackingSyncedAt: nowIso,
         ...(nextOrderStatus ? { orderStatus: nextOrderStatus } : {}),
-        ...(isDelivered ? { deliveredAt: nowIso } : {}),
+        ...(isDelivered ? { deliveredAt: deliveredDate || nowIso } : {}),
         markCodPaid,
       });
 
       await supabaseAdmin.from("order_status_history").insert({
         order_id: targetOrderId,
         status: nextOrderStatus || currentStage,
-        comment: `Shiprocket webhook: ${rawStatus || mapped.label}${effectiveAwb ? ` (Ref ${effectiveAwb})` : ""}${markCodPaid ? " · COD settled as Paid" : ""}.`,
+        comment: `Shiprocket webhook: ${rawStatus || mapped.label}${effectiveAwb ? ` (Ref ${effectiveAwb})` : ""}${currentLocation ? ` · ${currentLocation}` : ""}${markCodPaid ? " · COD settled as Paid" : ""}.`,
         changed_by: "webhook_shiprocket",
       });
+
+      const notifKey = resolveNotificationKeyFromMilestone(latestClassified.key, mapped.stage);
+      if (notifKey && orderRow.order_number) {
+        await emitTrackingMilestoneNotification({
+          orderId: targetOrderId,
+          orderNumber: orderRow.order_number,
+          eventKey: notifKey,
+          courierName: courierName || orderRow.courier_name || orderRow.courier_partner,
+          awbCode: effectiveAwb,
+          location: currentLocation,
+          trackingUrl: safeTrackingUrl,
+        });
+      }
     }
 
     await supabaseAdmin
@@ -2771,6 +3876,76 @@ export async function handleShiprocketWebhookHttpRequest(request: Request): Prom
 
     return new Response(
       JSON.stringify({ ok: false, error: "Failed to process shipping webhook update." }),
+      { status: 500, headers: jsonHeaders },
+    );
+  }
+}
+
+/**
+ * Scheduled backup sync HTTP handler for `GET`/`POST /api/cron/sync-tracking`.
+ * Authenticates via timing-safe comparison against `CRON_SECRET`, syncs open shipments
+ * via Shiprocket Tracking APIs, and fails closed if CRON_SECRET is unconfigured.
+ */
+export async function handleCronSyncTrackingHttpRequest(request: Request): Promise<Response> {
+  const jsonHeaders = {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+  };
+
+  if (request.method !== "GET" && request.method !== "POST") {
+    return new Response(JSON.stringify({ ok: false, error: "Method not allowed." }), {
+      status: 405,
+      headers: { ...jsonHeaders, Allow: "GET, POST" },
+    });
+  }
+
+  const configuredSecret = cleanEnvValue(process.env["CRON_SECRET"]);
+  if (!configuredSecret) {
+    return new Response(
+      JSON.stringify({ ok: false, error: "CRON_SECRET is not configured on this environment." }),
+      { status: 401, headers: jsonHeaders },
+    );
+  }
+
+  const authHeader = request.headers.get("authorization") || "";
+  const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
+  const headerToken = bearerToken || (request.headers.get("x-cron-secret") || "").trim();
+
+  let authorized = false;
+  if (headerToken) {
+    try {
+      const expectedBuf = Buffer.from(configuredSecret, "utf8");
+      const providedBuf = Buffer.from(headerToken, "utf8");
+      authorized =
+        expectedBuf.length === providedBuf.length && timingSafeEqual(expectedBuf, providedBuf);
+    } catch {
+      authorized = false;
+    }
+  }
+
+  if (!authorized) {
+    return new Response(JSON.stringify({ ok: false, error: "Unauthorized cron trigger." }), {
+      status: 401,
+      headers: jsonHeaders,
+    });
+  }
+
+  try {
+    const summary = await syncActiveShiprocketShipmentsBatch({ limit: 35 });
+    return new Response(JSON.stringify({ ok: true, ...summary }), {
+      status: 200,
+      headers: jsonHeaders,
+    });
+  } catch (error) {
+    await logStructuredServerError({
+      source: "shipping",
+      action: "cron_sync_tracking",
+      error,
+    });
+    return new Response(
+      JSON.stringify({ ok: false, error: "Failed to synchronize active shipments." }),
       { status: 500, headers: jsonHeaders },
     );
   }

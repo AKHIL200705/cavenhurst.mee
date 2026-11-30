@@ -1541,7 +1541,7 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
           price: number;
         }>) || [];
 
-      await createShiprocketShipment({
+      const shipmentRes = await createShiprocketShipment({
         orderId: order.id,
         orderNumber: order.order_number || `CVH-${order.id.slice(0, 8)}`,
         userId: order.user_id || verifiedUserId || undefined,
@@ -1571,19 +1571,6 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
           INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
           VALUES (${order.id}::uuid, 'confirmed', 'Payment captured and order confirmed via Razorpay', 'razorpay')
         `.catch(() => {});
-
-        if (order.user_id) {
-          await sql`
-            INSERT INTO public.notifications (customer_auth_uid, title, message, type, link)
-            VALUES (
-              ${order.user_id},
-              'Payment Confirmed',
-              ${`Your payment for order #${order.order_number || order.id.slice(0, 8)} has been verified. We are preparing your shipment.`},
-              'order',
-              '/account'
-            )
-          `.catch(() => {});
-        }
       } else {
         await supabaseAdmin.from("order_status_history").insert({
           order_id: order.id,
@@ -1591,21 +1578,26 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
           comment: "Payment captured and order confirmed via Razorpay",
           changed_by: "razorpay",
         });
-
-        if (order.user_id) {
-          try {
-            await supabaseAdmin.from("notifications").insert({
-              customer_auth_uid: order.user_id,
-              title: "Payment Confirmed",
-              message: `Your payment for order #${order.order_number || order.id.slice(0, 8)} has been verified. We are preparing your shipment.`,
-              type: "order",
-              link: "/account",
-            });
-          } catch (notifErr) {
-            console.warn("[Notification] Could not insert:", notifErr);
-          }
-        }
       }
+
+      if (!shipmentRes.success && shipmentRes.error) {
+        await logStructuredServerError({
+          source: "shipping",
+          action: "verify_payment_shiprocket_dispatch",
+          targetType: "order",
+          targetId: order.id,
+          error: shipmentRes.error,
+        });
+      }
+
+      return {
+        success: true,
+        orderNumber: verification.orderNumber || data.orderId,
+        awbNumber: shipmentRes.awbCode || shipmentRes.awbNumber,
+        courierPartner: shipmentRes.courierName || shipmentRes.courierPartner,
+        trackingUrl: shipmentRes.trackingUrl,
+        shipmentId: shipmentRes.shipmentId,
+      };
     }
 
     return {

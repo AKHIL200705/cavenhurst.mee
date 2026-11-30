@@ -9,10 +9,16 @@ import {
   createShiprocketShipment,
   cancelShiprocketShipment,
   assignShiprocketAwb,
+  reassignShiprocketAwb,
+  checkShiprocketServiceability,
   generateShiprocketLabel,
   scheduleShiprocketPickup,
   generateShiprocketManifest,
   trackShiprocketShipment,
+  syncActiveShiprocketShipmentsBatch,
+  fetchShiprocketNdrList,
+  submitShiprocketNdrAction,
+  updateCodRemittanceAndRtoState,
 } from "./shiprocket";
 import {
   releaseOrderInventoryReservations,
@@ -3101,7 +3107,146 @@ export const refreshAdminTrackingServerFn = createServerFn({ method: "POST" })
   .validator((params: AdminAuthParams & { query: string }) => params)
   .handler(async ({ data }) => {
     await verifyAdminSession(data.authToken);
-    return await trackShiprocketShipment(data.query);
+    return await trackShiprocketShipment(data.query, { forceSync: true });
+  });
+
+export const getAdminCourierOptionsServerFn = createServerFn({ method: "POST" })
+  .validator(
+    (
+      params: AdminAuthParams & {
+        deliveryPincode: string;
+        paymentMode: "prepaid" | "cod";
+        weightGrams?: number | undefined;
+      },
+    ) => params,
+  )
+  .handler(async ({ data }) => {
+    await verifyAdminSession(data.authToken);
+    return await checkShiprocketServiceability({
+      deliveryPincode: data.deliveryPincode,
+      paymentMode: data.paymentMode,
+      weightGrams: data.weightGrams,
+    });
+  });
+
+export const reassignAdminCourierServerFn = createServerFn({ method: "POST" })
+  .validator(
+    (
+      params: AdminAuthParams & {
+        orderId?: string | undefined;
+        shipmentId?: string | undefined;
+        courierCompanyId: number;
+      },
+    ) => params,
+  )
+  .handler(async ({ data }) => {
+    const admin = await verifyAdminSession(data.authToken);
+    const res = await reassignShiprocketAwb({
+      orderId: data.orderId,
+      shipmentId: data.shipmentId,
+      courierCompanyId: data.courierCompanyId,
+    });
+    if (!res.success) {
+      throw new Error(res.error || "Courier reassignment failed");
+    }
+    await recordAdminAuditLog(
+      admin,
+      "shipment_reassign_courier",
+      "shipment",
+      data.orderId || data.shipmentId || "",
+      {
+        awb: res.awbCode,
+        courier: res.courierName,
+        courierCompanyId: data.courierCompanyId,
+      },
+    );
+    return res;
+  });
+
+export const syncAllAdminShipmentsTrackingServerFn = createServerFn({ method: "POST" })
+  .validator((params: AdminAuthParams & { limit?: number | undefined }) => params)
+  .handler(async ({ data }) => {
+    const admin = await verifyAdminSession(data.authToken);
+    const res = await syncActiveShiprocketShipmentsBatch({
+      limit: data.limit || 25,
+      forceSync: true,
+    });
+    await recordAdminAuditLog(admin, "shipment_batch_sync", "shipment", "batch", {
+      syncedCount: res.syncedCount,
+      updatedCount: res.updatedCount,
+      failedCount: res.failedCount,
+    });
+    return res;
+  });
+
+export const getAdminNdrListServerFn = createServerFn({ method: "POST" })
+  .validator((params?: AdminAuthParams | undefined) => params || {})
+  .handler(async ({ data }) => {
+    await verifyAdminSession(data.authToken);
+    return await fetchShiprocketNdrList();
+  });
+
+export const handleAdminNdrActionServerFn = createServerFn({ method: "POST" })
+  .validator(
+    (
+      params: AdminAuthParams & {
+        orderId?: string | undefined;
+        shipmentId?: string | undefined;
+        awb?: string | undefined;
+        action: "re-attempt" | "return";
+        comments?: string | undefined;
+        nextDeliveryDate?: string | undefined;
+      },
+    ) => params,
+  )
+  .handler(async ({ data }) => {
+    const admin = await verifyAdminSession(data.authToken);
+    const res = await submitShiprocketNdrAction({
+      orderId: data.orderId,
+      shipmentId: data.shipmentId,
+      awb: data.awb,
+      action: data.action,
+      comments: data.comments,
+      nextDeliveryDate: data.nextDeliveryDate,
+    });
+    if (!res.success) {
+      throw new Error(res.message);
+    }
+    await recordAdminAuditLog(
+      admin,
+      "shipment_ndr_action",
+      "shipment",
+      data.orderId || data.shipmentId || data.awb || "",
+      { action: data.action, comments: data.comments },
+    );
+    return res;
+  });
+
+export const updateAdminCodRemittanceServerFn = createServerFn({ method: "POST" })
+  .validator(
+    (
+      params: AdminAuthParams & {
+        orderId: string;
+        codRemittanceStatus?: "pending" | "remitted" | "disputed" | undefined;
+        codRemittanceReference?: string | undefined;
+        rtoStatus?: "rto_initiated" | "rto_in_transit" | "rto_delivered" | undefined;
+      },
+    ) => params,
+  )
+  .handler(async ({ data }) => {
+    const admin = await verifyAdminSession(data.authToken);
+    const res = await updateCodRemittanceAndRtoState({
+      orderId: data.orderId,
+      codRemittanceStatus: data.codRemittanceStatus,
+      codRemittanceReference: data.codRemittanceReference,
+      rtoStatus: data.rtoStatus,
+    });
+    await recordAdminAuditLog(admin, "shipment_cod_rto_reconcile", "order", data.orderId, {
+      codRemittanceStatus: data.codRemittanceStatus,
+      codRemittanceReference: data.codRemittanceReference,
+      rtoStatus: data.rtoStatus,
+    });
+    return res;
   });
 
 // -----------------------------------------------------------------------------
