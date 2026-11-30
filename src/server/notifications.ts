@@ -165,10 +165,10 @@ export async function notifyOrderShippingMilestone(
         (await resolveCustomerRecordId(customerAuthUid || orderCtx?.user_id, customerEmail)),
     );
 
-    const trackTarget = (input.awbCode || orderNumber || "").trim();
+    const trackTarget = (orderNumber || input.awbCode || "").trim();
     const link = trackTarget
-      ? `/track-order?order=${encodeURIComponent(trackTarget)}`
-      : "/track-order";
+      ? `/account/orders?order=${encodeURIComponent(trackTarget)}`
+      : "/account/orders";
 
     let inserted = false;
     let deduplicated = false;
@@ -194,7 +194,7 @@ export async function notifyOrderShippingMilestone(
             ${cleanEventKey},
             ${input.title.slice(0, 200)},
             ${input.message.slice(0, 1000)},
-            ${"order_tracking"},
+            ${"shipment"},
             ${link},
             false
           )
@@ -222,7 +222,7 @@ export async function notifyOrderShippingMilestone(
         event_key: cleanEventKey,
         title: input.title.slice(0, 200),
         message: input.message.slice(0, 1000),
-        type: "order_tracking",
+        type: "shipment",
         link,
         is_read: false,
       });
@@ -266,8 +266,8 @@ export async function notifyOrderShippingMilestone(
       if (serviceId && templateId && publicKey) {
         try {
           const trackUrlFull = trackTarget
-            ? `https://www.cavenhusrt.in/track-order?order=${encodeURIComponent(trackTarget)}`
-            : "https://www.cavenhusrt.in/track-order";
+            ? `https://www.cavenhusrt.in/account/orders?order=${encodeURIComponent(trackTarget)}`
+            : "https://www.cavenhusrt.in/account/orders";
 
           const emailRes = await fetch("https://api.emailjs.com/api/v1.0/email/send", {
             method: "POST",

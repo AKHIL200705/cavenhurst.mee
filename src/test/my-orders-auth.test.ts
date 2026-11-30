@@ -268,4 +268,82 @@ describe("My Orders server authentication & customer isolation (Scenario 17)", (
     expect(list[0]?.order_number).toBe("CVH-20261115-HIST");
     expect(list[0]?.items[0]?.price).toBe(1499);
   });
+
+  it("matches legacy orders linked by customerUuid in user_id when signed in via Google provider UID (REST & detail defense)", async () => {
+    const custUuid = "87d005b5-99d4-4361-abb0-b9f71d84597c";
+    const legacyGoogleUserOrder = {
+      id: "44444444-4444-4444-8444-444444444444",
+      user_id: custUuid,
+      customer_id: null,
+      order_number: "CVH-20261115-A101",
+      status: "confirmed",
+      payment_method: "online",
+      payment_status: "paid",
+      subtotal: 1999,
+      discount: 0,
+      shipping_fee: 0,
+      taxes: 0,
+      total: 1999,
+      items: [{ name: "Heritage Polo", size: "M", color: "Jet Black", qty: 1, price: 1999 }],
+      shipping: { name: "Akhil", city: "Hyderabad", state: "Telangana", pin: "500081" },
+      created_at: "2026-11-15T10:00:00.000Z",
+    };
+
+    const capturedOr: string[] = [];
+    const restClient = {
+      from: (table: string) => ({
+        select: () => {
+          if (table === "orders") {
+            return {
+              or: (expr: string) => {
+                capturedOr.push(expr);
+                return {
+                  order: async () => ({ data: [legacyGoogleUserOrder], error: null }),
+                };
+              },
+              eq: () => ({
+                or: (expr: string) => {
+                  capturedOr.push(expr);
+                  return {
+                    maybeSingle: async () => ({ data: legacyGoogleUserOrder, error: null }),
+                  };
+                },
+              }),
+            };
+          }
+          return {
+            eq: () => ({
+              order: () => ({
+                limit: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+                then: (cb: (res: { data: unknown[]; error: null }) => unknown) =>
+                  Promise.resolve(cb({ data: [], error: null })),
+              }),
+              limit: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+              then: (cb: (res: { data: unknown[]; error: null }) => unknown) =>
+                Promise.resolve(cb({ data: [], error: null })),
+            }),
+          };
+        },
+      }),
+    };
+
+    const list = await listAuthenticatedCustomerOrders(
+      { id: "105574256507676507795", customerUuid: custUuid },
+      { getDb: () => null, supabaseAdmin: restClient as never },
+    );
+    expect(list).toHaveLength(1);
+    expect(list[0]?.order_number).toBe("CVH-20261115-A101");
+    expect(capturedOr[0]).toContain(`user_id.eq."${custUuid}"`);
+
+    const detail = await fetchAuthenticatedCustomerOrderDetails(
+      { id: "105574256507676507795", customerUuid: custUuid },
+      { orderId: "CVH-20261115-A101", syncTracking: false },
+      {
+        getDb: () => null,
+        supabaseAdmin: restClient as never,
+        isShiprocketConfigured: () => false,
+      },
+    );
+    expect(detail.order.order_number).toBe("CVH-20261115-A101");
+  });
 });

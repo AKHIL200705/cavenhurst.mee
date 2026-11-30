@@ -5,10 +5,13 @@ import { Button } from "@/components/ui/button";
 import { WingMark } from "@/components/site/Logo";
 import { meta } from "@/components/site/InfoPage";
 import { useAuth } from "@/lib/auth";
-import { customerFirstName } from "@/lib/welcome";
+import { customerFirstName, parseReturnToTarget } from "@/lib/welcome";
 import { markWelcomeShown, resetWelcomeShown } from "@/routes/__root";
 
 export const Route = createFileRoute("/welcome")({
+  validateSearch: (search: Record<string, unknown>): { returnTo?: string | undefined } => ({
+    returnTo: typeof search["returnTo"] === "string" ? search["returnTo"] : undefined,
+  }),
   head: () =>
     meta(
       "Welcome to CAVENHUSRT",
@@ -31,6 +34,7 @@ function useWelcomeOnScreen() {
 function Welcome() {
   const { user, completeWelcome } = useAuth();
   const navigate = useNavigate();
+  const search = Route.useSearch();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const firstName = customerFirstName(user?.user_metadata ?? {});
@@ -54,7 +58,12 @@ function Welcome() {
             setError("");
             try {
               await completeWelcome();
-              await navigate({ to: "/", replace: true });
+              const navTarget = parseReturnToTarget(search.returnTo);
+              await navigate({
+                to: navTarget.to,
+                ...(navTarget.search ? { search: navTarget.search } : {}),
+                replace: true,
+              });
             } catch {
               setError("We couldn’t save your welcome. Please try again.");
             } finally {

@@ -15,6 +15,36 @@ export function isAccountGatedRoute(path: string): boolean {
   return ACCOUNT_GATED_ROUTES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
+/**
+ * Accepts only same-origin relative paths and blocks redirect loops or open redirects.
+ */
+export function sanitizeReturnTo(raw?: string | null): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return null;
+  const pathname = (trimmed.split("?")[0] || trimmed).split("#")[0] || trimmed;
+  if (pathname === "/login" || pathname === "/welcome" || pathname === "/complete-profile") {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Splits a sanitized internal path + query string into TanStack Router navigation props.
+ */
+export function parseReturnToTarget(raw?: string | null): {
+  to: string;
+  search?: Record<string, string>;
+} {
+  const safe = sanitizeReturnTo(raw);
+  if (!safe) return { to: "/" };
+  const [pathname, queryPart] = safe.split("?");
+  const cleanTo = (pathname || "/").split("#")[0] || "/";
+  if (!queryPart) return { to: cleanTo };
+  const params = Object.fromEntries(new URLSearchParams(queryPart.split("#")[0] || "").entries());
+  return Object.keys(params).length > 0 ? { to: cleanTo, search: params } : { to: cleanTo };
+}
+
 export function accountDestination(
   signedIn: boolean,
   welcomeSeen: boolean,

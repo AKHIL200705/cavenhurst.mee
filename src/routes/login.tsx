@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { WingMark } from "@/components/site/Logo";
 import { meta } from "@/components/site/InfoPage";
 import { cn } from "@/lib/utils";
+import { parseReturnToTarget, sanitizeReturnTo } from "@/lib/welcome";
 import { useAuth } from "@/lib/auth";
 import {
   verifyGoogleAuthServerFn,
@@ -165,7 +166,7 @@ function Login() {
       if (typeof window !== "undefined") {
         window.sessionStorage.removeItem("cavenhusrt_google_return_to");
       }
-      const targetReturnTo = returnTo || savedReturnTo;
+      const targetReturnTo = sanitizeReturnTo(returnTo || savedReturnTo);
 
       if (isAdmin) {
         await navigate({ to: "/admin" });
@@ -175,10 +176,14 @@ function Login() {
       if (!isCompleted) {
         await navigate({
           to: "/complete-profile",
-          search: { returnTo: targetReturnTo },
+          search: { returnTo: targetReturnTo || undefined },
         });
       } else {
-        await navigate({ to: targetReturnTo || "/" });
+        const navTarget = parseReturnToTarget(targetReturnTo);
+        await navigate({
+          to: navTarget.to,
+          ...(navTarget.search ? { search: navTarget.search } : {}),
+        });
       }
     },
     [navigate, refreshProfile, returnTo],

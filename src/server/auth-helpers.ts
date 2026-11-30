@@ -585,12 +585,14 @@ async function lookupCustomerUuid(
   email?: string | null,
 ): Promise<string | undefined> {
   const cleanEmail = email?.toLowerCase().trim() || null;
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(authUid);
   const sql = getDb();
   if (sql) {
     try {
       const [cust] = await sql<{ id: string }[]>`
         SELECT id FROM public.customers
         WHERE auth_provider_uid = ${authUid}
+           OR (${isUuid ? sql`id = ${authUid}::uuid` : sql`false`})
            OR (${cleanEmail ? sql`email IS NOT NULL AND lower(email) = ${cleanEmail}` : sql`false`})
         LIMIT 1
       `;
@@ -608,11 +610,20 @@ async function lookupCustomerUuid(
 
   if (cust?.id) return cust.id;
 
+  if (isUuid) {
+    const { data: custById } = await supabaseAdmin
+      .from("customers")
+      .select("id")
+      .eq("id", authUid)
+      .maybeSingle();
+    if (custById?.id) return custById.id;
+  }
+
   if (cleanEmail) {
     const { data: custByEmail } = await supabaseAdmin
       .from("customers")
       .select("id")
-      .eq("email", cleanEmail)
+      .ilike("email", cleanEmail)
       .maybeSingle();
     if (custByEmail?.id) return custByEmail.id;
   }

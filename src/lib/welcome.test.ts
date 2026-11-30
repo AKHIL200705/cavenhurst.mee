@@ -3,7 +3,9 @@ import {
   accountDestination,
   customerFirstName,
   gateNeedsRedirect,
+  parseReturnToTarget,
   persistWelcome,
+  sanitizeReturnTo,
   type GateState,
 } from "./welcome";
 
@@ -103,5 +105,19 @@ describe("Account welcome rules", () => {
         }),
       ),
     ).toBe(false);
+  });
+
+  it("redirects logged-out /account/orders visitors to /login with returnTo and parses safe return targets", () => {
+    expect(accountDestination(false, false, true, "/account/orders")).toBe(
+      "/login?returnTo=%2Faccount%2Forders",
+    );
+    expect(sanitizeReturnTo("/account/orders?order=CAV-101")).toBe("/account/orders?order=CAV-101");
+    expect(sanitizeReturnTo("//evil.example.com")).toBeNull();
+    expect(sanitizeReturnTo("https://evil.example.com")).toBeNull();
+    expect(sanitizeReturnTo("/login")).toBeNull();
+    expect(parseReturnToTarget("/account/orders?order=CAV-101")).toEqual({
+      to: "/account/orders",
+      search: { order: "CAV-101" },
+    });
   });
 });

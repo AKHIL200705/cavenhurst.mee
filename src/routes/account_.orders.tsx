@@ -32,6 +32,10 @@ function AccountOrdersPage() {
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [realtimeTick, setRealtimeTick] = useState(0);
 
+  const returnTarget = search.order
+    ? `/account/orders?order=${encodeURIComponent(search.order)}`
+    : "/account/orders";
+
   useEffect(() => {
     if (ready && !user) {
       let active = true;
@@ -39,20 +43,26 @@ function AccountOrdersPage() {
         if (!active) return;
         setOrders(null);
         setOrdersError(null);
-        void navigate({ to: "/login", replace: true });
+        void navigate({ to: "/login", search: { returnTo: returnTarget }, replace: true });
       });
       return () => {
         active = false;
       };
     }
     return undefined;
-  }, [ready, user, navigate]);
+  }, [ready, user, navigate, returnTarget]);
 
   const loadOrders = useCallback(async () => {
-    if (!user || !sessionToken) return;
+    if (!user) {
+      setOrders(null);
+      setOrdersError(null);
+      return;
+    }
     try {
       setOrdersError(null);
-      const list = await getCustomerOrdersServerFn({ data: { authToken: sessionToken } });
+      const list = await getCustomerOrdersServerFn({
+        data: { authToken: sessionToken || undefined },
+      });
       setOrders((list || []) as CustomerOrderSummaryDTO[]);
     } catch (err) {
       const msg =
@@ -61,12 +71,12 @@ function AccountOrdersPage() {
         setOrders(null);
         setOrdersError(null);
         await signOut();
-        void navigate({ to: "/login", replace: true });
+        void navigate({ to: "/login", search: { returnTo: returnTarget }, replace: true });
         return;
       }
       setOrdersError(msg);
     }
-  }, [user, sessionToken, signOut, navigate]);
+  }, [user, sessionToken, signOut, navigate, returnTarget]);
 
   useEffect(() => {
     let active = true;
@@ -91,7 +101,7 @@ function AccountOrdersPage() {
     onSessionExpired: () => {
       setOrders(null);
       setOrdersError(null);
-      void navigate({ to: "/login", replace: true });
+      void navigate({ to: "/login", search: { returnTo: returnTarget }, replace: true });
     },
   });
 

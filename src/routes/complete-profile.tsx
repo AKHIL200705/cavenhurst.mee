@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { WingMark } from "@/components/site/Logo";
 import { meta } from "@/components/site/InfoPage";
 import { useAuth } from "@/lib/auth";
+import { parseReturnToTarget } from "@/lib/welcome";
 import { completeCustomerProfileServerFn } from "@/server/customers";
 import { toast } from "sonner";
 
@@ -102,8 +103,12 @@ function CompleteProfilePage() {
         setSuccess(true);
         toast.success("Profile completed successfully. Welcome to CAVENHUSRT.");
         await refreshProfile();
-        const destination = search.returnTo || "/";
-        void navigate({ to: destination, replace: true });
+        const navTarget = parseReturnToTarget(search.returnTo);
+        void navigate({
+          to: navTarget.to,
+          ...(navTarget.search ? { search: navTarget.search } : {}),
+          replace: true,
+        });
       }
     } catch (err) {
       const msg =

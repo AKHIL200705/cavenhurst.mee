@@ -395,7 +395,7 @@ export async function listAuthenticatedCustomerOrders(
           WHERE order_id = o.id
         ) oi ON true
         WHERE o.user_id = ${auth.id}
-           OR (${custUuid ? sql`o.customer_id = ${custUuid}::uuid` : sql`false`})
+           OR (${custUuid ? sql`o.customer_id = ${custUuid}::uuid OR o.user_id = ${custUuid}` : sql`false`})
            OR EXISTS (
              SELECT 1
              FROM public.customers c
@@ -461,6 +461,7 @@ export async function listAuthenticatedCustomerOrders(
   const orClauses: string[] = [];
   if (custUuid) {
     orClauses.push(`customer_id.eq.${postgrestLiteral(custUuid)}`);
+    orClauses.push(`user_id.eq.${postgrestLiteral(custUuid)}`);
   }
   orClauses.push(`user_id.eq.${postgrestLiteral(auth.id)}`);
 
@@ -539,7 +540,7 @@ export async function fetchAuthenticatedCustomerOrderDetails(
         )
           AND (
             o.user_id = ${auth.id}
-            OR (${custUuid ? sql`o.customer_id = ${custUuid}::uuid` : sql`false`})
+            OR (${custUuid ? sql`o.customer_id = ${custUuid}::uuid OR o.user_id = ${custUuid}` : sql`false`})
             OR EXISTS (
               SELECT 1
               FROM public.customers c
@@ -559,7 +560,10 @@ export async function fetchAuthenticatedCustomerOrderDetails(
 
   if (!sql) {
     const orOwnerClauses: string[] = [];
-    if (custUuid) orOwnerClauses.push(`customer_id.eq.${postgrestLiteral(custUuid)}`);
+    if (custUuid) {
+      orOwnerClauses.push(`customer_id.eq.${postgrestLiteral(custUuid)}`);
+      orOwnerClauses.push(`user_id.eq.${postgrestLiteral(custUuid)}`);
+    }
     orOwnerClauses.push(`user_id.eq.${postgrestLiteral(auth.id)}`);
 
     const { data: orderRow } = await adminClient
@@ -576,7 +580,8 @@ export async function fetchAuthenticatedCustomerOrderDetails(
         (orderRow as Record<string, unknown>)["customer_id"],
       );
       const isOwner =
-        ownerUserId === auth.id || (Boolean(custUuid) && ownerCustomerId === custUuid);
+        ownerUserId === auth.id ||
+        (Boolean(custUuid) && (ownerCustomerId === custUuid || ownerUserId === custUuid));
       if (isOwner) {
         rawOrder = orderRow as Record<string, unknown>;
       }

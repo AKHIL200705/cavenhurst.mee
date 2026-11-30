@@ -124,13 +124,25 @@ function Account() {
       setOrdersError(null);
       const checkAdminOnServer = user.isAdmin === undefined || user.isAdmin === null;
       const [addrs, ordsRes, prof, adminCheck] = await Promise.all([
-        getCustomerAddressesServerFn({ data: { authToken: sessionToken || undefined } }),
+        getCustomerAddressesServerFn({ data: { authToken: sessionToken || undefined } }).catch(
+          (err) => {
+            console.warn("[Account] Addresses fetch notice:", err);
+            return [];
+          },
+        ),
         getCustomerOrdersServerFn({ data: { authToken: sessionToken || undefined } })
           .then((rows) => ({ ok: true as const, rows }))
           .catch((err) => ({ ok: false as const, err })),
-        getCustomerProfileServerFn({ data: { authToken: sessionToken || undefined } }),
+        getCustomerProfileServerFn({ data: { authToken: sessionToken || undefined } }).catch(
+          (err) => {
+            console.warn("[Account] Profile fetch notice:", err);
+            return null;
+          },
+        ),
         checkAdminOnServer
-          ? verifyCurrentAdminServerFn({ data: { authToken: sessionToken || undefined } })
+          ? verifyCurrentAdminServerFn({ data: { authToken: sessionToken || undefined } }).catch(
+              () => ({ isAdmin: false }),
+            )
           : Promise.resolve({ isAdmin: Boolean(user.isAdmin) }),
       ]);
       setAddresses((addrs as Address[]) || []);
@@ -159,6 +171,7 @@ function Account() {
       }
     } catch (err) {
       console.error("[Account] Error fetching customer data:", err);
+      setOrdersError((prev) => prev || "Could not load your orders from the database.");
     }
   }, [user, sessionToken, signOut, navigate]);
 
@@ -344,6 +357,7 @@ function Account() {
         </p>
         <Link
           to="/login"
+          search={{ returnTo: "/account" }}
           className="mt-6 inline-block rounded-md bg-primary px-6 py-3 font-bold text-primary-foreground"
         >
           Login / Sign Up

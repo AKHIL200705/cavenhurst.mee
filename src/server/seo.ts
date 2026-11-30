@@ -119,7 +119,6 @@ export async function generateSitemapXml(originOverride?: string): Promise<strin
     { loc: absoluteUrl("/faqs", siteUrl), changefreq: "monthly", priority: "0.6" },
     { loc: absoluteUrl("/shipping-returns", siteUrl), changefreq: "monthly", priority: "0.6" },
     { loc: absoluteUrl("/contact", siteUrl), changefreq: "monthly", priority: "0.6" },
-    { loc: absoluteUrl("/track-order", siteUrl), changefreq: "monthly", priority: "0.5" },
     { loc: absoluteUrl("/privacy", siteUrl), changefreq: "monthly", priority: "0.3" },
     { loc: absoluteUrl("/terms", siteUrl), changefreq: "monthly", priority: "0.3" },
   ];

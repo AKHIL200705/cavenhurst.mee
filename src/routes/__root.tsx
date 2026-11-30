@@ -22,7 +22,12 @@ import { AnnouncementBar, Header } from "@/components/site/Header";
 import { BottomNav, Footer } from "@/components/site/Footer";
 import { Button } from "@/components/ui/button";
 import { PageTransition } from "@/components/ui/page-transition";
-import { accountDestination, gateNeedsRedirect } from "@/lib/welcome";
+import {
+  accountDestination,
+  gateNeedsRedirect,
+  isAccountGatedRoute,
+  sanitizeReturnTo,
+} from "@/lib/welcome";
 
 const LazyToaster = lazy(() =>
   import("@/components/ui/sonner").then((m) => ({ default: m.Toaster })),
@@ -308,14 +313,24 @@ function AuthGate() {
     profileCompleted,
     fullPath,
   );
-  const rawReturnTo =
-    path === "/complete-profile" && profileCompleted && searchStr
-      ? new URLSearchParams(searchStr).get("returnTo")
+  const queryReturnTo =
+    searchStr && (path === "/login" || path === "/complete-profile" || path === "/welcome")
+      ? sanitizeReturnTo(new URLSearchParams(searchStr).get("returnTo"))
       : null;
-  const destination =
-    rawReturnTo && rawReturnTo.startsWith("/") && !rawReturnTo.startsWith("//")
-      ? rawReturnTo
-      : baseDestination;
+  const gatedReturnTo = isAccountGatedRoute(fullPath) ? sanitizeReturnTo(fullPath) : null;
+  const preservedReturnTo = queryReturnTo || gatedReturnTo;
+
+  const destination = !user
+    ? baseDestination
+    : !welcomeSeen
+      ? preservedReturnTo
+        ? `/welcome?returnTo=${encodeURIComponent(preservedReturnTo)}`
+        : baseDestination
+      : !profileCompleted
+        ? preservedReturnTo
+          ? `/complete-profile?returnTo=${encodeURIComponent(preservedReturnTo)}`
+          : baseDestination
+        : queryReturnTo || baseDestination;
   // The welcome flag only describes a welcome screen that is on screen right now.
   if (path !== "/welcome" && welcomeShown) resetWelcomeShown();
   const redirectNeeded =

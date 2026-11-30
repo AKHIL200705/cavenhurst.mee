@@ -10,8 +10,8 @@ export function Footer() {
   const { user, sessionToken } = useAuth();
   return (
     <footer className="cv-auto border-t border-border bg-navy-deep pb-24 lg:pb-0">
-      <div className="mx-auto grid max-w-7xl gap-10 px-4 py-14 md:grid-cols-2 lg:grid-cols-5">
-        <div className="min-w-0 lg:col-span-2">
+      <div className="mx-auto grid max-w-7xl grid-cols-2 gap-10 px-4 py-14 md:grid-cols-3 lg:grid-cols-6">
+        <div className="col-span-2 min-w-0 md:col-span-3 lg:col-span-2">
           <Logo />
           <p className="mt-4 max-w-sm text-sm text-muted-foreground">
             Premium apparel for everyday movement. Modern, versatile and long-lasting wardrobe
@@ -73,9 +73,15 @@ export function Footer() {
           ]}
         />
         <FooterCol
+          title="My Orders"
+          links={[
+            ["/account/orders", "My Orders"],
+            ["/account", "My Account"],
+          ]}
+        />
+        <FooterCol
           title="Support"
           links={[
-            ["/track-order", "Track Order"],
             ["/shipping-returns", "Shipping & Returns"],
             ["/faqs", "FAQs"],
             ["/contact", "Contact Us"],

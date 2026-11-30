@@ -46,8 +46,8 @@ export default function MobileNavSheet({
           )}
           <div className="my-4 h-px bg-border" />
           {[
+            ["/account/orders", "My Orders"],
             ["/about", "About"],
-            ["/track-order", "Track Order"],
             ["/contact", "Contact"],
             ["/faqs", "FAQs"],
           ].map(([to, l]) => (
