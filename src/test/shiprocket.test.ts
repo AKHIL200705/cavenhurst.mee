@@ -292,7 +292,9 @@ describe("Shiprocket integration unit & workflow tests (mocked API)", () => {
     expect(replayRes.awbCode).toBe("AWB998877");
 
     // 3. Fresh COD order creation sets COD payment_method + exact collectable amount and saves IDs
+    // Also confirms mismatched SHIPROCKET_PICKUP_LOCATION="Primary" auto-resolves to registered "Home"
     vi.resetModules();
+    process.env["SHIPROCKET_PICKUP_LOCATION"] = "Primary";
     const spies = mockSupabaseAndDb({
       orderRow: { payment_status: "pending", payment_method: "cod", total: 1099 },
       shipmentRow: null,
@@ -307,7 +309,11 @@ describe("Shiprocket integration unit & workflow tests (mocked API)", () => {
       if (url.endsWith("/settings/company/pickup")) {
         return new Response(
           JSON.stringify({
-            data: { shipping_address: [{ pickup_location: "Primary", pin_code: "521212" }] },
+            data: {
+              shipping_address: [
+                { pickup_location: "Home", pin_code: "521212", is_primary_location: 1 },
+              ],
+            },
           }),
           { status: 200 },
         );
@@ -358,6 +364,7 @@ describe("Shiprocket integration unit & workflow tests (mocked API)", () => {
     expect(codCreated.shiprocketOrderId).toBe("551100");
     expect(codCreated.shiprocketShipmentId).toBe("661100");
     expect(codCreated.awbCode).toBe("SR123456789");
+    expect(capturedAdhocBody?.["pickup_location"]).toBe("Home");
     expect(capturedAdhocBody?.["payment_method"]).toBe("COD");
     expect(capturedAdhocBody?.["sub_total"]).toBe(1099);
     expect(spies.insertedShipments[0]?.["provider"]).toBe("shiprocket");
@@ -521,5 +528,427 @@ describe("Shiprocket integration unit & workflow tests (mocked API)", () => {
     expect(sanitizeCarrierUrl("https://shiprocket.co/tracking/SR12345")).toBe(
       "https://shiprocket.co/tracking/SR12345",
     );
+  });
+});
+
+describe("/api/webhooks/shipping-updates HTTP endpoint (valid, invalid & duplicate)", () => {
+  const originalEnv = { ...process.env };
+
+  function createStatefulWebhookDb(opts?: {
+    failWebhookInsert?: boolean;
+    forceUniqueErr?: boolean;
+  }) {
+    const webhookEvents = new Map<string, Record<string, unknown>>();
+    const shipments: Array<Record<string, unknown>> = [
+      {
+        id: "ship-row-1",
+        order_id: "ord-row-1",
+        order_number: "CVH-20261130-T001",
+        awb_code: "SR-AWB-777",
+        awb_number: "SR-AWB-777",
+        shiprocket_shipment_id: "88990011",
+        shiprocket_order_id: "44556677",
+        status: "created",
+        shipment_status: "created",
+      },
+      {
+        id: "ship-row-2",
+        order_id: "ord-row-2",
+        order_number: "CVH-20261130-T002",
+        awb_code: null,
+        awb_number: null,
+        shiprocket_shipment_id: "99001122",
+        shiprocket_order_id: "55667788",
+        status: "created",
+        shipment_status: "created",
+      },
+    ];
+    const orders: Array<Record<string, unknown>> = [
+      {
+        id: "ord-row-1",
+        order_number: "CVH-20261130-T001",
+        status: "confirmed",
+        shipment_status: "created",
+        payment_method: "cod",
+        payment_status: "pending",
+        customer_name: "Private Customer",
+        customer_email: "private@example.com",
+        customer_phone: "9999999999",
+      },
+      {
+        id: "ord-row-2",
+        order_number: "CVH-20261130-T002",
+        status: "confirmed",
+        shipment_status: "created",
+        payment_method: "online",
+        payment_status: "paid",
+        customer_name: "Online Customer",
+        customer_email: "online@example.com",
+        customer_phone: "8888888888",
+      },
+    ];
+    const trackingEvents: Array<Record<string, unknown>> = [];
+    const statusHistory: Array<Record<string, unknown>> = [];
+    let shipmentUpdateCount = 0;
+    let orderUpdateCount = 0;
+
+    const getCollection = (table: string): Array<Record<string, unknown>> => {
+      if (table === "shipments") return shipments;
+      if (table === "orders") return orders;
+      if (table === "shipment_tracking_events") return trackingEvents;
+      if (table === "order_status_history") return statusHistory;
+      if (table === "shipping_webhook_events") return Array.from(webhookEvents.values());
+      return [];
+    };
+
+    const makeBuilder = (table: string) => {
+      const filters: Array<[string, unknown]> = [];
+      let pendingUpdate: Record<string, unknown> | null = null;
+
+      const applyFilters = () =>
+        getCollection(table).filter((row) =>
+          filters.every(([k, v]) => String(row[k] ?? "") === String(v ?? "")),
+        );
+
+      const builder: Record<string, unknown> = {
+        select: () => builder,
+        eq: (col: string, val: unknown) => {
+          filters.push([col, val]);
+          return builder;
+        },
+        order: () => builder,
+        limit: () => builder,
+        maybeSingle: async () => {
+          const rows = applyFilters();
+          return { data: rows[0] ? { ...rows[0] } : null, error: null };
+        },
+        insert: async (payload: Record<string, unknown> | Array<Record<string, unknown>>) => {
+          if (table === "shipping_webhook_events" && !Array.isArray(payload)) {
+            if (opts?.failWebhookInsert) {
+              return { error: { message: "connection refused" } };
+            }
+            const eventId = String(payload["event_id"]);
+            if (opts?.forceUniqueErr || webhookEvents.has(eventId)) {
+              return {
+                error: { code: "23505", message: "duplicate key value violates unique constraint" },
+              };
+            }
+            webhookEvents.set(eventId, { ...payload, id: `wh-${webhookEvents.size + 1}` });
+            return { error: null };
+          }
+          if (table === "shipment_tracking_events") {
+            const items = Array.isArray(payload) ? payload : [payload];
+            trackingEvents.push(...items);
+            return { error: null };
+          }
+          if (table === "order_status_history") {
+            const items = Array.isArray(payload) ? payload : [payload];
+            statusHistory.push(...items);
+            return { error: null };
+          }
+          return { error: null };
+        },
+        update: (payload: Record<string, unknown>) => {
+          pendingUpdate = payload;
+          return builder;
+        },
+        then: (resolve: (val: unknown) => unknown) => {
+          if (pendingUpdate) {
+            if (table === "shipping_webhook_events") {
+              for (const row of applyFilters()) {
+                Object.assign(row, pendingUpdate);
+              }
+            } else if (table === "shipments") {
+              shipmentUpdateCount++;
+              for (const row of applyFilters()) {
+                Object.assign(row, pendingUpdate);
+              }
+            } else if (table === "orders") {
+              orderUpdateCount++;
+              for (const row of applyFilters()) {
+                Object.assign(row, pendingUpdate);
+              }
+            }
+            return Promise.resolve({ error: null }).then(resolve);
+          }
+          return Promise.resolve({ data: applyFilters(), error: null }).then(resolve);
+        },
+      };
+      return builder;
+    };
+
+    vi.doMock("@/server/db", () => ({ getDb: () => null }));
+    vi.doMock("@/integrations/supabase/client.server", () => ({
+      supabaseAdmin: {
+        from: (table: string) => makeBuilder(table),
+      },
+    }));
+
+    return {
+      shipments,
+      orders,
+      webhookEvents,
+      trackingEvents,
+      statusHistory,
+      getCounts: () => ({ shipmentUpdateCount, orderUpdateCount }),
+    };
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+    process.env = { ...originalEnv };
+    process.env["SHIPROCKET_WEBHOOK_SECRET"] = "test_sr_webhook_secret_key_2026";
+    process.env["SHIPROCKET_EMAIL"] = "merchant@example.com";
+    process.env["SHIPROCKET_PASSWORD"] = "super_secret_password";
+  });
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    vi.doUnmock("@/integrations/supabase/client.server");
+    vi.doUnmock("@/server/db");
+  });
+
+  function makeWebhookRequest(
+    body: unknown,
+    headers: Record<string, string> = {},
+    method = "POST",
+  ): Request {
+    return new Request("https://www.cavenhusrt.in/api/webhooks/shipping-updates", {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        ...headers,
+      },
+      ...(method !== "GET" && method !== "HEAD" && method !== "OPTIONS"
+        ? { body: typeof body === "string" ? body : JSON.stringify(body) }
+        : {}),
+    });
+  }
+
+  it("rejects unauthorized, wrong-method, malformed, and invalid webhook requests cleanly", async () => {
+    createStatefulWebhookDb();
+    const { handleShiprocketWebhookHttpRequest } = await import("@/server/shiprocket");
+
+    // 1. Wrong HTTP method
+    const getRes = await handleShiprocketWebhookHttpRequest(makeWebhookRequest(null, {}, "GET"));
+    expect(getRes.status).toBe(405);
+    expect(getRes.headers.get("allow")).toContain("POST");
+
+    // 2. Preflight OPTIONS supported
+    const optRes = await handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest(null, {}, "OPTIONS"),
+    );
+    expect(optRes.status).toBe(204);
+
+    // 3. Missing x-api-key header
+    const missingKeyRes = await handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest({ awb: "SR-AWB-777", current_status: "IN TRANSIT" }),
+    );
+    expect(missingKeyRes.status).toBe(401);
+
+    // 4. Invalid x-api-key header
+    const badKeyRes = await handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest(
+        { awb: "SR-AWB-777", current_status: "IN TRANSIT" },
+        { "x-api-key": "wrong-key" },
+      ),
+    );
+    expect(badKeyRes.status).toBe(401);
+
+    // 5. Malformed JSON
+    const malformedRes = await handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest("{invalid-json", { "x-api-key": "test_sr_webhook_secret_key_2026" }),
+    );
+    expect(malformedRes.status).toBe(400);
+
+    // 6. Non-object JSON & missing identifiers/status
+    const arrayRes = await handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest("[]", { "x-api-key": "test_sr_webhook_secret_key_2026" }),
+    );
+    expect(arrayRes.status).toBe(400);
+
+    const incompleteRes = await handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest({ awb: "SR-AWB-777" }, { "x-api-key": "test_sr_webhook_secret_key_2026" }),
+    );
+    expect(incompleteRes.status).toBe(400);
+
+    // 7. Fails closed when secret env var is removed
+    delete process.env["SHIPROCKET_WEBHOOK_SECRET"];
+    const unsetSecretRes = await handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest(
+        { awb: "SR-AWB-777", current_status: "IN TRANSIT" },
+        { "x-api-key": "test_sr_webhook_secret_key_2026" },
+      ),
+    );
+    expect(unsetSecretRes.status).toBe(401);
+  });
+
+  it("matches by AWB and shipment_id, syncs all tracking statuses, blocks duplicates, and hides PII", async () => {
+    const db = createStatefulWebhookDb();
+    const { handleShiprocketWebhookHttpRequest, mapShiprocketStatus } =
+      await import("@/server/shiprocket");
+    const validHeaders = { "x-api-key": "test_sr_webhook_secret_key_2026" };
+
+    // Verify all required Shiprocket tracking statuses normalize cleanly
+    expect(mapShiprocketStatus("shipped").stage).toBe("shipped");
+    expect(mapShiprocketStatus("in-transit").stage).toBe("in_transit");
+    expect(mapShiprocketStatus("out-for-delivery").stage).toBe("out_for_delivery");
+    expect(mapShiprocketStatus("Delivered").stage).toBe("delivered");
+    expect(mapShiprocketStatus("Cancelled").stage).toBe("cancelled");
+    expect(mapShiprocketStatus("RTO Initiated").stage).toBe("rto");
+    expect(mapShiprocketStatus("RTO Delivered").shipmentStatus).toBe("rto_delivered");
+
+    // 1. Valid update matched via AWB -> in-transit
+    const transitRes = await handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest(
+        {
+          awb: "SR-AWB-777",
+          current_status: "in-transit",
+          courier_name: "Blue Dart Air",
+          current_timestamp: "2026-11-30T19:00:00Z",
+          scans: [
+            {
+              date: "2026-11-30 19:00:00",
+              status: "In Transit",
+              activity: "Arrived at Vijayawada Hub",
+              location: "Vijayawada",
+            },
+          ],
+        },
+        validHeaders,
+      ),
+    );
+    expect(transitRes.status).toBe(200);
+    const transitBodyText = await transitRes.text();
+    const transitJson = JSON.parse(transitBodyText) as Record<string, unknown>;
+    expect(transitJson["ok"]).toBe(true);
+    expect(transitJson["duplicate"]).toBe(false);
+    expect(transitJson["matched"]).toBe(true);
+    expect(transitJson["shipmentStatus"]).toBe("in_transit");
+    expect(transitJson["orderStatus"]).toBe("in_transit");
+    // Ensure zero secrets, zero PII, zero internal orderId UUIDs leaked in HTTP response
+    expect(transitBodyText).not.toContain("test_sr_webhook_secret_key_2026");
+    expect(transitBodyText).not.toContain("super_secret_password");
+    expect(transitBodyText).not.toContain("private@example.com");
+    expect(transitBodyText).not.toContain("9999999999");
+    expect(transitBodyText).not.toContain("ord-row-1");
+    expect(db.orders[0]?.["status"]).toBe("in_transit");
+    expect(db.shipments[0]?.["shipment_status"]).toBe("in_transit");
+
+    // 2. Duplicate replay of exact same event -> returns 200 duplicate:true with NO repeat writes
+    const countsBeforeReplay = db.getCounts();
+    const historyBeforeReplay = db.statusHistory.length;
+    const dupRes = await handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest(
+        {
+          awb: "SR-AWB-777",
+          current_status: "in-transit",
+          courier_name: "Blue Dart Air",
+          current_timestamp: "2026-11-30T19:00:00Z",
+          scans: [
+            {
+              date: "2026-11-30 19:00:00",
+              status: "In Transit",
+              activity: "Arrived at Vijayawada Hub",
+              location: "Vijayawada",
+            },
+          ],
+        },
+        validHeaders,
+      ),
+    );
+    expect(dupRes.status).toBe(200);
+    const dupJson = (await dupRes.json()) as Record<string, unknown>;
+    expect(dupJson["duplicate"]).toBe(true);
+    expect(db.getCounts()).toEqual(countsBeforeReplay);
+    expect(db.statusHistory.length).toBe(historyBeforeReplay);
+
+    // 3. Delivered webhook via AWB settles COD order automatically
+    const deliveredRes = await handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest(
+        {
+          awb: "SR-AWB-777",
+          current_status: "DELIVERED",
+          current_timestamp: "2026-12-01T12:00:00Z",
+        },
+        validHeaders,
+      ),
+    );
+    expect(deliveredRes.status).toBe(200);
+    expect(db.orders[0]?.["status"]).toBe("delivered");
+    expect(db.orders[0]?.["payment_status"]).toBe("paid");
+
+    // 4. Match via shipment_id (without AWB) -> out-for-delivery then RTO
+    const ofdByShipmentIdRes = await handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest(
+        {
+          shipment_id: 99001122,
+          current_status: "out-for-delivery",
+          current_timestamp: "2026-12-01T08:00:00Z",
+        },
+        validHeaders,
+      ),
+    );
+    expect(ofdByShipmentIdRes.status).toBe(200);
+    expect(db.shipments[1]?.["shipment_status"]).toBe("out_for_delivery");
+    expect(db.orders[1]?.["status"]).toBe("out_for_delivery");
+
+    const rtoRes = await handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest(
+        {
+          shipment_id: "99001122",
+          current_status: "RTO Initiated",
+          current_timestamp: "2026-12-02T14:00:00Z",
+        },
+        validHeaders,
+      ),
+    );
+    expect(rtoRes.status).toBe(200);
+    expect(db.shipments[1]?.["shipment_status"]).toBe("rto_initiated");
+    expect(db.orders[1]?.["status"]).toBe("rto");
+
+    // 5. Cancelled webhook sets cancelled_at and prevents regression by later transit webhooks
+    const cancelRes = await handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest(
+        {
+          shipment_id: "99001122",
+          current_status: "Cancelled",
+          current_timestamp: "2026-12-02T16:00:00Z",
+        },
+        validHeaders,
+      ),
+    );
+    expect(cancelRes.status).toBe(200);
+    expect(db.shipments[1]?.["shipment_status"]).toBe("cancelled");
+    expect(typeof db.shipments[1]?.["cancelled_at"]).toBe("string");
+    expect(db.orders[1]?.["status"]).toBe("cancelled");
+  });
+
+  it("handles concurrent duplicate constraint errors as duplicate and returns 500 on DB failure", async () => {
+    createStatefulWebhookDb({ forceUniqueErr: true });
+    const modUnique = await import("@/server/shiprocket");
+    const uniqueRes = await modUnique.handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest(
+        { awb: "SR-AWB-777", current_status: "SHIPPED" },
+        { "x-api-key": "test_sr_webhook_secret_key_2026" },
+      ),
+    );
+    expect(uniqueRes.status).toBe(200);
+    const uniqueJson = (await uniqueRes.json()) as Record<string, unknown>;
+    expect(uniqueJson["duplicate"]).toBe(true);
+
+    vi.resetModules();
+    createStatefulWebhookDb({ failWebhookInsert: true });
+    const modErr = await import("@/server/shiprocket");
+    const errRes = await modErr.handleShiprocketWebhookHttpRequest(
+      makeWebhookRequest(
+        { awb: "SR-AWB-777", current_status: "SHIPPED" },
+        { "x-api-key": "test_sr_webhook_secret_key_2026" },
+      ),
+    );
+    expect(errRes.status).toBe(500);
+    const errText = await errRes.text();
+    expect(errText).not.toContain("connection refused");
+    expect(errText).not.toContain("super_secret_password");
   });
 });

@@ -3,7 +3,7 @@ import { sanitizeCarrierUrl } from "@/lib/tracking";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
 import { getRedis } from "@/server/redis";
-import { logStructuredServerError } from "./logger";
+import { extractErrorMessage, logStructuredServerError } from "./logger";
 import type { Database, Json } from "@/integrations/supabase/types";
 
 export type OrderTrackingStage =
@@ -304,34 +304,32 @@ export function mapShiprocketStatus(rawStatus: string | number | null | undefine
   shipmentStatus: string;
   label: string;
 } {
-  const s = String(rawStatus || "")
+  const raw = String(rawStatus || "")
     .trim()
     .toUpperCase();
+  const s = raw.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
 
-  if (s.includes("RTO DELIVERED") || s.includes("RTO_DELIVERED") || s === "18") {
+  if (s.includes("RTO DELIVERED") || raw === "18_RTO_DELIVERED") {
     return { stage: "rto", shipmentStatus: "rto_delivered", label: "RTO / Return to origin" };
   }
   if (
     s.includes("RTO") ||
     s.includes("RETURN TO ORIGIN") ||
+    s === "9" ||
+    s === "10" ||
     s === "17" ||
     s === "19" ||
     s === "20"
   ) {
     return { stage: "rto", shipmentStatus: "rto_initiated", label: "RTO / Return to origin" };
   }
-  if (s.includes("CANCEL")) {
+  if (s.includes("CANCEL") || raw === "8") {
     return { stage: "cancelled", shipmentStatus: "cancelled", label: "Cancelled" };
   }
-  if (s === "DELIVERED" || s === "DLVD" || s === "7") {
+  if (s === "DELIVERED" || s === "DLVD" || raw === "7") {
     return { stage: "delivered", shipmentStatus: "delivered", label: "Delivered" };
   }
-  if (
-    s.includes("OUT FOR DELIVERY") ||
-    s.includes("OUT_FOR_DELIVERY") ||
-    s === "OFD" ||
-    s === "6"
-  ) {
+  if (s.includes("OUT FOR DELIVERY") || s === "OFD") {
     return {
       stage: "out_for_delivery",
       shipmentStatus: "out_for_delivery",
@@ -340,31 +338,33 @@ export function mapShiprocketStatus(rawStatus: string | number | null | undefine
   }
   if (
     s.includes("IN TRANSIT") ||
-    s.includes("IN_TRANSIT") ||
     s.includes("REACHED") ||
     s.includes("DISPATCHED") ||
-    s === "18_TRANSIT" ||
-    s === "20_TRANSIT"
+    s.includes("DELAYED") ||
+    s.includes("UNDELIVERED") ||
+    raw === "18" ||
+    raw === "18_TRANSIT" ||
+    raw === "20_TRANSIT" ||
+    raw === "38"
   ) {
     return { stage: "in_transit", shipmentStatus: "in_transit", label: "In transit" };
   }
-  if (s.includes("PICKED UP") || s.includes("PICKED_UP") || s.includes("SHIPPED")) {
+  if (s.includes("PICKED UP") || s.includes("SHIPPED") || raw === "6" || raw === "42") {
     return { stage: "shipped", shipmentStatus: "shipped", label: "Shipped" };
   }
   if (
     s.includes("READY TO SHIP") ||
-    s.includes("READY_TO_SHIP") ||
     s.includes("PICKUP SCHEDULED") ||
     s.includes("PICKUP GENERATED") ||
     s.includes("MANIFEST") ||
     s.includes("AWB ASSIGNED") ||
     s.includes("LABEL GENERATED") ||
-    s === "3" ||
-    s === "4"
+    raw === "3" ||
+    raw === "4"
   ) {
     return { stage: "ready_to_ship", shipmentStatus: "ready_to_ship", label: "Ready to ship" };
   }
-  if (s === "NEW" || s === "INVOICED" || s.includes("PROCESS") || s === "CREATED" || s === "1") {
+  if (s === "NEW" || s === "INVOICED" || s.includes("PROCESS") || s === "CREATED" || raw === "1") {
     return { stage: "processing", shipmentStatus: "created", label: "Processing" };
   }
   return { stage: "confirmed", shipmentStatus: "confirmed", label: "Order confirmed" };
@@ -681,13 +681,19 @@ export async function loadDispatchSettings(): Promise<DispatchSettingsSnapshot> 
 
 /**
  * Resolves the exact Shiprocket warehouse pickup_location nickname for adhoc order creation.
+ * Validates configured/stored nicknames against Shiprocket's registered pickup addresses so
+ * mismatched defaults (e.g. "Primary" vs "Home") never cause order creation errors.
  */
-async function resolvePickupLocationNickname(settings: DispatchSettingsSnapshot): Promise<string> {
+async function resolvePickupLocationNickname(
+  settings: DispatchSettingsSnapshot,
+  forceRefresh = false,
+): Promise<string> {
   const config = getShiprocketConfig();
-  if (config.pickupLocation) return config.pickupLocation;
-
+  const preferredLocation = cleanEnvValue(config.pickupLocation || settings.pickupLocation);
   const emailKey = config.email || "";
+
   if (
+    !forceRefresh &&
     cachedPickupLocation &&
     cachedPickupLocation.email === emailKey &&
     cachedPickupLocation.expiresAt > Date.now()
@@ -713,12 +719,12 @@ async function resolvePickupLocationNickname(settings: DispatchSettingsSnapshot)
           : [];
 
       if (addresses.length > 0) {
-        const byEnvName = settings.pickupLocation
+        const byEnvName = preferredLocation
           ? addresses.find(
               (a) =>
                 String(a["pickup_location"] || "")
                   .trim()
-                  .toLowerCase() === settings.pickupLocation.toLowerCase(),
+                  .toLowerCase() === preferredLocation.toLowerCase(),
             )
           : undefined;
         const byPincode = addresses.find(
@@ -746,7 +752,7 @@ async function resolvePickupLocationNickname(settings: DispatchSettingsSnapshot)
     }
   }
 
-  return settings.pickupLocation || "Primary";
+  return preferredLocation || "Primary";
 }
 
 function splitCustomerName(fullName: string): { firstName: string; lastName: string } {
@@ -1189,7 +1195,7 @@ export async function createShiprocketShipment(
       };
     }
 
-    const pickupLocation = await resolvePickupLocationNickname(settings);
+    let pickupLocation = await resolvePickupLocationNickname(settings);
     const { firstName, lastName } = splitCustomerName(params.customerName);
     const cleanPhone = normalizePhone10(params.customerPhone);
     const isCod = params.paymentMode === "cod";
@@ -1254,7 +1260,7 @@ export async function createShiprocketShipment(
       weight: weightKg,
     };
 
-    const createRes = await shiprocketRequest<{
+    let createRes = await shiprocketRequest<{
       order_id?: number | string;
       shipment_id?: number | string;
       status?: string;
@@ -1266,6 +1272,30 @@ export async function createShiprocketShipment(
       method: "POST",
       body: adhocPayload,
     });
+
+    if (
+      (!createRes.ok || !createRes.data) &&
+      /pickup location/i.test(createRes.error || createRes.data?.message || "")
+    ) {
+      cachedPickupLocation = null;
+      const refreshedPickup = await resolvePickupLocationNickname(settings, true);
+      if (refreshedPickup && refreshedPickup !== pickupLocation) {
+        pickupLocation = refreshedPickup;
+        adhocPayload["pickup_location"] = refreshedPickup;
+        createRes = await shiprocketRequest<{
+          order_id?: number | string;
+          shipment_id?: number | string;
+          status?: string;
+          awb_code?: string | null;
+          courier_name?: string | null;
+          courier_company_id?: number | null;
+          message?: string;
+        }>("/orders/create/adhoc", {
+          method: "POST",
+          body: adhocPayload,
+        });
+      }
+    }
 
     if (!createRes.ok || !createRes.data) {
       return {
@@ -2174,10 +2204,157 @@ export async function trackShiprocketShipment(query: string): Promise<TrackOrder
   };
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const ORDER_STAGE_PRIORITY: Record<OrderTrackingStage, number> = {
+  confirmed: 1,
+  processing: 2,
+  ready_to_ship: 3,
+  shipped: 4,
+  in_transit: 5,
+  out_for_delivery: 6,
+  delivered: 7,
+  rto: 8,
+  cancelled: 9,
+};
+
+export class ShiprocketWebhookValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ShiprocketWebhookValidationError";
+  }
+}
+
+function cleanScalarField(value: unknown): string {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(value);
+  }
+  if (typeof value === "string") {
+    return cleanEnvValue(value);
+  }
+  return "";
+}
+
+interface MatchedShipmentTarget {
+  id: string;
+  order_id: string;
+  awb_code: string | null;
+  awb_number: string | null;
+}
+
+async function querySingleShipmentBy(
+  column: string,
+  value: string,
+): Promise<MatchedShipmentTarget | null> {
+  if (!value) return null;
+  const { data } = await supabaseAdmin
+    .from("shipments")
+    .select("id, order_id, awb_code, awb_number")
+    .eq(column, value)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return (data as MatchedShipmentTarget | null) || null;
+}
+
+async function findWebhookTargetRecords(params: {
+  awb: string;
+  srShipmentId: string;
+  srOrderId: string;
+  clientOrderNumber: string;
+}): Promise<{ shipment: MatchedShipmentTarget | null; orderId: string | null }> {
+  const shipmentLookups: Array<[string, string]> = [
+    ["awb_code", params.awb],
+    ["awb_number", params.awb],
+    ["shiprocket_shipment_id", params.srShipmentId],
+    ["id", UUID_RE.test(params.srShipmentId) ? params.srShipmentId : ""],
+    ["shiprocket_order_id", params.srOrderId],
+    ["shiprocket_order_id", params.clientOrderNumber],
+    ["order_number", params.clientOrderNumber],
+  ];
+
+  for (const [col, val] of shipmentLookups) {
+    const found = await querySingleShipmentBy(col, val);
+    if (found) {
+      return { shipment: found, orderId: found.order_id };
+    }
+  }
+
+  const orderLookups: Array<[string, string]> = [
+    ["awb_code", params.awb],
+    ["awb_number", params.awb],
+    ["shiprocket_shipment_id", params.srShipmentId],
+    ["shiprocket_order_id", params.srOrderId],
+    ["shiprocket_order_id", params.clientOrderNumber],
+    ["order_number", params.clientOrderNumber],
+    ["id", UUID_RE.test(params.clientOrderNumber) ? params.clientOrderNumber : ""],
+  ];
+
+  for (const [col, val] of orderLookups) {
+    if (!val) continue;
+    const { data: orderRow } = await supabaseAdmin
+      .from("orders")
+      .select("id")
+      .eq(col, val)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (orderRow?.id) {
+      const linkedShipment = await querySingleShipmentBy("order_id", orderRow.id);
+      return { shipment: linkedShipment, orderId: orderRow.id };
+    }
+  }
+
+  return { shipment: null, orderId: null };
+}
+
+async function insertDeduplicatedTrackingEvents(params: {
+  shipmentId: string | null;
+  orderId: string;
+  awbNumber: string;
+  entries: Array<{
+    status: string;
+    location: string | null;
+    details: string | null;
+    eventTime: string;
+    rawEvent: Json;
+  }>;
+}): Promise<void> {
+  if (!params.awbNumber || params.entries.length === 0) return;
+
+  const { data: existingScans } = await supabaseAdmin
+    .from("shipment_tracking_events")
+    .select("status, location, event_time")
+    .eq("awb_number", params.awbNumber);
+
+  const seen = new Set(
+    (existingScans || []).map(
+      (s) =>
+        `${s.status}|${s.location || ""}|${s.event_time ? new Date(s.event_time).toISOString() : ""}`,
+    ),
+  );
+
+  const uniqueRows = params.entries
+    .filter((r) => !seen.has(`${r.status}|${r.location || ""}|${r.eventTime}`))
+    .map((r) => ({
+      shipment_id: params.shipmentId,
+      order_id: params.orderId,
+      awb_number: params.awbNumber,
+      status: r.status,
+      location: r.location,
+      details: r.details,
+      event_time: r.eventTime,
+      raw_event: r.rawEvent,
+    }));
+
+  if (uniqueRows.length > 0) {
+    await supabaseAdmin.from("shipment_tracking_events").insert(uniqueRows);
+  }
+}
+
 /**
  * Verifies Shiprocket webhook authenticity via timing-safe comparison against `x-api-key`
- * (or equivalent webhook token header) matching `SHIPROCKET_WEBHOOK_SECRET`.
- * Always fails closed if secret or header token is missing.
+ * matching `SHIPROCKET_WEBHOOK_SECRET`. Always fails closed if secret or header is missing.
  */
 export function verifyShiprocketWebhookSignature(headerToken: string | null | undefined): boolean {
   const config = getShiprocketConfig();
@@ -2199,7 +2376,8 @@ export function verifyShiprocketWebhookSignature(headerToken: string | null | un
 
 /**
  * Idempotently processes incoming Shiprocket webhook updates, stores webhook & tracking events,
- * synchronizes canonical order & shipment statuses, and marks COD orders as paid upon delivery.
+ * matches shipments by AWB or shipment ID, synchronizes shipment & order statuses, and settles COD
+ * orders upon delivery.
  */
 export async function processShiprocketWebhook(
   payload: Record<string, unknown>,
@@ -2207,45 +2385,73 @@ export async function processShiprocketWebhook(
 ): Promise<{
   processed: boolean;
   duplicate?: boolean;
-  mappedStatus?: string;
+  matched?: boolean;
+  mappedStatus?: OrderTrackingStage;
+  shipmentStatus?: string;
   orderId?: string;
 }> {
-  const awb = cleanEnvValue(
-    (payload["awb"] as string) ||
-      (payload["awb_code"] as string) ||
-      (payload["awb_number"] as string),
-  );
-  const rawStatus = String(
-    payload["current_status"] ||
-      payload["shipment_status"] ||
-      payload["status"] ||
-      payload["event"] ||
-      "",
-  ).trim();
-  const srOrderId = payload["sr_order_id"] ? String(payload["sr_order_id"]).trim() : "";
-  const clientOrderNumber = payload["order_id"] ? String(payload["order_id"]).trim() : "";
-  const srShipmentId = payload["shipment_id"] ? String(payload["shipment_id"]).trim() : "";
-  const courierName = cleanEnvValue(
-    (payload["courier_name"] as string) || (payload["courier_partner"] as string),
-  );
-  const etd = cleanEnvValue((payload["etd"] as string) || "");
-  const trackingUrl = cleanEnvValue((payload["tracking_url"] as string) || "");
-  const timestampStr = String(
-    payload["current_timestamp"] || payload["timestamp"] || payload["event_time"] || "",
-  ).trim();
+  const awb =
+    cleanScalarField(payload["awb"]) ||
+    cleanScalarField(payload["awb_code"]) ||
+    cleanScalarField(payload["awb_number"]);
+  const srShipmentId =
+    cleanScalarField(payload["shipment_id"]) ||
+    cleanScalarField(payload["sr_shipment_id"]) ||
+    cleanScalarField(payload["shiprocket_shipment_id"]);
+  const srOrderId =
+    cleanScalarField(payload["sr_order_id"]) || cleanScalarField(payload["shiprocket_order_id"]);
+  const clientOrderNumber =
+    cleanScalarField(payload["order_id"]) || cleanScalarField(payload["order_number"]);
 
-  if (!rawStatus && !awb && !srOrderId && !clientOrderNumber && !srShipmentId) {
-    throw new Error(
-      "Invalid Shiprocket webhook payload: missing identifying status and tracking fields.",
+  const scans = Array.isArray(payload["scans"])
+    ? (payload["scans"] as Array<Record<string, unknown>>)
+    : [];
+  const latestScanStatus =
+    scans.length > 0 ? cleanScalarField(scans[0]?.["sr-status-label"] ?? scans[0]?.["status"]) : "";
+
+  const rawStatus =
+    cleanScalarField(payload["current_status"]) ||
+    cleanScalarField(payload["shipment_status"]) ||
+    cleanScalarField(payload["status"]) ||
+    cleanScalarField(payload["event"]) ||
+    latestScanStatus ||
+    cleanScalarField(payload["current_status_id"]) ||
+    cleanScalarField(payload["shipment_status_id"]);
+
+  const courierName =
+    cleanScalarField(payload["courier_name"]) || cleanScalarField(payload["courier_partner"]);
+  const etd = cleanScalarField(payload["etd"]);
+  const safeTrackingUrl = sanitizeCarrierUrl(cleanScalarField(payload["tracking_url"]));
+  const timestampStr =
+    cleanScalarField(payload["current_timestamp"]) ||
+    cleanScalarField(payload["timestamp"]) ||
+    cleanScalarField(payload["event_time"]);
+
+  const hasIdentifier = Boolean(awb || srShipmentId || srOrderId || clientOrderNumber);
+  if (!hasIdentifier || !rawStatus) {
+    throw new ShiprocketWebhookValidationError(
+      "Invalid Shiprocket webhook payload: AWB/shipment identifier and status are required.",
     );
   }
 
+  const scansDigest =
+    scans.length > 0
+      ? createHash("sha256")
+          .update(
+            JSON.stringify(scans.slice(0, 5).map((s) => [s["status"], s["date"], s["location"]])),
+          )
+          .digest("hex")
+          .slice(0, 12)
+      : "";
+
   const deterministicHash = createHash("sha256")
-    .update(`${awb}|${srOrderId}|${srShipmentId}|${clientOrderNumber}|${rawStatus}|${timestampStr}`)
+    .update(
+      `${awb}|${srShipmentId}|${srOrderId}|${clientOrderNumber}|${rawStatus}|${timestampStr}|${scansDigest}`,
+    )
     .digest("hex")
     .slice(0, 24);
   const eventId =
-    (headerEventId || String(payload["event_id"] || "")).trim() || `sr_${deterministicHash}`;
+    cleanScalarField(headerEventId || payload["event_id"]) || `sr_${deterministicHash}`;
 
   // Duplicate webhook idempotency check
   const { data: existingEvent } = await supabaseAdmin
@@ -2262,208 +2468,310 @@ export async function processShiprocketWebhook(
     const { error: webhookInsertErr } = await supabaseAdmin.from("shipping_webhook_events").insert({
       event_id: eventId,
       provider: "shiprocket",
-      event_type: rawStatus || "STATUS_UPDATE",
+      event_type: rawStatus,
       awb_number: awb || null,
       payload: payload as Json,
       processed: false,
     });
 
     if (webhookInsertErr) {
-      return { processed: true, duplicate: true };
+      const errMsg = webhookInsertErr.message || "";
+      if (webhookInsertErr.code === "23505" || /duplicate/i.test(errMsg)) {
+        return { processed: true, duplicate: true };
+      }
+      throw new Error(`Failed to persist webhook event: ${errMsg}`);
     }
   }
 
-  // Locate target shipment safely without unsafe filter string interpolation
-  let targetShipment: {
-    id: string;
-    order_id: string;
-    awb_code: string | null;
-    awb_number: string | null;
-  } | null = null;
+  try {
+    const { shipment: targetShipment, orderId: targetOrderId } = await findWebhookTargetRecords({
+      awb,
+      srShipmentId,
+      srOrderId,
+      clientOrderNumber,
+    });
 
-  if (awb) {
-    const { data } = await supabaseAdmin
-      .from("shipments")
-      .select("id, order_id, awb_code, awb_number")
-      .eq("awb_code", awb)
-      .maybeSingle();
-    targetShipment = data || null;
+    const mapped = mapShiprocketStatus(rawStatus);
 
-    if (!targetShipment) {
-      const { data: byNum } = await supabaseAdmin
+    if (!targetOrderId) {
+      await supabaseAdmin
+        .from("shipping_webhook_events")
+        .update({
+          processed: true,
+          error: "No matching CAVENHURST shipment or order found for webhook payload.",
+        })
+        .eq("event_id", eventId);
+
+      console.info(
+        `[Shiprocket Webhook] Unmatched event processed cleanly (status=${mapped.shipmentStatus})`,
+      );
+      return {
+        processed: true,
+        duplicate: false,
+        matched: false,
+        mappedStatus: mapped.stage,
+        shipmentStatus: mapped.shipmentStatus,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+
+    if (targetShipment?.id) {
+      await supabaseAdmin
         .from("shipments")
-        .select("id, order_id, awb_code, awb_number")
-        .eq("awb_number", awb)
-        .maybeSingle();
-      targetShipment = byNum || null;
+        .update({
+          status: mapped.shipmentStatus,
+          shipment_status: mapped.shipmentStatus,
+          ...(awb ? { awb_code: awb, awb_number: awb } : {}),
+          ...(srShipmentId ? { shiprocket_shipment_id: srShipmentId } : {}),
+          ...(srOrderId ? { shiprocket_order_id: srOrderId } : {}),
+          ...(courierName ? { courier_name: courierName, courier_partner: courierName } : {}),
+          ...(etd ? { estimated_delivery: etd } : {}),
+          ...(safeTrackingUrl ? { tracking_url: safeTrackingUrl } : {}),
+          ...(mapped.stage === "cancelled" ? { cancelled_at: nowIso } : {}),
+          updated_at: nowIso,
+        })
+        .eq("id", targetShipment.id);
     }
-  }
 
-  if (!targetShipment && srShipmentId) {
-    const { data } = await supabaseAdmin
-      .from("shipments")
-      .select("id, order_id, awb_code, awb_number")
-      .eq("shiprocket_shipment_id", srShipmentId)
-      .maybeSingle();
-    targetShipment = data || null;
-  }
+    const effectiveAwb =
+      awb ||
+      targetShipment?.awb_code ||
+      targetShipment?.awb_number ||
+      srShipmentId ||
+      clientOrderNumber ||
+      srOrderId;
 
-  if (!targetShipment && srOrderId) {
-    const { data } = await supabaseAdmin
-      .from("shipments")
-      .select("id, order_id, awb_code, awb_number")
-      .eq("shiprocket_order_id", srOrderId)
-      .maybeSingle();
-    targetShipment = data || null;
-  }
+    if (scans.length > 0) {
+      const entries = scans.map((sc) => {
+        const dt = sc["date"] || sc["timestamp"] || timestampStr;
+        const parsedDt = dt ? new Date(String(dt)) : new Date();
+        const evIso = Number.isNaN(parsedDt.getTime()) ? nowIso : parsedDt.toISOString();
+        return {
+          status: cleanScalarField(sc["sr-status-label"] ?? sc["status"]) || mapped.label,
+          location: cleanScalarField(sc["location"]) || null,
+          details: cleanScalarField(sc["activity"] ?? sc["details"]) || null,
+          eventTime: evIso,
+          rawEvent: sc as unknown as Json,
+        };
+      });
+      await insertDeduplicatedTrackingEvents({
+        shipmentId: targetShipment?.id ?? null,
+        orderId: targetOrderId,
+        awbNumber: effectiveAwb,
+        entries,
+      });
+    } else {
+      const parsedDt = timestampStr ? new Date(timestampStr) : new Date();
+      const evIso = Number.isNaN(parsedDt.getTime()) ? nowIso : parsedDt.toISOString();
+      await insertDeduplicatedTrackingEvents({
+        shipmentId: targetShipment?.id ?? null,
+        orderId: targetOrderId,
+        awbNumber: effectiveAwb,
+        entries: [
+          {
+            status: rawStatus,
+            location:
+              cleanScalarField(payload["location"] ?? payload["current_status_location"]) || null,
+            details: cleanScalarField(payload["activity"]) || `Shiprocket update: ${rawStatus}`,
+            eventTime: evIso,
+            rawEvent: payload as Json,
+          },
+        ],
+      });
+    }
 
-  let targetOrderId = targetShipment?.order_id;
-  if (!targetOrderId && clientOrderNumber) {
-    const { data: byOrderNum } = await supabaseAdmin
+    const { data: orderRow } = await supabaseAdmin
       .from("orders")
-      .select("id")
-      .eq("order_number", clientOrderNumber)
+      .select("status, payment_method, payment_status")
+      .eq("id", targetOrderId)
       .maybeSingle();
-    targetOrderId = byOrderNum?.id;
-  }
 
-  if (!targetOrderId) {
+    if (orderRow) {
+      const isTerminal = ["cancelled", "refunded", "returned"].includes(orderRow.status);
+      const currentStage = mapShiprocketStatus(orderRow.status).stage;
+      const wouldRegressDelivered =
+        orderRow.status === "delivered" &&
+        ORDER_STAGE_PRIORITY[mapped.stage] < ORDER_STAGE_PRIORITY.delivered;
+      const nextOrderStatus = !isTerminal && !wouldRegressDelivered ? mapped.stage : null;
+      const isDelivered = mapped.stage === "delivered" && !isTerminal;
+      const markCodPaid =
+        isDelivered && orderRow.payment_method === "cod" && orderRow.payment_status !== "paid";
+
+      await syncOrderLogisticsColumns(targetOrderId, {
+        shipmentStatus: mapped.shipmentStatus,
+        ...(awb ? { awbCode: awb } : {}),
+        ...(srShipmentId ? { shiprocketShipmentId: srShipmentId } : {}),
+        ...(srOrderId ? { shiprocketOrderId: srOrderId } : {}),
+        ...(courierName ? { courierName } : {}),
+        ...(safeTrackingUrl ? { trackingUrl: safeTrackingUrl } : {}),
+        trackingData: payload as Json,
+        ...(nextOrderStatus ? { orderStatus: nextOrderStatus } : {}),
+        ...(isDelivered ? { deliveredAt: nowIso } : {}),
+        markCodPaid,
+      });
+
+      await supabaseAdmin.from("order_status_history").insert({
+        order_id: targetOrderId,
+        status: nextOrderStatus || currentStage,
+        comment: `Shiprocket webhook: ${rawStatus || mapped.label}${effectiveAwb ? ` (Ref ${effectiveAwb})` : ""}${markCodPaid ? " · COD settled as Paid" : ""}.`,
+        changed_by: "webhook_shiprocket",
+      });
+    }
+
     await supabaseAdmin
       .from("shipping_webhook_events")
-      .update({
-        processed: true,
-        error: "No matching CAVENHURST order/shipment found for webhook payload.",
-      })
+      .update({ processed: true, error: null })
       .eq("event_id", eventId);
-    return { processed: true };
-  }
 
-  const mapped = mapShiprocketStatus(rawStatus);
-  const nowIso = new Date().toISOString();
-
-  if (targetShipment?.id) {
-    await supabaseAdmin
-      .from("shipments")
-      .update({
-        status: mapped.shipmentStatus,
-        shipment_status: mapped.shipmentStatus,
-        ...(awb ? { awb_code: awb, awb_number: awb } : {}),
-        ...(courierName ? { courier_name: courierName, courier_partner: courierName } : {}),
-        ...(etd ? { estimated_delivery: etd } : {}),
-        ...(trackingUrl ? { tracking_url: trackingUrl } : {}),
-        ...(mapped.stage === "cancelled" ? { cancelled_at: nowIso } : {}),
-        updated_at: nowIso,
-      })
-      .eq("id", targetShipment.id);
-  }
-
-  // Record scan checkpoints into shipment_tracking_events
-  const scans = Array.isArray(payload["scans"])
-    ? (payload["scans"] as Array<Record<string, unknown>>)
-    : [];
-  const effectiveAwb =
-    awb || targetShipment?.awb_code || targetShipment?.awb_number || clientOrderNumber || srOrderId;
-
-  if (scans.length > 0) {
-    const { data: existingScans } = await supabaseAdmin
-      .from("shipment_tracking_events")
-      .select("status, location, event_time")
-      .eq("awb_number", effectiveAwb);
-
-    const seen = new Set(
-      (existingScans || []).map(
-        (s) =>
-          `${s.status}|${s.location || ""}|${s.event_time ? new Date(s.event_time).toISOString() : ""}`,
-      ),
+    console.info(
+      `[Shiprocket Webhook] Processed event ${eventId} (status=${mapped.shipmentStatus})`,
     );
 
-    const rowsToInsert = scans
-      .map((sc) => {
-        const st = String(sc["status"] || mapped.label).trim();
-        const loc = cleanEnvValue((sc["location"] as string) || "") || null;
-        const det =
-          cleanEnvValue((sc["activity"] as string) || (sc["details"] as string) || "") || null;
-        const dt = sc["date"] || sc["timestamp"] || timestampStr;
-        const parsed = dt ? new Date(String(dt)) : new Date();
-        const evIso = Number.isNaN(parsed.getTime()) ? nowIso : parsed.toISOString();
-        return { st, loc, det, evIso, sc };
-      })
-      .filter((r) => !seen.has(`${r.st}|${r.loc || ""}|${r.evIso}`))
-      .map((r) => ({
-        shipment_id: targetShipment?.id ?? null,
-        order_id: targetOrderId,
-        awb_number: effectiveAwb,
-        status: r.st,
-        location: r.loc,
-        details: r.det,
-        event_time: r.evIso,
-        raw_event: r.sc as unknown as Json,
-      }));
-
-    if (rowsToInsert.length > 0) {
-      await supabaseAdmin.from("shipment_tracking_events").insert(rowsToInsert);
-    }
-  } else if (rawStatus) {
-    const location =
-      cleanEnvValue(
-        (payload["location"] as string) || (payload["current_status_location"] as string),
-      ) || null;
-    await supabaseAdmin.from("shipment_tracking_events").insert({
-      shipment_id: targetShipment?.id ?? null,
-      order_id: targetOrderId,
-      awb_number: effectiveAwb,
-      status: rawStatus,
-      location,
-      details:
-        cleanEnvValue((payload["activity"] as string) || "") || `Shiprocket update: ${rawStatus}`,
-      event_time:
-        timestampStr && !Number.isNaN(Date.parse(timestampStr))
-          ? new Date(timestampStr).toISOString()
-          : nowIso,
-      raw_event: payload as Json,
-    });
-  }
-
-  // Synchronize order status & settle COD when delivered
-  const { data: orderRow } = await supabaseAdmin
-    .from("orders")
-    .select("status, payment_method, payment_status")
-    .eq("id", targetOrderId)
-    .maybeSingle();
-
-  if (orderRow) {
-    const isTerminal = ["cancelled", "refunded", "returned"].includes(orderRow.status);
-    const isDelivered = mapped.stage === "delivered";
-    const markCodPaid =
-      isDelivered && orderRow.payment_method === "cod" && orderRow.payment_status !== "paid";
-
-    await syncOrderLogisticsColumns(targetOrderId, {
+    return {
+      processed: true,
+      duplicate: false,
+      matched: true,
+      mappedStatus: mapped.stage,
       shipmentStatus: mapped.shipmentStatus,
-      ...(awb ? { awbCode: awb } : {}),
-      ...(courierName ? { courierName } : {}),
-      ...(trackingUrl ? { trackingUrl } : {}),
-      trackingData: payload as Json,
-      ...(!isTerminal ? { orderStatus: mapped.stage } : {}),
-      ...(isDelivered ? { deliveredAt: nowIso } : {}),
-      markCodPaid,
-    });
+      orderId: targetOrderId,
+    };
+  } catch (err) {
+    const safeError = extractErrorMessage(err).slice(0, 500);
+    try {
+      await supabaseAdmin
+        .from("shipping_webhook_events")
+        .update({ error: safeError })
+        .eq("event_id", eventId);
+    } catch {
+      // Non-fatal if audit failure record cannot update
+    }
 
-    await supabaseAdmin.from("order_status_history").insert({
-      order_id: targetOrderId,
-      status: !isTerminal ? mapped.stage : orderRow.status,
-      comment: `Shiprocket webhook: ${rawStatus || mapped.label}${effectiveAwb ? ` (AWB ${effectiveAwb})` : ""}${markCodPaid ? " · COD settled as Paid" : ""}.`,
-      changed_by: "webhook_shiprocket",
+    await logStructuredServerError({
+      source: "shipping",
+      action: "webhook_shipping_updates",
+      targetType: "shipping_webhook_events",
+      targetId: eventId,
+      error: err,
+    });
+    throw err;
+  }
+}
+
+/**
+ * Public HTTP handler for `POST /api/webhooks/shipping-updates` (and legacy alias
+ * `/api/webhooks/shipping`). Validates `x-api-key`, verifies JSON payload structure,
+ * processes Shiprocket updates idempotently, and never exposes secrets or customer PII.
+ */
+export async function handleShiprocketWebhookHttpRequest(request: Request): Promise<Response> {
+  const jsonHeaders = {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+  };
+
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        Allow: "POST, OPTIONS",
+        "Cache-Control": "no-store",
+      },
     });
   }
 
-  await supabaseAdmin
-    .from("shipping_webhook_events")
-    .update({ processed: true })
-    .eq("event_id", eventId);
+  if (request.method !== "POST") {
+    return new Response(JSON.stringify({ ok: false, error: "Method not allowed. Use POST." }), {
+      status: 405,
+      headers: {
+        ...jsonHeaders,
+        Allow: "POST, OPTIONS",
+      },
+    });
+  }
 
-  return {
-    processed: true,
-    mappedStatus: mapped.stage,
-    orderId: targetOrderId,
-  };
+  const apiKeyHeader = request.headers.get("x-api-key");
+  if (!verifyShiprocketWebhookSignature(apiKeyHeader)) {
+    console.warn(
+      "[Shiprocket Webhook] Rejected unauthorized request: invalid or missing x-api-key",
+    );
+    return new Response(
+      JSON.stringify({ ok: false, error: "Unauthorized: Invalid or missing x-api-key header." }),
+      { status: 401, headers: jsonHeaders },
+    );
+  }
+
+  let rawBody: string;
+  try {
+    rawBody = await request.text();
+  } catch {
+    return new Response(JSON.stringify({ ok: false, error: "Failed to read request body." }), {
+      status: 400,
+      headers: jsonHeaders,
+    });
+  }
+
+  if (!rawBody.trim()) {
+    return new Response(
+      JSON.stringify({ ok: false, error: "Empty request body. Expected JSON payload." }),
+      { status: 400, headers: jsonHeaders },
+    );
+  }
+
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(rawBody);
+  } catch {
+    return new Response(JSON.stringify({ ok: false, error: "Malformed JSON payload." }), {
+      status: 400,
+      headers: jsonHeaders,
+    });
+  }
+
+  if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+    return new Response(
+      JSON.stringify({ ok: false, error: "Invalid payload format. Expected a JSON object." }),
+      { status: 400, headers: jsonHeaders },
+    );
+  }
+
+  const headerEventId = request.headers.get("x-event-id");
+
+  try {
+    const result = await processShiprocketWebhook(
+      parsedBody as Record<string, unknown>,
+      headerEventId,
+    );
+
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        status: "success",
+        received: true,
+        processed: result.processed,
+        duplicate: Boolean(result.duplicate),
+        ...(result.matched !== undefined ? { matched: result.matched } : {}),
+        ...(result.shipmentStatus ? { shipmentStatus: result.shipmentStatus } : {}),
+        ...(result.mappedStatus ? { orderStatus: result.mappedStatus } : {}),
+      }),
+      { status: 200, headers: jsonHeaders },
+    );
+  } catch (err) {
+    if (err instanceof ShiprocketWebhookValidationError) {
+      return new Response(JSON.stringify({ ok: false, error: err.message }), {
+        status: 400,
+        headers: jsonHeaders,
+      });
+    }
+
+    await logStructuredServerError({
+      source: "shipping",
+      action: "http_webhook_shipping_updates",
+      error: err,
+    });
+
+    return new Response(
+      JSON.stringify({ ok: false, error: "Failed to process shipping webhook update." }),
+      { status: 500, headers: jsonHeaders },
+    );
+  }
 }

@@ -9,7 +9,7 @@ import {
   processVerifyPaymentApi,
   verifyRazorpayWebhookSignature,
 } from "./server/razorpay";
-import { processShiprocketWebhook, verifyShiprocketWebhookSignature } from "./server/shiprocket";
+import { handleShiprocketWebhookHttpRequest } from "./server/shiprocket";
 import {
   processSendOtpApi,
   processVerifyOtpApi,
@@ -87,48 +87,10 @@ async function handleWebhookRoute(request: Request, url: URL): Promise<Response 
     }
   }
 
-  // 2. Shiprocket Shipping Webhook (URL avoids restricted keywords per Shiprocket policy)
-  if (url.pathname === "/api/webhooks/shipping" && request.method === "POST") {
-    try {
-      const rawBody = await request.text();
-      const apiKeyHeader =
-        request.headers.get("x-api-key") ||
-        request.headers.get("x-webhook-secret") ||
-        request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-      const eventIdHeader = request.headers.get("x-event-id");
-
-      // Webhook authenticity verification: reject unsigned or invalid requests
-      if (!verifyShiprocketWebhookSignature(apiKeyHeader)) {
-        console.error("[Shiprocket Webhook] Rejected: Missing or invalid x-api-key header");
-        return new Response(JSON.stringify({ error: "Unauthorized: Invalid x-api-key header" }), {
-          status: 401,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-
-      let payload: Record<string, unknown> = {};
-      try {
-        payload = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
-      } catch {
-        return new Response(JSON.stringify({ error: "Invalid JSON payload" }), {
-          status: 400,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-
-      const result = await processShiprocketWebhook(payload, eventIdHeader);
-
-      return new Response(JSON.stringify({ status: "success", received: true, ...result }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    } catch (err) {
-      console.error("[Shiprocket Webhook] Error processing event:", err);
-      return new Response(JSON.stringify({ error: "Internal shipping webhook error" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
+  // 2. Shiprocket Tracking Webhook (primary endpoint + legacy /api/webhooks/shipping alias)
+  const pathname = url.pathname.replace(/\/+$/, "");
+  if (pathname === "/api/webhooks/shipping-updates" || pathname === "/api/webhooks/shipping") {
+    return await handleShiprocketWebhookHttpRequest(request);
   }
 
   return null;
