@@ -312,7 +312,7 @@ function ProductPage() {
       if (!res.serviceable) {
         if (res.providerStatus === "pending_credentials") {
           setPinMsg(
-            `PIN ${pin} format valid — live ShipMaxx360 courier serviceability check is pending merchant credentials.`,
+            `PIN ${pin} format valid — live Shiprocket courier serviceability check is pending merchant credentials.`,
           );
           return;
         }

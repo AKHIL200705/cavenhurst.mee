@@ -14,7 +14,11 @@ export interface AdminSettingsData {
   pickup_address_city?: string | null | undefined;
   pickup_address_state?: string | null | undefined;
   pickup_phone?: string | null | undefined;
+  shiprocket_pickup_location?: string | null | undefined;
   default_package_weight_grams?: number | null | undefined;
+  default_length_cm?: number | null | undefined;
+  default_breadth_cm?: number | null | undefined;
+  default_height_cm?: number | null | undefined;
   package_type?: string | null | undefined;
   cod_enabled?: boolean | null | undefined;
 }
@@ -32,7 +36,11 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
   const [pickupAddressCity, setPickupAddressCity] = useState("");
   const [pickupAddressState, setPickupAddressState] = useState("");
   const [pickupPhone, setPickupPhone] = useState("");
+  const [shiprocketPickupLocation, setShiprocketPickupLocation] = useState("");
   const [defaultWeight, setDefaultWeight] = useState("500");
+  const [defaultLength, setDefaultLength] = useState("30");
+  const [defaultBreadth, setDefaultBreadth] = useState("25");
+  const [defaultHeight, setDefaultHeight] = useState("4");
   const [packageType, setPackageType] = useState("One packed T-shirt");
   const [codEnabled, setCodEnabled] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -111,7 +119,11 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
       setPickupAddressCity(settings.pickup_address_city || "");
       setPickupAddressState(settings.pickup_address_state || "");
       setPickupPhone(settings.pickup_phone || "");
+      setShiprocketPickupLocation(settings.shiprocket_pickup_location || "");
       setDefaultWeight(String(settings.default_package_weight_grams || 500));
+      setDefaultLength(String(settings.default_length_cm || 30));
+      setDefaultBreadth(String(settings.default_breadth_cm || 25));
+      setDefaultHeight(String(settings.default_height_cm || 4));
       setPackageType(settings.package_type || "One packed T-shirt");
       setCodEnabled(settings.cod_enabled ?? true);
     }
@@ -131,7 +143,11 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
             pickup_address_city: pickupAddressCity.trim(),
             pickup_address_state: pickupAddressState.trim(),
             pickup_phone: pickupPhone.trim(),
+            shiprocket_pickup_location: shiprocketPickupLocation.trim() || undefined,
             default_package_weight_grams: Number(defaultWeight) || 500,
+            default_length_cm: Number(defaultLength) || 30,
+            default_breadth_cm: Number(defaultBreadth) || 25,
+            default_height_cm: Number(defaultHeight) || 4,
             package_type: packageType.trim(),
             cod_enabled: codEnabled,
           },
@@ -154,8 +170,8 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
           Store Logistics & Dispatch Hub Settings
         </h2>
         <p className="text-xs text-muted-foreground font-sans">
-          Origin coordinates used by ShipMaxx360 to compute live distance-based courier rates and
-          schedule automated courier pickups.
+          Origin coordinates and package dimensions used by Shiprocket to compute live courier
+          serviceability, shipping charges, and schedule courier pickups.
         </p>
       </div>
 
@@ -238,6 +254,18 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
         <div className="grid gap-4 sm:grid-cols-2 pt-2 border-t border-border">
           <div>
             <label className="block font-semibold text-silver mb-1.5">
+              Shiprocket Pickup Location Nickname
+            </label>
+            <input
+              type="text"
+              value={shiprocketPickupLocation}
+              onChange={(e) => setShiprocketPickupLocation(e.target.value)}
+              placeholder="Primary"
+              className="w-full rounded-md border border-input bg-background p-2 font-mono outline-none focus:border-gold"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-silver mb-1.5">
               Default Garment Weight (grams)
             </label>
             <input
@@ -250,7 +278,43 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
               className="w-full rounded-md border border-input bg-background p-2 font-mono outline-none"
             />
           </div>
-          <div>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-4">
+          <div className="sm:col-span-1">
+            <label className="block font-semibold text-silver mb-1.5">Length (cm)</label>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={defaultLength}
+              onChange={(e) => setDefaultLength(e.target.value)}
+              className="w-full rounded-md border border-input bg-background p-2 font-mono outline-none"
+            />
+          </div>
+          <div className="sm:col-span-1">
+            <label className="block font-semibold text-silver mb-1.5">Breadth (cm)</label>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={defaultBreadth}
+              onChange={(e) => setDefaultBreadth(e.target.value)}
+              className="w-full rounded-md border border-input bg-background p-2 font-mono outline-none"
+            />
+          </div>
+          <div className="sm:col-span-1">
+            <label className="block font-semibold text-silver mb-1.5">Height (cm)</label>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={defaultHeight}
+              onChange={(e) => setDefaultHeight(e.target.value)}
+              className="w-full rounded-md border border-input bg-background p-2 font-mono outline-none"
+            />
+          </div>
+          <div className="sm:col-span-1">
             <label className="block font-semibold text-silver mb-1.5">Package Packaging Type</label>
             <input
               type="text"

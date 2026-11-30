@@ -11,6 +11,8 @@ export interface SummaryProps {
   subtotalOverride?: number | undefined;
   couponCodeOverride?: string | null | undefined;
   couponRuleOverride?: CouponPricingRule | null | undefined;
+  shippingFeeRupeesOverride?: number | undefined;
+  courierLabel?: string | undefined;
   codFeeRupees?: number | undefined;
   taxRateBps?: number | undefined;
 }
@@ -20,6 +22,8 @@ export function Summary({
   subtotalOverride,
   couponCodeOverride,
   couponRuleOverride,
+  shippingFeeRupeesOverride,
+  courierLabel,
   codFeeRupees,
   taxRateBps,
 }: SummaryProps = {}) {
@@ -33,6 +37,7 @@ export function Summary({
     subtotalRupees: hasExplicitTotals ? subtotalOverride : storeSubtotal,
     couponCode: effectiveCoupon,
     couponRule: couponRuleOverride,
+    shippingFeeRupeesOverride,
     codFeeRupees,
     taxRateBps,
   });
@@ -52,7 +57,10 @@ export function Summary({
           {t.couponRejectionReason}
         </p>
       )}
-      <Row l="Shipping" v={t.shipping ? formatINR(t.shipping) : "Free"} />
+      <Row
+        l={courierLabel ? `Shipping (${courierLabel})` : "Shipping"}
+        v={t.shipping ? formatINR(t.shipping) : "Free"}
+      />
       {t.codFee > 0 && <Row l="Cash on Delivery Fee" v={formatINR(t.codFee)} />}
       {t.taxes > 0 && <Row l="Taxes (GST)" v={formatINR(t.taxes)} />}
       <div className="my-3 h-px bg-border" />

@@ -11,8 +11,8 @@ describe("cart totals", () => {
   it("ships free on orders of ₹1,999 or more", () => {
     expect(computeTotals(1999).shipping).toBe(0);
   });
-  it("charges shipping below ₹1,999", () => {
-    expect(computeTotals(1099).shipping).toBe(99);
+  it("charges ₹0 shipping across all orders", () => {
+    expect(computeTotals(1099).shipping).toBe(0);
   });
   it("applies CAVEN10 as 10% off", () => {
     expect(computeTotals(2000, "caven10").discount).toBe(200);
@@ -26,20 +26,20 @@ describe("integer-paise checkout pricing engine", () => {
     expect(toPaise(1999.99)).toBe(199999);
   });
 
-  it("computes direct Buy Now single item independently of cart", () => {
+  it("computes direct Buy Now single item independently of cart with ₹0 shipping", () => {
     const direct = calculateOrderPricingPaise({
       items: [{ price: 879, qty: 1 }],
       couponCode: null,
     });
     expect(direct.subtotal).toBe(879);
     expect(direct.discount).toBe(0);
-    expect(direct.shipping).toBe(99);
-    expect(direct.total).toBe(978);
-    expect(direct.totalPaise).toBe(97800);
+    expect(direct.shipping).toBe(0);
+    expect(direct.total).toBe(879);
+    expect(direct.totalPaise).toBe(87900);
     expect(direct.totalPaise).toBe(direct.total * 100);
   });
 
-  it("enforces coupon minimum order value and shipping threshold after discount", () => {
+  it("enforces coupon minimum order value with ₹0 shipping", () => {
     const rule: CouponPricingRule = {
       code: "CAVEN10",
       discountType: "percentage",
@@ -62,9 +62,9 @@ describe("integer-paise checkout pricing engine", () => {
       couponRule: rule,
     });
     expect(dropsBelowFreeShip.discount).toBe(200);
-    expect(dropsBelowFreeShip.shipping).toBe(99);
-    expect(dropsBelowFreeShip.total).toBe(1899);
-    expect(dropsBelowFreeShip.totalPaise).toBe(189900);
+    expect(dropsBelowFreeShip.shipping).toBe(0);
+    expect(dropsBelowFreeShip.total).toBe(1800);
+    expect(dropsBelowFreeShip.totalPaise).toBe(180000);
 
     const qualifiesFreeShip = calculateOrderPricingPaise({
       items: [{ price: 749, qty: 3 }],
@@ -103,7 +103,7 @@ describe("integer-paise checkout pricing engine", () => {
       },
     });
     expect(fixed.discount).toBe(300);
-    expect(fixed.shipping).toBe(99);
-    expect(fixed.total).toBe(999);
+    expect(fixed.shipping).toBe(0);
+    expect(fixed.total).toBe(900);
   });
 });

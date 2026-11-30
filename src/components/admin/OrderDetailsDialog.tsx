@@ -1,11 +1,32 @@
 import { useState } from "react";
 import { formatINR } from "@/lib/pricing";
-import { X, Truck, CreditCard, User, MapPin, RotateCcw, Ban, History } from "lucide-react";
+import { sanitizeCarrierUrl } from "@/lib/tracking";
+import {
+  X,
+  Truck,
+  CreditCard,
+  User,
+  MapPin,
+  RotateCcw,
+  Ban,
+  History,
+  FileText,
+  CalendarClock,
+  RefreshCw,
+  ClipboardList,
+  ExternalLink,
+} from "lucide-react";
 import { toast } from "sonner";
 import {
   updateAdminOrderStatusServerFn,
   cancelAdminOrderServerFn,
   createAdminShipmentServerFn,
+  assignAdminAwbServerFn,
+  generateAdminLabelServerFn,
+  scheduleAdminPickupServerFn,
+  generateAdminManifestServerFn,
+  cancelAdminShipmentServerFn,
+  refreshAdminTrackingServerFn,
   initiateAdminRefundServerFn,
 } from "@/server/admin";
 
@@ -35,8 +56,18 @@ export interface OrderDetailsOrder {
   payment_status: string;
   razorpay_payment_id?: string | null | undefined;
   razorpay_order_id?: string | null | undefined;
+  shiprocket_order_id?: string | null | undefined;
+  shiprocket_shipment_id?: string | null | undefined;
   courier_partner?: string | null | undefined;
+  courier_name?: string | null | undefined;
   awb_number?: string | null | undefined;
+  awb_code?: string | null | undefined;
+  shipping_charge?: number | null | undefined;
+  package_weight?: number | null | undefined;
+  pickup_status?: string | null | undefined;
+  label_url?: string | null | undefined;
+  manifest_url?: string | null | undefined;
+  tracking_url?: string | null | undefined;
   customer_name?: string | null | undefined;
   customer_email?: string | null | undefined;
   customer_phone?: string | null | undefined;
@@ -83,10 +114,21 @@ export interface OrderDetailsPayment {
 
 export interface OrderDetailsShipment {
   id?: string | undefined;
+  shiprocket_order_id?: string | null | undefined;
+  shiprocket_shipment_id?: string | null | undefined;
   courier_partner?: string | null | undefined;
+  courier_name?: string | null | undefined;
   awb_number?: string | null | undefined;
+  awb_code?: string | null | undefined;
   status?: string | null | undefined;
+  shipment_status?: string | null | undefined;
+  pickup_status?: string | null | undefined;
+  shipping_charge?: number | null | undefined;
+  package_weight?: number | null | undefined;
   shipping_label_url?: string | null | undefined;
+  label_url?: string | null | undefined;
+  manifest_url?: string | null | undefined;
+  tracking_url?: string | null | undefined;
 }
 
 export interface OrderDetailsRefund {
@@ -184,11 +226,108 @@ export function OrderDetailsDialog({
         },
       });
       toast.success(
-        `Shipment created: AWB ${res.result.awbNumber || "Generated"} via ${res.result.courierPartner || "ShipMaxx360"}`,
+        `Shipment created: AWB ${res.result.awbCode || res.result.awbNumber || "Pending"} via ${res.result.courierName || res.result.courierPartner || "Shiprocket"}`,
       );
       onUpdated();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to dispatch shipment");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAssignAwb = async () => {
+    setLoading(true);
+    try {
+      const res = await assignAdminAwbServerFn({ data: { authToken, orderId: order.id } });
+      toast.success(`AWB generated: ${res.awbCode || "Assigned"}`);
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to assign AWB");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGenerateLabel = async () => {
+    setLoading(true);
+    try {
+      const res = await generateAdminLabelServerFn({ data: { authToken, orderId: order.id } });
+      toast.success("Shiprocket label generated.");
+      if (res.labelUrl && typeof window !== "undefined") {
+        window.open(res.labelUrl, "_blank", "noopener,noreferrer");
+      }
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Label generation failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSchedulePickup = async () => {
+    setLoading(true);
+    try {
+      const res = await scheduleAdminPickupServerFn({ data: { authToken, orderId: order.id } });
+      toast.success(
+        `Courier pickup scheduled${res.pickupTokenNumber ? ` (${res.pickupTokenNumber})` : ""}.`,
+      );
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Pickup scheduling failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGenerateManifest = async () => {
+    setLoading(true);
+    try {
+      const res = await generateAdminManifestServerFn({ data: { authToken, orderId: order.id } });
+      toast.success("Manifest generated.");
+      if (res.manifestUrl && typeof window !== "undefined") {
+        window.open(res.manifestUrl, "_blank", "noopener,noreferrer");
+      }
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Manifest generation failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRefreshTracking = async () => {
+    const query =
+      shipment?.awb_code ||
+      shipment?.awb_number ||
+      order.awb_code ||
+      order.awb_number ||
+      order.order_number;
+    if (!query) {
+      toast.error("No AWB or Order Number found for tracking sync.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await refreshAdminTrackingServerFn({ data: { authToken, query } });
+      toast.success(`Tracking updated: ${res.trackingStageLabel || "Synced"}`);
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Tracking refresh failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCancelShipment = async () => {
+    if (!window.confirm("Cancel Shiprocket shipment for this order?")) return;
+    setLoading(true);
+    try {
+      const res = await cancelAdminShipmentServerFn({ data: { authToken, orderId: order.id } });
+      toast.success(res.message || "Shipment cancelled.");
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to cancel shipment");
     } finally {
       setLoading(false);
     }
@@ -339,15 +478,95 @@ export function OrderDetailsDialog({
               <div className="flex items-center justify-between pt-2 border-t border-border/50">
                 <span className="text-muted-foreground">Shipment Courier:</span>
                 <span className="font-semibold">
-                  {order.courier_partner || shipment?.courier_partner || "Unassigned"}
+                  {order.courier_name ||
+                    order.courier_partner ||
+                    shipment?.courier_name ||
+                    shipment?.courier_partner ||
+                    "Unassigned"}
                 </span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-muted-foreground">AWB Tracking Number:</span>
                 <span className="font-mono font-bold text-electric break-all">
-                  {order.awb_number || shipment?.awb_number || "None"}
+                  {order.awb_code ||
+                    order.awb_number ||
+                    shipment?.awb_code ||
+                    shipment?.awb_number ||
+                    "None"}
                 </span>
               </div>
+              {(order.shiprocket_order_id || shipment?.shiprocket_order_id) && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Shiprocket Order / Ship ID:</span>
+                  <span className="font-mono text-[11px] break-all">
+                    {order.shiprocket_order_id || shipment?.shiprocket_order_id} /{" "}
+                    {order.shiprocket_shipment_id || shipment?.shiprocket_shipment_id || "—"}
+                  </span>
+                </div>
+              )}
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Pickup Status:</span>
+                <span className="font-mono text-[11px] uppercase">
+                  {order.pickup_status || shipment?.pickup_status || "unscheduled"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Shipping Charge / Weight:</span>
+                <span className="font-mono text-[11px]">
+                  {formatINR(
+                    Number(
+                      order.shipping_charge ?? shipment?.shipping_charge ?? order.shipping_fee ?? 0,
+                    ),
+                  )}{" "}
+                  · {order.package_weight ?? shipment?.package_weight ?? 0.5} kg
+                </span>
+              </div>
+              {(() => {
+                const labelHref = sanitizeCarrierUrl(
+                  order.label_url || shipment?.label_url || shipment?.shipping_label_url,
+                );
+                const manifestHref = sanitizeCarrierUrl(
+                  order.manifest_url || shipment?.manifest_url,
+                );
+                const trackingHref = sanitizeCarrierUrl(
+                  order.tracking_url || shipment?.tracking_url,
+                );
+                if (!labelHref && !manifestHref && !trackingHref) return null;
+                return (
+                  <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+                    {labelHref && (
+                      <a
+                        href={labelHref}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-electric hover:underline font-medium"
+                      >
+                        <FileText className="h-3 w-3" /> Label PDF
+                      </a>
+                    )}
+                    {manifestHref && (
+                      <a
+                        href={manifestHref}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-electric hover:underline font-medium"
+                      >
+                        <ClipboardList className="h-3 w-3" /> Manifest PDF
+                      </a>
+                    )}
+                    {trackingHref && (
+                      <a
+                        href={trackingHref}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-silver hover:underline font-medium"
+                      >
+                        <ExternalLink className="h-3 w-3" /> Live Track
+                      </a>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -535,6 +754,7 @@ export function OrderDetailsDialog({
                 <option value="confirmed">Confirmed</option>
                 <option value="processing">Processing</option>
                 <option value="packed">Packed</option>
+                <option value="ready_to_ship">Ready to Ship</option>
                 <option value="shipped">Shipped</option>
                 <option value="in_transit">In Transit</option>
                 <option value="out_for_delivery">Out for Delivery</option>
@@ -553,7 +773,8 @@ export function OrderDetailsDialog({
                 className="max-w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs outline-none focus:border-electric"
               >
                 <option value="unfulfilled">Unfulfilled</option>
-                <option value="shipment_created">Shipment Created</option>
+                <option value="created">Created</option>
+                <option value="ready_to_ship">Ready to Ship</option>
                 <option value="shipped">Shipped</option>
                 <option value="in_transit">In Transit</option>
                 <option value="out_for_delivery">Out for Delivery</option>
@@ -573,15 +794,75 @@ export function OrderDetailsDialog({
 
             {/* Quick Actions */}
             <div className="flex flex-wrap items-center gap-2">
-              {!order.awb_number && order.status !== "cancelled" && (
-                <button
-                  onClick={handleCreateShipment}
-                  disabled={loading}
-                  className="flex items-center gap-1.5 rounded-md bg-electric/20 border border-electric/40 px-3 py-1.5 text-xs font-bold text-electric hover:bg-electric/30 transition"
-                >
-                  <Truck className="h-3.5 w-3.5" /> Ship with ShipMaxx360
-                </button>
-              )}
+              {!(order.shiprocket_shipment_id || shipment?.shiprocket_shipment_id) &&
+                !(order.awb_code || order.awb_number) &&
+                order.status !== "cancelled" && (
+                  <button
+                    onClick={handleCreateShipment}
+                    disabled={loading}
+                    className="flex items-center gap-1.5 rounded-md bg-electric/20 border border-electric/40 px-3 py-1.5 text-xs font-bold text-electric hover:bg-electric/30 transition"
+                  >
+                    <Truck className="h-3.5 w-3.5" /> Dispatch with Shiprocket
+                  </button>
+                )}
+
+              {(order.shiprocket_shipment_id || shipment?.shiprocket_shipment_id) &&
+                !(
+                  order.awb_code ||
+                  order.awb_number ||
+                  shipment?.awb_code ||
+                  shipment?.awb_number
+                ) &&
+                order.status !== "cancelled" && (
+                  <button
+                    onClick={handleAssignAwb}
+                    disabled={loading}
+                    className="flex items-center gap-1.5 rounded-md bg-electric/20 border border-electric/40 px-3 py-1.5 text-xs font-bold text-electric hover:bg-electric/30 transition"
+                  >
+                    <Truck className="h-3.5 w-3.5" /> Assign AWB
+                  </button>
+                )}
+
+              {(order.shiprocket_shipment_id || shipment?.shiprocket_shipment_id) &&
+                order.status !== "cancelled" && (
+                  <>
+                    <button
+                      onClick={handleGenerateLabel}
+                      disabled={loading}
+                      className="flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-semibold hover:bg-accent transition"
+                    >
+                      <FileText className="h-3.5 w-3.5 text-electric" /> Label
+                    </button>
+                    <button
+                      onClick={handleSchedulePickup}
+                      disabled={loading}
+                      className="flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-semibold hover:bg-accent transition"
+                    >
+                      <CalendarClock className="h-3.5 w-3.5 text-electric" /> Pickup
+                    </button>
+                    <button
+                      onClick={handleGenerateManifest}
+                      disabled={loading}
+                      className="flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-semibold hover:bg-accent transition"
+                    >
+                      <ClipboardList className="h-3.5 w-3.5 text-electric" /> Manifest
+                    </button>
+                    <button
+                      onClick={handleRefreshTracking}
+                      disabled={loading}
+                      className="flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-semibold hover:bg-accent transition"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5 text-electric" /> Track
+                    </button>
+                    <button
+                      onClick={handleCancelShipment}
+                      disabled={loading}
+                      className="flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/10 transition"
+                    >
+                      <Ban className="h-3.5 w-3.5" /> Cancel Shipment
+                    </button>
+                  </>
+                )}
 
               {order.payment_status === "paid" && order.razorpay_payment_id && (
                 <button

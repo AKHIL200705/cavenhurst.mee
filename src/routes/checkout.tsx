@@ -95,7 +95,7 @@ const STATES = [
 
 const METHODS = [
   { id: "online", label: "Pay Online", sub: "UPI, Cards, NetBanking (via Razorpay)" },
-  { id: "cod", label: "Cash on Delivery", sub: "Pay cash upon delivery (ShipMaxx360)" },
+  { id: "cod", label: "Cash on Delivery", sub: "Pay cash upon delivery (Shiprocket)" },
 ] as const;
 
 function loadRazorpayScript(): Promise<boolean> {
@@ -159,12 +159,37 @@ function Checkout() {
     [checkoutItems],
   );
 
+  const [shippingInfo, setShippingInfo] = useState<{
+    checking: boolean;
+    serviceable?: boolean | null | undefined;
+    providerStatus?: "connected" | "pending_credentials" | undefined;
+    message?: string | undefined;
+    courier?: string | undefined;
+    courierCompanyId?: number | undefined;
+    shippingCharge?: number | undefined;
+    estimatedDays?: number | undefined;
+    estimatedDelivery?: string | undefined;
+    couriers?:
+      | Array<{
+          courierCompanyId: number;
+          courierName: string;
+          rate: number;
+          etd: string;
+          estimatedDeliveryDays: number | null;
+        }>
+      | undefined;
+  }>({
+    checking: false,
+    serviceable: null,
+  });
+
   const checkoutPricing = useMemo(
     () =>
       calculateOrderPricingPaise({
         items: checkoutPricedItems,
         couponCode: activeCoupon,
         couponRule: activeCouponRule,
+        shippingFeeRupeesOverride: 0,
       }),
     [checkoutPricedItems, activeCoupon, activeCouponRule],
   );
@@ -180,18 +205,6 @@ function Checkout() {
     isCod: boolean;
     awbNumber?: string | undefined;
   } | null>(null);
-
-  const [shippingInfo, setShippingInfo] = useState<{
-    checking: boolean;
-    serviceable: boolean | null;
-    providerStatus?: "connected" | "pending_credentials" | undefined;
-    message?: string | undefined;
-    courier?: string | undefined;
-    estimatedDays?: number | undefined;
-  }>({
-    checking: false,
-    serviceable: null,
-  });
 
   const [savedAddresses, setSavedAddresses] = useState<SavedAddressOption[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string>("new");
@@ -269,19 +282,34 @@ function Checkout() {
       }
     };
 
-  const checkPincode = async (pincode: string, mode: "prepaid" | "cod") => {
+  const checkPincode = async (
+    pincode: string,
+    mode: "prepaid" | "cod",
+    selectedCourierId?: number,
+  ) => {
     setShippingInfo((s) => ({ ...s, checking: true }));
     try {
+      const totalQty = checkoutItems.reduce((sum, item) => sum + Math.max(1, item.qty), 0);
       const res = await checkPincodeServiceabilityFn({
-        data: { pincode, paymentMode: mode },
+        data: {
+          pincode,
+          paymentMode: mode,
+          weightGrams: Math.max(500, totalQty * 500),
+          declaredValue: checkoutPricing.subtotal,
+          courierCompanyId: selectedCourierId,
+        },
       });
       setShippingInfo({
         checking: false,
         serviceable: res.serviceable,
         providerStatus: res.providerStatus,
         message: res.message,
-        courier: res.courierPartner,
+        courier: res.courier || res.courierPartner,
+        courierCompanyId: res.courierCompanyId,
+        shippingCharge: res.shippingCharge,
         estimatedDays: res.estimatedDays,
+        estimatedDelivery: res.estimatedDelivery,
+        couriers: res.couriers,
       });
     } catch (err) {
       setShippingInfo({
@@ -289,7 +317,7 @@ function Checkout() {
         serviceable: false,
         providerStatus: "connected",
         message:
-          err instanceof Error ? err.message : "Could not verify serviceability with ShipMaxx360.",
+          err instanceof Error ? err.message : "Could not verify serviceability with Shiprocket.",
       });
     }
   };
@@ -357,7 +385,7 @@ function Checkout() {
 
         {orderSuccess.awbNumber && (
           <div className="mt-6 inline-block rounded-lg border border-border bg-card p-4 text-sm">
-            <span className="text-muted-foreground">ShipMaxx360 AWB: </span>
+            <span className="text-muted-foreground">Shiprocket AWB: </span>
             <span className="font-mono font-bold text-foreground">{orderSuccess.awbNumber}</span>
           </div>
         )}
@@ -410,7 +438,7 @@ function Checkout() {
     try {
       const attemptFingerprint = `${checkoutMode}|${JSON.stringify(
         checkoutItems.map((item) => [item.slug, item.size, item.color, item.qty]),
-      )}|${activeCoupon || ""}|${paymentMode}|${f.pin.trim()}`;
+      )}|${activeCoupon || ""}|${paymentMode}|${f.pin.trim()}|${shippingInfo.courierCompanyId || ""}`;
 
       if (!attemptKeyRef.current || attemptKeyRef.current.fingerprint !== attemptFingerprint) {
         const key =
@@ -430,6 +458,7 @@ function Checkout() {
           paymentMethod: paymentMode,
           checkoutMode,
           idempotencyKey: attemptKeyRef.current.key,
+          courierCompanyId: shippingInfo.courierCompanyId,
         },
       });
 
@@ -578,7 +607,7 @@ function Checkout() {
             Checkout
           </h1>
           <p className="mt-2 text-xs sm:text-sm text-silver font-medium">
-            Official CAVENHUSRT store · Dispatched via ShipMaxx360 from Andhra Pradesh Hub (521212)
+            Official CAVENHUSRT store · Dispatched via Shiprocket from Andhra Pradesh Hub (521212)
           </p>
         </div>
 
@@ -720,30 +749,68 @@ function Checkout() {
               />
               {shippingInfo.checking && (
                 <p className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Verifying ShipMaxx360
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Verifying Shiprocket
                   serviceability...
                 </p>
               )}
-              {shippingInfo.serviceable === true && (
-                <p className="mt-2 flex items-center gap-2 text-xs font-semibold text-emerald-500">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Serviceable via {shippingInfo.courier || "ShipMaxx360"}
-                  {shippingInfo.estimatedDays
-                    ? ` · Estimated delivery in ${shippingInfo.estimatedDays} days`
-                    : ""}
-                </p>
+              {shippingInfo.serviceable === true && shippingInfo.providerStatus === "connected" && (
+                <div className="mt-2 space-y-2">
+                  <p className="flex flex-wrap items-center gap-2 text-xs font-semibold text-emerald-500">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>
+                      Serviceable via {shippingInfo.courier || "Shiprocket"}
+                      {shippingInfo.estimatedDelivery
+                        ? ` · Est. delivery ${shippingInfo.estimatedDelivery}`
+                        : shippingInfo.estimatedDays
+                          ? ` · Est. delivery in ${shippingInfo.estimatedDays} days`
+                          : ""}
+                      {" · Free Shipping"}
+                    </span>
+                  </p>
+                  {shippingInfo.couriers && shippingInfo.couriers.length > 1 && (
+                    <select
+                      aria-label="Select Shiprocket courier partner"
+                      value={shippingInfo.courierCompanyId || ""}
+                      onChange={(e) => {
+                        const cid = Number(e.target.value);
+                        const match = shippingInfo.couriers?.find(
+                          (c) => c.courierCompanyId === cid,
+                        );
+                        if (match) {
+                          setShippingInfo((prev) => ({
+                            ...prev,
+                            courier: match.courierName,
+                            courierCompanyId: match.courierCompanyId,
+                            shippingCharge: Math.round(match.rate),
+                            estimatedDays: match.estimatedDeliveryDays ?? undefined,
+                            estimatedDelivery: match.etd || undefined,
+                          }));
+                        }
+                      }}
+                      className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs outline-none focus:border-electric"
+                    >
+                      {shippingInfo.couriers.map((c) => (
+                        <option key={c.courierCompanyId} value={c.courierCompanyId}>
+                          {c.courierName}
+                          {c.etd ? ` (${c.etd})` : ""} — Free
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
               )}
               {shippingInfo.providerStatus === "pending_credentials" && (
                 <p className="mt-2 flex items-center gap-2 text-xs font-semibold text-emerald-500">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  Valid 6-digit Indian PIN code · Courier dispatch scheduled upon order confirmation
+                  Valid 6-digit Indian PIN code · Live courier rates &amp; delivery date will show
+                  once Shiprocket credentials are active
                 </p>
               )}
               {shippingInfo.serviceable === false &&
                 shippingInfo.providerStatus !== "pending_credentials" && (
                   <p className="mt-2 text-xs font-semibold text-amber-300">
                     {shippingInfo.message ||
-                      "This delivery pincode is not serviceable by ShipMaxx360."}
+                      "This delivery pincode is not serviceable by Shiprocket couriers."}
                   </p>
                 )}
             </div>
@@ -795,7 +862,7 @@ function Checkout() {
             <span>
               {paymentMode === "online"
                 ? "Online payments are processed securely via Razorpay (UPI, Credit/Debit Cards, NetBanking)."
-                : "Pay in cash to the ShipMaxx360 delivery executive upon parcel arrival."}
+                : "Pay in cash to the Shiprocket courier executive upon parcel arrival."}
             </span>
           </div>
         </section>
@@ -1009,6 +1076,12 @@ function Checkout() {
           items={checkoutPricedItems}
           couponCodeOverride={activeCoupon}
           couponRuleOverride={activeCouponRule}
+          shippingFeeRupeesOverride={0}
+          courierLabel={
+            shippingInfo.providerStatus === "connected" && shippingInfo.courier
+              ? shippingInfo.courier
+              : undefined
+          }
         />
 
         {paymentError && (

@@ -10,7 +10,7 @@ import { faqJsonLd } from "@/lib/seo";
 
 const faqs: [string, string][] = [
   ["How long does delivery take?", "Orders are delivered across India in 3–7 business days."],
-  ["Is shipping free?", "Yes, on orders above ₹1,999. Below that, a flat ₹99 applies."],
+  ["Is shipping free?", "Yes, shipping is ₹0 (completely free) across India on all orders."],
   [
     "What is your return policy?",
     "Easy 7-day returns and exchanges on unworn items with tags attached.",

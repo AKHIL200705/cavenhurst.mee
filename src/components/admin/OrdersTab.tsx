@@ -29,7 +29,9 @@ export interface AdminOrderItem {
   status: string;
   total: number;
   awb_number?: string | null | undefined;
+  awb_code?: string | null | undefined;
   courier_partner?: string | null | undefined;
+  courier_name?: string | null | undefined;
 }
 
 export interface AdminOrderDetailsResult {
@@ -64,6 +66,7 @@ const FILTERS = [
   { id: "paid", label: "Paid" },
   { id: "cod", label: "Cash on Delivery" },
   { id: "processing", label: "Processing" },
+  { id: "ready_to_ship", label: "Ready to Ship" },
   { id: "shipped", label: "Shipped" },
   { id: "delivered", label: "Delivered" },
   { id: "cancelled", label: "Cancelled" },
@@ -216,13 +219,13 @@ export function OrdersTab({
                       </span>
                     </td>
                     <td className="p-3.5">
-                      {o.awb_number ? (
+                      {o.awb_code || o.awb_number ? (
                         <div>
                           <span className="font-mono text-electric font-bold block">
-                            {o.awb_number}
+                            {o.awb_code || o.awb_number}
                           </span>
                           <span className="text-[10px] text-muted-foreground">
-                            {o.courier_partner || "ShipMaxx360"}
+                            {o.courier_name || o.courier_partner || "Shiprocket"}
                           </span>
                         </div>
                       ) : (

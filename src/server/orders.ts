@@ -18,10 +18,11 @@ import {
   isRazorpayConfigured,
 } from "./razorpay";
 import {
-  createShipMaxxShipment,
-  checkShipMaxxServiceability,
-  trackShipMaxxShipment,
-} from "./shipmaxx";
+  createShiprocketShipment,
+  checkShiprocketServiceability,
+  trackShiprocketShipment,
+  loadDispatchSettings,
+} from "./shiprocket";
 import {
   getVariantAvailableStock,
   parseStockMap,
@@ -60,6 +61,7 @@ export interface PlaceOrderInput {
   paymentMethod: "online" | "cod";
   checkoutMode?: "DIRECT_BUY" | "CART_CHECKOUT" | undefined;
   idempotencyKey?: string | undefined;
+  courierCompanyId?: number | undefined;
 }
 
 /**
@@ -159,7 +161,11 @@ function generateOrderNumber(): string {
  * Queries current active prices, inventory stock and validates coupons against real database records.
  * Never trusts client prices or fake static product data!
  */
-async function calculateOrderTotals(cart: CheckoutCartItemInput[], couponCode: string | null) {
+async function calculateOrderTotals(
+  cart: CheckoutCartItemInput[],
+  couponCode: string | null,
+  shippingFeeRupeesOverride?: number | undefined,
+) {
   const itemsWithDetails: Array<{
     productId?: string | undefined;
     variantId?: string | undefined;
@@ -441,6 +447,7 @@ async function calculateOrderTotals(cart: CheckoutCartItemInput[], couponCode: s
     items: itemsWithDetails.map((item) => ({ price: item.price, qty: item.qty })),
     couponCode: cleanCode,
     couponRule,
+    shippingFeeRupeesOverride,
   });
 
   if (cleanCode && pricing.couponRejectionReason) {
@@ -602,11 +609,22 @@ export const validateCouponServerFn = createServerFn({ method: "POST" })
  * Checks prepaid and COD serviceability separately using official rules.
  */
 export const checkPincodeServiceabilityFn = createServerFn({ method: "POST" })
-  .validator((data: { pincode: string; paymentMode?: "prepaid" | "cod" }) => data)
+  .validator(
+    (data: {
+      pincode: string;
+      paymentMode?: "prepaid" | "cod" | undefined;
+      weightGrams?: number | undefined;
+      declaredValue?: number | undefined;
+      courierCompanyId?: number | undefined;
+    }) => data,
+  )
   .handler(async ({ data }) => {
-    return await checkShipMaxxServiceability({
+    return await checkShiprocketServiceability({
       deliveryPincode: data.pincode,
       paymentMode: data.paymentMode || "prepaid",
+      weightGrams: data.weightGrams,
+      declaredValue: data.declaredValue,
+      courierCompanyId: data.courierCompanyId,
     });
   });
 
@@ -680,9 +698,45 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
       }
     }
 
+    // 2b. Verify live Shiprocket courier serviceability & shipping rate BEFORE finalizing totals
+    const dispatchSettings = await loadDispatchSettings();
+    const totalQty = cart.reduce((sum, item) => sum + Math.max(1, item.qty), 0);
+    const parcelWeightGrams = Math.max(
+      dispatchSettings.defaultWeightGrams,
+      totalQty * dispatchSettings.defaultWeightGrams,
+    );
+    const parcelHeightCm =
+      dispatchSettings.defaultHeightCm * Math.max(1, Math.min(4, Math.ceil(totalQty / 2)));
+
+    const serviceCheck = await checkShiprocketServiceability({
+      deliveryPincode: customer.pin.trim(),
+      paymentMode: paymentMethod === "cod" ? "cod" : "prepaid",
+      weightGrams: parcelWeightGrams,
+      heightCm: parcelHeightCm,
+      courierCompanyId: data.courierCompanyId,
+    });
+
+    if (serviceCheck.providerStatus === "connected" && !serviceCheck.serviceable) {
+      throw new Error(
+        serviceCheck.message ||
+          "Delivery to this PIN code is currently unavailable. Please verify your address.",
+      );
+    }
+
+    if (
+      serviceCheck.providerStatus === "connected" &&
+      paymentMethod === "cod" &&
+      !serviceCheck.codAvailable
+    ) {
+      throw new Error(
+        "Cash on Delivery (COD) is not available for this delivery PIN code. Please select Pay Online.",
+      );
+    }
+
     // 3. Server-side price calculation directly from Supabase database (integer paise)
+    // Checkout shipping price for customers is ₹0 (Free); courier rate stays in shipping metadata.
     const { subtotal, discount, shippingFee, taxes, total, totalPaise, itemsWithDetails } =
-      await calculateOrderTotals(cart, coupon);
+      await calculateOrderTotals(cart, coupon, 0);
     if (itemsWithDetails.length === 0) {
       throw new Error("No valid products found in your order.");
     }
@@ -781,36 +835,17 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
       }
     }
 
-    // 4. Verify live courier serviceability when ShipMaxx360 is connected;
-    // when credentials are pending, 6-digit Indian PIN format check above gates checkout cleanly.
-    const serviceCheck = await checkShipMaxxServiceability({
-      deliveryPincode: customer.pin.trim(),
-      paymentMode: paymentMethod === "cod" ? "cod" : "prepaid",
-    });
-
-    if (serviceCheck.providerStatus === "connected" && !serviceCheck.serviceable) {
-      throw new Error(
-        serviceCheck.message ||
-          "Delivery to this PIN code is currently unavailable. Please verify your address.",
-      );
-    }
-
-    if (
-      serviceCheck.providerStatus === "connected" &&
-      paymentMethod === "cod" &&
-      !serviceCheck.codAvailable
-    ) {
-      throw new Error(
-        "Cash on Delivery (COD) is not available for this delivery PIN code. Please select Pay Online.",
-      );
-    }
-
     const orderNumber = generateOrderNumber();
 
     const shippingJson = {
       address: customer.address.trim(),
       ...(customer.landmark?.trim() ? { landmark: customer.landmark.trim() } : {}),
       city: customer.city.trim(),
+      weightGrams: parcelWeightGrams,
+      heightCm: parcelHeightCm,
+      shippingCharge: shippingFee,
+      ...(serviceCheck.courierCompanyId ? { courierCompanyId: serviceCheck.courierCompanyId } : {}),
+      ...(serviceCheck.courier ? { courierName: serviceCheck.courier } : {}),
       state: customer.state.trim(),
       pincode: customer.pin.trim(),
       country: "India",
@@ -930,7 +965,12 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
         console.warn("[Shipping Address Snapshot] Write warning:", saErr);
       });
 
-      if (verifiedUserId && validCustUuid && !customer.selectedAddressId && customer.saveAddress !== false) {
+      if (
+        verifiedUserId &&
+        validCustUuid &&
+        !customer.selectedAddressId &&
+        customer.saveAddress !== false
+      ) {
         try {
           const cleanPhone = customer.phone.replace(/\D/g, "").slice(-10);
           const cleanLine1 = customer.address.trim();
@@ -964,9 +1004,11 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
         VALUES (
           ${orderId}::uuid,
           ${paymentMethod === "cod" ? "confirmed" : "pending_payment"},
-          ${paymentMethod === "cod"
-            ? "Order placed and confirmed with Cash on Delivery (COD)"
-            : "Order created; awaiting Razorpay payment confirmation"},
+          ${
+            paymentMethod === "cod"
+              ? "Order placed and confirmed with Cash on Delivery (COD)"
+              : "Order created; awaiting Razorpay payment confirmation"
+          },
           ${verifiedUserId || "customer"}
         )
       `.catch(() => {});
@@ -1022,7 +1064,9 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
         qty: item.qty,
         image: item.image,
       }));
-      const { error: itemsErr } = await supabaseAdmin.from("order_items").insert(orderItemsToInsert);
+      const { error: itemsErr } = await supabaseAdmin
+        .from("order_items")
+        .insert(orderItemsToInsert);
       if (itemsErr) {
         await supabaseAdmin.from("orders").delete().eq("id", orderId);
         throw new Error("Failed to record order items. Please try again.");
@@ -1225,8 +1269,12 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
         await releaseOrderInventoryReservations(orderId);
         if (redeemedCouponId) {
           if (sql) {
-            await sql`UPDATE public.coupons SET times_used = GREATEST(0, times_used - 1) WHERE id = ${redeemedCouponId}::uuid`.catch(() => {});
-            await sql`DELETE FROM public.coupon_redemptions WHERE order_id = ${orderId}::uuid`.catch(() => {});
+            await sql`UPDATE public.coupons SET times_used = GREATEST(0, times_used - 1) WHERE id = ${redeemedCouponId}::uuid`.catch(
+              () => {},
+            );
+            await sql`DELETE FROM public.coupon_redemptions WHERE order_id = ${orderId}::uuid`.catch(
+              () => {},
+            );
           } else {
             await supabaseAdmin.from("coupon_redemptions").delete().eq("order_id", orderId);
           }
@@ -1313,7 +1361,10 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
           status: "pending",
         });
         if (pmtInsErr) {
-          console.warn("[Payments Ledger] Initial pending payment write notice:", pmtInsErr.message);
+          console.warn(
+            "[Payments Ledger] Initial pending payment write notice:",
+            pmtInsErr.message,
+          );
         }
       }
 
@@ -1330,14 +1381,15 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
       };
     } else {
       // Cash on Delivery (COD)
-      const shipmentRes = await createShipMaxxShipment({
+      const shipmentRes = await createShiprocketShipment({
         orderId,
         orderNumber,
-        userId: verifiedUserId,
+        userId: verifiedUserId || undefined,
+        customerId: validCustUuid || undefined,
         customerName: customer.name.trim(),
         customerPhone: customer.phone.replace(/\D/g, ""),
         customerEmail: customer.email.trim(),
-        address: {
+        shippingAddress: {
           line1: customer.address.trim(),
           ...(customer.landmark?.trim() ? { line2: customer.landmark.trim() } : {}),
           city: customer.city.trim(),
@@ -1352,7 +1404,13 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
           price: i.price,
         })),
         paymentMode: "cod",
+        subTotal: total,
         codAmount: total,
+        shippingCharge: shippingFee,
+        discount,
+        weightGrams: parcelWeightGrams,
+        heightCm: parcelHeightCm,
+        courierCompanyId: serviceCheck.courierCompanyId ?? data.courierCompanyId,
       });
 
       return {
@@ -1371,7 +1429,7 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
   });
 
 /**
- * Server Function: Verify Razorpay Payment and Dispatch ShipMaxx360 Shipment
+ * Server Function: Verify Razorpay Payment and Dispatch Shiprocket Shipment
  * Cryptographically verifies payment, verifies caller ownership on user-bound orders,
  * ensures captured status, and prevents duplicate processing.
  */
@@ -1424,7 +1482,7 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
       throw new Error(verification.error || "Payment verification failed.");
     }
 
-    // 3. Fetch order details to create prepaid shipment via ShipMaxx360
+    // 3. Fetch order details to create prepaid shipment via Shiprocket
     type VerifyOrderRow = {
       id: string;
       order_number: string | null;
@@ -1433,13 +1491,17 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
       customer_phone: string | null;
       items: Json;
       total: number;
+      subtotal: number | null;
+      discount: number | null;
+      shipping_fee: number | null;
       shipping: Json;
       user_id: string | null;
+      customer_id: string | null;
     };
     let order: VerifyOrderRow | null = null;
     if (sql) {
       const [row] = await sql<VerifyOrderRow[]>`
-        SELECT id, order_number, customer_name, customer_email, customer_phone, items, total, shipping, user_id
+        SELECT id, order_number, customer_name, customer_email, customer_phone, items, total, subtotal, discount, shipping_fee, shipping, user_id, customer_id
         FROM public.orders
         WHERE id = ${data.orderId}::uuid
         LIMIT 1
@@ -1449,7 +1511,7 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
       const { data: restOrder } = await supabaseAdmin
         .from("orders")
         .select(
-          "id, order_number, customer_name, customer_email, customer_phone, items, total, shipping, user_id",
+          "id, order_number, customer_name, customer_email, customer_phone, items, total, subtotal, discount, shipping_fee, shipping, user_id, customer_id",
         )
         .eq("id", data.orderId)
         .single();
@@ -1457,12 +1519,17 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
     }
 
     if (order) {
-      const address =
+      const shippingMeta =
         (order.shipping as {
           address?: string;
+          landmark?: string;
           city?: string;
           state?: string;
           pincode?: string;
+          weightGrams?: number;
+          heightCm?: number;
+          courierCompanyId?: number;
+          shippingCharge?: number;
         }) || {};
 
       const items =
@@ -1474,24 +1541,29 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
           price: number;
         }>) || [];
 
-      await createShipMaxxShipment({
+      await createShiprocketShipment({
         orderId: order.id,
         orderNumber: order.order_number || `CVH-${order.id.slice(0, 8)}`,
-        userId: order.user_id || verifiedUserId,
+        userId: order.user_id || verifiedUserId || undefined,
+        customerId: order.customer_id || undefined,
         customerName: order.customer_name || "Valued Customer",
         customerPhone: order.customer_phone || "",
         customerEmail: order.customer_email || "",
-        address: {
-          line1: address.address || "",
-          ...((address as { landmark?: string }).landmark
-            ? { line2: (address as { landmark?: string }).landmark }
-            : {}),
-          city: address.city || "",
-          state: address.state || "",
-          pincode: address.pincode || "521212",
+        shippingAddress: {
+          line1: shippingMeta.address || "",
+          ...(shippingMeta.landmark ? { line2: shippingMeta.landmark } : {}),
+          city: shippingMeta.city || "",
+          state: shippingMeta.state || "",
+          pincode: shippingMeta.pincode || "521212",
         },
         items,
         paymentMode: "prepaid",
+        subTotal: order.total,
+        shippingCharge: order.shipping_fee ?? shippingMeta.shippingCharge ?? 0,
+        discount: order.discount ?? 0,
+        weightGrams: shippingMeta.weightGrams,
+        heightCm: shippingMeta.heightCm,
+        courierCompanyId: shippingMeta.courierCompanyId,
       });
 
       if (sql) {
@@ -1696,7 +1768,7 @@ export const abandonPendingOnlineOrderServerFn = createServerFn({ method: "POST"
 export const trackOrderServerFn = createServerFn({ method: "POST" })
   .validator((data: { query: string }) => data)
   .handler(async ({ data }) => {
-    return await trackShipMaxxShipment(data.query);
+    return await trackShiprocketShipment(data.query);
   });
 
 /**

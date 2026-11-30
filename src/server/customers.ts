@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { sanitizeCarrierUrl } from "@/lib/tracking";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
 import { getAuthenticatedCustomerId, resolveIsActiveAdmin } from "./auth-helpers";
@@ -77,13 +78,18 @@ export const getCustomerOrdersServerFn = createServerFn({ method: "POST" })
             ? auth.customerUuid
             : null;
         const rows = await sql`
-          SELECT id, order_number, total, status, payment_status, shipment_status, awb_number, created_at, items
+          SELECT id, order_number, total, shipping_fee, shipping_charge, status, payment_method,
+                 payment_status, shipment_status, awb_number, awb_code, courier_partner, courier_name,
+                 tracking_url, pickup_status, shiprocket_order_id, shiprocket_shipment_id, created_at, items
           FROM public.orders
           WHERE user_id = ${auth.id}
              OR (${custUuid ? sql`customer_id = ${custUuid}::uuid` : sql`false`})
           ORDER BY created_at DESC
         `;
-        return Array.from(rows || []);
+        return Array.from(rows || []).map((row) => ({
+          ...row,
+          tracking_url: sanitizeCarrierUrl(row["tracking_url"] as string | null | undefined),
+        }));
       } catch (dbErr) {
         console.warn("[Customer Orders] Direct DB notice, falling back to REST:", dbErr);
       }
@@ -98,7 +104,7 @@ export const getCustomerOrdersServerFn = createServerFn({ method: "POST" })
     const { data: orders, error } = await supabaseAdmin
       .from("orders")
       .select(
-        "id,order_number,total,status,payment_status,shipment_status,awb_number,created_at,items",
+        "id,order_number,total,shipping_fee,shipping_charge,status,payment_method,payment_status,shipment_status,awb_number,awb_code,courier_partner,courier_name,tracking_url,pickup_status,shiprocket_order_id,shiprocket_shipment_id,created_at,items",
       )
       .or(orClauses.join(","))
       .order("created_at", { ascending: false });
@@ -108,7 +114,10 @@ export const getCustomerOrdersServerFn = createServerFn({ method: "POST" })
       return [];
     }
 
-    return orders || [];
+    return (orders || []).map((order) => ({
+      ...order,
+      tracking_url: sanitizeCarrierUrl(order.tracking_url),
+    }));
   });
 
 /**

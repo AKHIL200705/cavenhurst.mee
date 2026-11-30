@@ -13,7 +13,7 @@ import {
 // 1. PRICING & ORDER TOTALS TESTS
 // ==============================================================================
 const FREE_SHIPPING_THRESHOLD = 1999;
-const SHIPPING_FEE = 99;
+const SHIPPING_FEE = 0;
 const COUPONS = {
   CAVEN10: { percent: 10, label: "10% off your order" },
 };
@@ -37,15 +37,15 @@ function formatINR(n) {
 test("Pricing: Free shipping threshold", () => {
   assert.equal(computeTotals(1999).shipping, 0, "Orders >= 1999 must ship free");
   assert.equal(computeTotals(2499).shipping, 0, "Orders > 1999 must ship free");
-  assert.equal(computeTotals(1099).shipping, 99, "Orders < 1999 must charge shipping");
+  assert.equal(computeTotals(1099).shipping, 0, "Orders < 1999 must also have ₹0 shipping");
 });
 
 test("Pricing: Coupon discount application", () => {
   const res = computeTotals(2000, "CAVEN10");
   assert.equal(res.subtotal, 2000);
   assert.equal(res.discount, 200, "10% of 2000 is 200");
-  assert.equal(res.shipping, 99, "Net 1800 is below 1999, so shipping 99 applies");
-  assert.equal(res.total, 1899);
+  assert.equal(res.shipping, 0, "Shipping is ₹0 (free)");
+  assert.equal(res.total, 1800);
 });
 
 test("Pricing: Currency formatting", () => {
@@ -190,31 +190,23 @@ test("Razorpay: Webhook HMAC verification and deterministic event ID", () => {
 });
 
 // ==============================================================================
-// 4. SHIPMAXX360 LOGISTICS & SECURITY TESTS
+// 4. SHIPROCKET LOGISTICS & SECURITY TESTS
 // ==============================================================================
 function validateIndianPincode(pincode) {
   return /^[1-9]\d{5}$/.test(pincode.trim());
 }
 
-function verifyShipMaxxWebhook(rawBody, signatureOrSecret, secret) {
-  if (!secret || !signatureOrSecret) return false;
-  // Direct secret token match
+function verifyShiprocketWebhook(tokenHeader, secret) {
+  if (!secret || !tokenHeader) return false;
   try {
-    const s1 = Buffer.from(secret, "utf8");
-    const s2 = Buffer.from(signatureOrSecret, "utf8");
+    const s1 = Buffer.from(secret.trim(), "utf8");
+    const s2 = Buffer.from(tokenHeader.trim(), "utf8");
     if (s1.length === s2.length && timingSafeEqual(s1, s2)) return true;
-  } catch {}
-  // HMAC SHA-256
-  try {
-    const exp = createHmac("sha256", secret).update(rawBody).digest("hex");
-    const b1 = Buffer.from(signatureOrSecret, "utf8");
-    const b2 = Buffer.from(exp, "utf8");
-    if (b1.length === b2.length && timingSafeEqual(b1, b2)) return true;
   } catch {}
   return false;
 }
 
-test("ShipMaxx360: Indian pincode format validation", () => {
+test("Shiprocket: Indian pincode format validation", () => {
   assert.equal(validateIndianPincode("521212"), true, "Pickup hub 521212 valid");
   assert.equal(validateIndianPincode("500001"), true, "Hyderabad valid");
   assert.equal(validateIndianPincode("560001"), true, "Bangalore valid");
@@ -224,19 +216,14 @@ test("ShipMaxx360: Indian pincode format validation", () => {
   assert.equal(validateIndianPincode("letters"), false, "Alpha invalid");
 });
 
-test("ShipMaxx360: Webhook signature authentication", () => {
-  const secret = "shipmaxx_secret_token_456";
-  const body = JSON.stringify({ event: "DELIVERED", awb: "AWB12345678" });
-  const hmacSig = createHmac("sha256", secret).update(body).digest("hex");
+test("Shiprocket: Webhook x-api-key authentication", () => {
+  const secret = "shiprocket_secret_token_456";
 
-  // Bearer/secret token authentication
-  assert.equal(verifyShipMaxxWebhook(body, secret, secret), true);
-  // HMAC authentication
-  assert.equal(verifyShipMaxxWebhook(body, hmacSig, secret), true);
-  // Tampered payload
-  assert.equal(verifyShipMaxxWebhook(body + " ", hmacSig, secret), false);
-  // Invalid secret
-  assert.equal(verifyShipMaxxWebhook(body, "wrong_secret", secret), false);
+  // Valid x-api-key header matches secret timing-safely
+  assert.equal(verifyShiprocketWebhook(secret, secret), true);
+  // Missing / wrong secret fails closed
+  assert.equal(verifyShiprocketWebhook("", secret), false);
+  assert.equal(verifyShiprocketWebhook("wrong_secret", secret), false);
 });
 
 // ==============================================================================
@@ -597,7 +584,7 @@ test("Audit Trail: Status history records all transitions", () => {
 
   logTransition("ord_1", "pending_payment", "Order placed by customer", "cust_123");
   logTransition("ord_1", "confirmed", "Payment verified via Razorpay webhook", "system");
-  logTransition("ord_1", "in_transit", "ShipMaxx360 AWB generated", "admin");
+  logTransition("ord_1", "in_transit", "Shiprocket AWB generated", "admin");
 
   assert.equal(history.length, 3);
   assert.equal(history[0].status, "pending_payment");
@@ -842,9 +829,9 @@ test("Payment Refunds: Dual-table reconciliation and full vs partial calculation
 });
 
 // ==============================================================================
-// 22. SHIPMAXX WEBHOOK DELIVERY & COD PAYMENT SETTLEMENT
+// 22. SHIPROCKET WEBHOOK DELIVERY & COD PAYMENT SETTLEMENT
 // ==============================================================================
-test("ShipMaxx: Delivery confirmation settles COD payment and advances order status", () => {
+test("Shiprocket: Delivery confirmation settles COD payment and advances order status", () => {
   function processDeliveryWebhook(order, webhookStatus) {
     if (webhookStatus === "DELIVERED") {
       const updatedOrder = {

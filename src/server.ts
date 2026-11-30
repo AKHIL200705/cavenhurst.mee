@@ -9,7 +9,7 @@ import {
   processVerifyPaymentApi,
   verifyRazorpayWebhookSignature,
 } from "./server/razorpay";
-import { processShipMaxxWebhook, verifyShipMaxxWebhookSignature } from "./server/shipmaxx";
+import { processShiprocketWebhook, verifyShiprocketWebhookSignature } from "./server/shiprocket";
 import {
   processSendOtpApi,
   processVerifyOtpApi,
@@ -44,7 +44,7 @@ function isH3SwallowedErrorBody(body: string): boolean {
 }
 
 /**
- * Handles incoming webhooks for Razorpay and ShipMaxx360 with strict cryptographic authentication.
+ * Handles incoming webhooks for Razorpay and Shiprocket with strict cryptographic authentication.
  */
 async function handleWebhookRoute(request: Request, url: URL): Promise<Response | null> {
   // 1. Razorpay Payment Webhook
@@ -87,52 +87,45 @@ async function handleWebhookRoute(request: Request, url: URL): Promise<Response 
     }
   }
 
-  // 2. ShipMaxx360 Shipping Webhook
-  if (url.pathname === "/api/webhooks/shipmaxx360" && request.method === "POST") {
+  // 2. Shiprocket Shipping Webhook (URL avoids restricted keywords per Shiprocket policy)
+  if (url.pathname === "/api/webhooks/shipping" && request.method === "POST") {
     try {
       const rawBody = await request.text();
-      const signatureHeader =
-        request.headers.get("x-shipmaxx-signature") ||
-        request.headers.get("x-signature") ||
+      const apiKeyHeader =
+        request.headers.get("x-api-key") ||
         request.headers.get("x-webhook-secret") ||
         request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-      const eventIdHeader =
-        request.headers.get("x-shipmaxx-event-id") || request.headers.get("x-event-id");
+      const eventIdHeader = request.headers.get("x-event-id");
 
       // Webhook authenticity verification: reject unsigned or invalid requests
-      if (!signatureHeader) {
-        console.error("[ShipMaxx360 Webhook] Rejected: Missing authentication header");
-        return new Response(
-          JSON.stringify({ error: "Missing webhook authentication signature or token header" }),
-          {
-            status: 401,
-            headers: { "Content-Type": "application/json" },
-          },
-        );
+      if (!verifyShiprocketWebhookSignature(apiKeyHeader)) {
+        console.error("[Shiprocket Webhook] Rejected: Missing or invalid x-api-key header");
+        return new Response(JSON.stringify({ error: "Unauthorized: Invalid x-api-key header" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
       }
 
-      if (!verifyShipMaxxWebhookSignature(rawBody, signatureHeader)) {
-        console.error("[ShipMaxx360 Webhook] Rejected: Invalid signature or secret token");
-        return new Response(
-          JSON.stringify({ error: "Unauthorized: Invalid webhook signature or token" }),
-          {
-            status: 401,
-            headers: { "Content-Type": "application/json" },
-          },
-        );
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+      } catch {
+        return new Response(JSON.stringify({ error: "Invalid JSON payload" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
       }
 
-      const payload = JSON.parse(rawBody);
-      await processShipMaxxWebhook(payload, eventIdHeader);
+      const result = await processShiprocketWebhook(payload, eventIdHeader);
 
-      return new Response(JSON.stringify({ status: "success" }), {
+      return new Response(JSON.stringify({ status: "success", received: true, ...result }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
-      console.error("[ShipMaxx360 Webhook] Error processing event:", err);
+      console.error("[Shiprocket Webhook] Error processing event:", err);
       return new Response(JSON.stringify({ error: "Internal shipping webhook error" }), {
-        status: 500,
+        status: 400,
         headers: { "Content-Type": "application/json" },
       });
     }

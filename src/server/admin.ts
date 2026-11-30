@@ -5,7 +5,15 @@ import { getDb } from "@/server/db";
 import { PRODUCTS } from "@/lib/products";
 import { invalidateCatalogCache, invalidateProductReviewsCache } from "./catalog";
 import { refundRazorpayPayment } from "./razorpay";
-import { createShipMaxxShipment, cancelShipMaxxShipment } from "./shipmaxx";
+import {
+  createShiprocketShipment,
+  cancelShiprocketShipment,
+  assignShiprocketAwb,
+  generateShiprocketLabel,
+  scheduleShiprocketPickup,
+  generateShiprocketManifest,
+  trackShiprocketShipment,
+} from "./shiprocket";
 import {
   releaseOrderInventoryReservations,
   restockOrderInventory,
@@ -1486,21 +1494,8 @@ const ALLOWED_ADMIN_ORDER_TRANSITIONS: Record<string, string[]> = {
     "cancelled",
     "refunded",
   ],
-  in_transit: [
-    "in_transit",
-    "out_for_delivery",
-    "delivered",
-    "rto",
-    "cancelled",
-    "refunded",
-  ],
-  out_for_delivery: [
-    "out_for_delivery",
-    "delivered",
-    "rto",
-    "cancelled",
-    "refunded",
-  ],
+  in_transit: ["in_transit", "out_for_delivery", "delivered", "rto", "cancelled", "refunded"],
+  out_for_delivery: ["out_for_delivery", "delivered", "rto", "cancelled", "refunded"],
   delivered: ["delivered", "return_requested", "returned", "refunded"],
   return_requested: ["return_requested", "returned", "refunded", "delivered"],
   returned: ["returned", "refunded"],
@@ -1576,14 +1571,17 @@ export const updateAdminOrderStatusServerFn = createServerFn({ method: "POST" })
           } else {
             await restockOrderInventory(currentOrder, admin.userId, "order_cancelled");
           }
-          await cancelShipMaxxShipment({
+          await cancelShiprocketShipment({
             orderId: currentOrder.id,
             reason: data.notes?.trim() || "Cancelled by administrator",
           });
         }
 
         const isDelivered = data.shipmentStatus === "delivered";
-        const isDeliveredCod = isDelivered && currentOrder.payment_method === "cod" && currentOrder.payment_status !== "paid";
+        const isDeliveredCod =
+          isDelivered &&
+          currentOrder.payment_method === "cod" &&
+          currentOrder.payment_status !== "paid";
 
         const [updated] = await sql<Tables<"orders">[]>`
           UPDATE orders
@@ -1676,7 +1674,7 @@ export const updateAdminOrderStatusServerFn = createServerFn({ method: "POST" })
       } else {
         await restockOrderInventory(currentOrder, admin.userId, "order_cancelled");
       }
-      await cancelShipMaxxShipment({
+      await cancelShiprocketShipment({
         orderId: currentOrder.id,
         reason: data.notes?.trim() || "Cancelled by administrator",
       });
@@ -1745,7 +1743,15 @@ export const cancelAdminOrderServerFn = createServerFn({ method: "POST" })
     const sql = getDb();
     if (sql) {
       try {
-        const [order] = await sql<{ id: string; status: string; items: unknown; order_number: string | null; payment_status: string }[]>`
+        const [order] = await sql<
+          {
+            id: string;
+            status: string;
+            items: unknown;
+            order_number: string | null;
+            payment_status: string;
+          }[]
+        >`
           SELECT id, status, items, order_number, payment_status
           FROM orders
           WHERE id = ${data.orderId}
@@ -1763,7 +1769,7 @@ export const cancelAdminOrderServerFn = createServerFn({ method: "POST" })
           await restockOrderInventory(order, admin.userId, "order_cancelled");
         }
 
-        await cancelShipMaxxShipment({
+        await cancelShiprocketShipment({
           orderId: order.id,
           reason: data.reason || "Order cancelled by administrator",
         });
@@ -1822,7 +1828,7 @@ export const cancelAdminOrderServerFn = createServerFn({ method: "POST" })
       await restockOrderInventory(order, admin.userId, "order_cancelled");
     }
 
-    await cancelShipMaxxShipment({
+    await cancelShiprocketShipment({
       orderId: order.id,
       reason: data.reason || "Order cancelled by administrator",
     });
@@ -1890,7 +1896,9 @@ export const createAdminShipmentServerFn = createServerFn({ method: "POST" })
       try {
         const [[ord], [addr], itemRows] = await Promise.all([
           sql<Tables<"orders">[]>`SELECT * FROM orders WHERE id = ${data.orderId} LIMIT 1`,
-          sql<Tables<"shipping_addresses">[]>`SELECT * FROM shipping_addresses WHERE order_id = ${data.orderId} LIMIT 1`,
+          sql<
+            Tables<"shipping_addresses">[]
+          >`SELECT * FROM shipping_addresses WHERE order_id = ${data.orderId} LIMIT 1`,
           sql<Tables<"order_items">[]>`SELECT * FROM order_items WHERE order_id = ${data.orderId}`,
         ]);
         if (ord) {
@@ -1899,7 +1907,10 @@ export const createAdminShipmentServerFn = createServerFn({ method: "POST" })
           items = Array.from(itemRows || []);
         }
       } catch (dbErr) {
-        console.warn("[Admin Create Shipment] Direct DB notice, falling back to Supabase REST:", dbErr);
+        console.warn(
+          "[Admin Create Shipment] Direct DB notice, falling back to Supabase REST:",
+          dbErr,
+        );
       }
     }
 
@@ -1907,7 +1918,11 @@ export const createAdminShipmentServerFn = createServerFn({ method: "POST" })
       const [{ data: restOrder, error: orderErr }, { data: addressList }, { data: restItems }] =
         await Promise.all([
           supabaseAdmin.from("orders").select("*").eq("id", data.orderId).single(),
-          supabaseAdmin.from("shipping_addresses").select("*").eq("order_id", data.orderId).limit(1),
+          supabaseAdmin
+            .from("shipping_addresses")
+            .select("*")
+            .eq("order_id", data.orderId)
+            .limit(1),
           supabaseAdmin.from("order_items").select("*").eq("order_id", data.orderId),
         ]);
 
@@ -1929,13 +1944,13 @@ export const createAdminShipmentServerFn = createServerFn({ method: "POST" })
       price: i.price,
     }));
 
-    const result = await createShipMaxxShipment({
+    const result = await createShiprocketShipment({
       orderId: order.id,
       orderNumber: order.order_number || `ORD-${order.id.slice(0, 8)}`,
       customerName: address.full_name || order.customer_name || "Customer",
       customerPhone: address.phone || order.customer_phone || "",
       customerEmail: address.email || order.customer_email || "",
-      address: {
+      shippingAddress: {
         line1: address.address_line1,
         line2: address.address_line2 || undefined,
         city: address.city,
@@ -1944,14 +1959,18 @@ export const createAdminShipmentServerFn = createServerFn({ method: "POST" })
       },
       items: itemsList,
       paymentMode: order.payment_method === "cod" ? "cod" : "prepaid",
+      subTotal: order.total,
       codAmount: order.payment_method === "cod" ? order.total : 0,
+      shippingCharge: order.shipping_fee || 0,
     });
 
     if (!result.success) {
-      throw new Error(result.error || "Failed to create shipment through ShipMaxx360");
+      throw new Error(result.error || "Failed to create shipment through Shiprocket");
     }
 
     await recordAdminAuditLog(admin, "shipment_create", "shipment", order.id, {
+      shiprocketOrderId: result.shiprocketOrderId,
+      shiprocketShipmentId: result.shiprocketShipmentId,
       awb: result.awbNumber,
       courier: result.courierPartner,
     });
@@ -2037,10 +2056,7 @@ export const initiateAdminRefundServerFn = createServerFn({ method: "POST" })
       );
     }
 
-    const priorRefunded = priorRefunds.reduce(
-      (sum, r) => sum + (Number(r.amount) || 0),
-      0,
-    );
+    const priorRefunded = priorRefunds.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
     const remainingRefundable = Math.max(0, Number(order.total) - priorRefunded);
 
     if (remainingRefundable <= 0) {
@@ -2095,10 +2111,7 @@ export const initiateAdminRefundServerFn = createServerFn({ method: "POST" })
       const allPaymentRefunds = await sql<Array<{ amount: number | string }>>`
         SELECT amount FROM payment_refunds WHERE order_id = ${order.id}
       `;
-      const totalRefunded = allPaymentRefunds.reduce(
-        (sum, r) => sum + (Number(r.amount) || 0),
-        0,
-      );
+      const totalRefunded = allPaymentRefunds.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
       const isFullRefund = totalRefunded >= order.total;
       const newPaymentStatus = isFullRefund ? "refunded" : "partially_refunded";
       const newOrderStatus = isFullRefund ? "refunded" : order.status;
@@ -2118,9 +2131,11 @@ export const initiateAdminRefundServerFn = createServerFn({ method: "POST" })
         VALUES (
           ${order.id},
           ${newOrderStatus},
-          ${isFullRefund
-            ? `Full refund of ₹${data.amountInRupees} processed successfully via Razorpay.`
-            : `Partial refund of ₹${data.amountInRupees} processed via Razorpay. Total refunded: ₹${totalRefunded} of ₹${order.total}.`},
+          ${
+            isFullRefund
+              ? `Full refund of ₹${data.amountInRupees} processed successfully via Razorpay.`
+              : `Partial refund of ₹${data.amountInRupees} processed via Razorpay. Total refunded: ₹${totalRefunded} of ₹${order.total}.`
+          },
           ${admin.email || admin.userId}
         )
       `.catch(() => {});
@@ -2325,7 +2340,9 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
           `;
           if (!created) throw new Error("Failed to create product");
           resultProduct = created;
-          await recordAdminAuditLog(admin, "product_create", "product", created.id, { name: p.name });
+          await recordAdminAuditLog(admin, "product_create", "product", created.id, {
+            name: p.name,
+          });
         }
 
         invalidateCatalogCache();
@@ -2417,13 +2434,17 @@ export const deleteAdminProductServerFn = createServerFn({ method: "POST" })
           }
 
           await sql`DELETE FROM products WHERE id = ${data.productId}`;
-          await recordAdminAuditLog(admin, "product_delete", "product", data.productId, { name: prod.name });
+          await recordAdminAuditLog(admin, "product_delete", "product", data.productId, {
+            name: prod.name,
+          });
           return { success: true, deleted: true };
         } else {
           await sql`
             UPDATE products SET is_published = false, updated_at = now() WHERE id = ${data.productId}
           `;
-          await recordAdminAuditLog(admin, "product_unpublish", "product", data.productId, { name: prod.name });
+          await recordAdminAuditLog(admin, "product_unpublish", "product", data.productId, {
+            name: prod.name,
+          });
           return { success: true, archived: true };
         }
       } catch (err) {
@@ -2654,7 +2675,7 @@ export const adjustAdminStockServerFn = createServerFn({ method: "POST" })
         `;
         if (!prod) throw new Error("Product not found");
 
-        const stockMap = ((prod.stock || {}) as Record<string, number>);
+        const stockMap = (prod.stock || {}) as Record<string, number>;
         const oldStock = stockMap[data.size] ?? 0;
         const safeNewStock = Math.max(0, data.newStock);
         const cleanColor = data.color?.trim() || null;
@@ -2664,7 +2685,9 @@ export const adjustAdminStockServerFn = createServerFn({ method: "POST" })
           variantSku += `-${cleanColor.toLowerCase().replace(/\s+/g, "")}`;
         }
 
-        const existingVariants = await sql<{ id: string; sku: string | null; stock_quantity: number | null }[]>`
+        const existingVariants = await sql<
+          { id: string; sku: string | null; stock_quantity: number | null }[]
+        >`
           SELECT id, sku, stock_quantity FROM product_variants
           WHERE product_id = ${prod.id} AND size = ${data.size}
             AND (${cleanColor ? sql`lower(color) = lower(${cleanColor})` : sql`true`})
@@ -2922,6 +2945,165 @@ export const getAdminShipmentsServerFn = createServerFn({ method: "POST" })
     return [];
   });
 
+export const assignAdminAwbServerFn = createServerFn({ method: "POST" })
+  .validator(
+    (
+      params: AdminAuthParams & {
+        orderId?: string | undefined;
+        shipmentId?: string | undefined;
+        courierCompanyId?: number | undefined;
+      },
+    ) => params,
+  )
+  .handler(async ({ data }) => {
+    const admin = await verifyAdminSession(data.authToken);
+    const res = await assignShiprocketAwb({
+      orderId: data.orderId,
+      shipmentId: data.shipmentId,
+      courierCompanyId: data.courierCompanyId,
+    });
+    if (!res.success) {
+      throw new Error(res.error || "Failed to assign Shiprocket AWB");
+    }
+    await recordAdminAuditLog(
+      admin,
+      "shipment_assign_awb",
+      "shipment",
+      data.orderId || data.shipmentId || "",
+      {
+        awb: res.awbCode,
+        courier: res.courierName,
+      },
+    );
+    return res;
+  });
+
+export const generateAdminLabelServerFn = createServerFn({ method: "POST" })
+  .validator(
+    (params: AdminAuthParams & { orderId?: string | undefined; shipmentId?: string | undefined }) =>
+      params,
+  )
+  .handler(async ({ data }) => {
+    const admin = await verifyAdminSession(data.authToken);
+    const res = await generateShiprocketLabel({
+      orderId: data.orderId,
+      shipmentId: data.shipmentId,
+    });
+    if (!res.success) {
+      throw new Error(res.error || "Failed to generate Shiprocket shipping label");
+    }
+    await recordAdminAuditLog(
+      admin,
+      "shipment_generate_label",
+      "shipment",
+      data.orderId || data.shipmentId || "",
+      {
+        labelUrl: res.labelUrl,
+      },
+    );
+    return res;
+  });
+
+export const scheduleAdminPickupServerFn = createServerFn({ method: "POST" })
+  .validator(
+    (
+      params: AdminAuthParams & {
+        orderId?: string | undefined;
+        shipmentId?: string | undefined;
+        pickupDate?: string | undefined;
+      },
+    ) => params,
+  )
+  .handler(async ({ data }) => {
+    const admin = await verifyAdminSession(data.authToken);
+    const res = await scheduleShiprocketPickup({
+      orderId: data.orderId,
+      shipmentId: data.shipmentId,
+      pickupDate: data.pickupDate,
+    });
+    if (!res.success) {
+      throw new Error(res.error || "Failed to schedule Shiprocket pickup");
+    }
+    await recordAdminAuditLog(
+      admin,
+      "shipment_schedule_pickup",
+      "shipment",
+      data.orderId || data.shipmentId || "",
+      {
+        pickupStatus: res.pickupStatus,
+        pickupTokenNumber: res.pickupTokenNumber,
+      },
+    );
+    return res;
+  });
+
+export const generateAdminManifestServerFn = createServerFn({ method: "POST" })
+  .validator(
+    (params: AdminAuthParams & { orderId?: string | undefined; shipmentId?: string | undefined }) =>
+      params,
+  )
+  .handler(async ({ data }) => {
+    const admin = await verifyAdminSession(data.authToken);
+    const res = await generateShiprocketManifest({
+      orderId: data.orderId,
+      shipmentId: data.shipmentId,
+    });
+    if (!res.success) {
+      throw new Error(res.error || "Failed to generate Shiprocket manifest");
+    }
+    await recordAdminAuditLog(
+      admin,
+      "shipment_generate_manifest",
+      "shipment",
+      data.orderId || data.shipmentId || "",
+      {
+        manifestUrl: res.manifestUrl,
+      },
+    );
+    return res;
+  });
+
+export const cancelAdminShipmentServerFn = createServerFn({ method: "POST" })
+  .validator(
+    (
+      params: AdminAuthParams & {
+        orderId?: string | undefined;
+        shipmentId?: string | undefined;
+        awbNumber?: string | undefined;
+        reason?: string | undefined;
+      },
+    ) => params,
+  )
+  .handler(async ({ data }) => {
+    const admin = await verifyAdminSession(data.authToken);
+    const res = await cancelShiprocketShipment({
+      orderId: data.orderId,
+      shipmentId: data.shipmentId,
+      awbNumber: data.awbNumber,
+      reason: data.reason || "Cancelled by administrator via Logistics Dashboard",
+    });
+    if (!res.success) {
+      throw new Error(res.message || "Failed to cancel Shiprocket shipment");
+    }
+    await recordAdminAuditLog(
+      admin,
+      "shipment_cancel",
+      "shipment",
+      data.orderId || data.shipmentId || "",
+      {
+        reason: data.reason || "Cancelled by administrator",
+      },
+    );
+    return res;
+  });
+
+export const refreshAdminTrackingServerFn = createServerFn({ method: "POST" })
+  .validator((params: AdminAuthParams & { query: string }) => params)
+  .handler(async ({ data }) => {
+    await verifyAdminSession(data.authToken);
+    return await trackShiprocketShipment(data.query);
+  });
+
 // -----------------------------------------------------------------------------
 // 9. CUSTOMERS DIRECTORY
 // -----------------------------------------------------------------------------
@@ -2995,9 +3177,7 @@ export const getAdminCustomersServerFn = createServerFn({ method: "POST" })
 
         // Build a lookup from customers by auth uid and by email
         const custByAuthUid = new Map((customersMeta || []).map((c) => [c.auth_provider_uid, c]));
-        const custByEmail = new Map(
-          (customersMeta || []).map((c) => [c.email?.toLowerCase(), c]),
-        );
+        const custByEmail = new Map((customersMeta || []).map((c) => [c.email?.toLowerCase(), c]));
 
         return (profiles || []).map((p) => {
           const c =
@@ -3068,8 +3248,7 @@ export const getAdminCustomersServerFn = createServerFn({ method: "POST" })
 
     return profiles.map((p) => {
       const c =
-        custByAuthUid.get(p.id) ||
-        (p.email ? custByEmail.get(p.email.toLowerCase()) : undefined);
+        custByAuthUid.get(p.id) || (p.email ? custByEmail.get(p.email.toLowerCase()) : undefined);
 
       const mobile = p.mobile_number || p.phone || c?.phone || "";
       const isCompleted =
@@ -3222,7 +3401,10 @@ export const getAdminCustomerDetailsServerFn = createServerFn({ method: "POST" }
         };
       } catch (err) {
         if (err instanceof Error && err.message.includes("Customer not found")) throw err;
-        console.warn("[Admin Customer Details] Direct DB notice, falling back to Supabase client:", err);
+        console.warn(
+          "[Admin Customer Details] Direct DB notice, falling back to Supabase client:",
+          err,
+        );
       }
     }
 
@@ -3611,7 +3793,11 @@ export const updateAdminSettingsServerFn = createServerFn({ method: "POST" })
           pickup_address_city?: string | undefined;
           pickup_address_state?: string | undefined;
           pickup_phone?: string | undefined;
+          shiprocket_pickup_location?: string | undefined;
           default_package_weight_grams: number;
+          default_length_cm?: number | undefined;
+          default_breadth_cm?: number | undefined;
+          default_height_cm?: number | undefined;
           package_type: string;
           cod_enabled: boolean;
         };
@@ -3627,11 +3813,18 @@ export const updateAdminSettingsServerFn = createServerFn({ method: "POST" })
         const [updated] = await sql<Tables<"shipping_settings">[]>`
           INSERT INTO shipping_settings (
             id, pickup_pincode, pickup_address_name, pickup_address_line1, pickup_address_city,
-            pickup_address_state, pickup_phone, default_package_weight_grams, package_type, cod_enabled, updated_at
+            pickup_address_state, pickup_phone, shiprocket_pickup_location,
+            default_package_weight_grams, default_length_cm, default_breadth_cm, default_height_cm,
+            package_type, cod_enabled, updated_at
           ) VALUES (
             'default', ${data.settings.pickup_pincode}, ${data.settings.pickup_address_name ?? null}, ${data.settings.pickup_address_line1 ?? null},
             ${data.settings.pickup_address_city ?? null}, ${data.settings.pickup_address_state ?? null}, ${data.settings.pickup_phone ?? null},
-            ${data.settings.default_package_weight_grams}, ${data.settings.package_type}, ${data.settings.cod_enabled}, now()
+            ${data.settings.shiprocket_pickup_location ?? null},
+            ${data.settings.default_package_weight_grams},
+            ${data.settings.default_length_cm ?? 30},
+            ${data.settings.default_breadth_cm ?? 25},
+            ${data.settings.default_height_cm ?? 4},
+            ${data.settings.package_type}, ${data.settings.cod_enabled}, now()
           )
           ON CONFLICT (id) DO UPDATE SET
             pickup_pincode = EXCLUDED.pickup_pincode,
@@ -3640,7 +3833,11 @@ export const updateAdminSettingsServerFn = createServerFn({ method: "POST" })
             pickup_address_city = EXCLUDED.pickup_address_city,
             pickup_address_state = EXCLUDED.pickup_address_state,
             pickup_phone = EXCLUDED.pickup_phone,
+            shiprocket_pickup_location = EXCLUDED.shiprocket_pickup_location,
             default_package_weight_grams = EXCLUDED.default_package_weight_grams,
+            default_length_cm = EXCLUDED.default_length_cm,
+            default_breadth_cm = EXCLUDED.default_breadth_cm,
+            default_height_cm = EXCLUDED.default_height_cm,
             package_type = EXCLUDED.package_type,
             cod_enabled = EXCLUDED.cod_enabled,
             updated_at = now()
@@ -3663,7 +3860,11 @@ export const updateAdminSettingsServerFn = createServerFn({ method: "POST" })
         pickup_address_city: data.settings.pickup_address_city ?? null,
         pickup_address_state: data.settings.pickup_address_state ?? null,
         pickup_phone: data.settings.pickup_phone ?? null,
+        shiprocket_pickup_location: data.settings.shiprocket_pickup_location ?? null,
         default_package_weight_grams: data.settings.default_package_weight_grams,
+        default_length_cm: data.settings.default_length_cm ?? 30,
+        default_breadth_cm: data.settings.default_breadth_cm ?? 25,
+        default_height_cm: data.settings.default_height_cm ?? 4,
         package_type: data.settings.package_type,
         cod_enabled: data.settings.cod_enabled,
         updated_at: new Date().toISOString(),
@@ -4574,12 +4775,26 @@ export const adminLoginServerFn = createServerFn({ method: "POST" })
     }
 
     const isWhitelisted = isWhitelistedAdminEmail(email);
-    let adminUser: { id: string; email: string; full_name: string | null; role: string; is_active: boolean } | null = null;
+    let adminUser: {
+      id: string;
+      email: string;
+      full_name: string | null;
+      role: string;
+      is_active: boolean;
+    } | null = null;
 
     const sql = getDb();
     if (sql) {
       try {
-        const [row] = await sql<{ id: string; email: string; full_name: string | null; role: string; is_active: boolean }[]>`
+        const [row] = await sql<
+          {
+            id: string;
+            email: string;
+            full_name: string | null;
+            role: string;
+            is_active: boolean;
+          }[]
+        >`
           SELECT id, email, full_name, role, is_active
           FROM public.admin_users
           WHERE lower(email) = ${email}

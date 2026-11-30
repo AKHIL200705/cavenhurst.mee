@@ -1,5 +1,5 @@
 export const FREE_SHIPPING_THRESHOLD = 1999;
-export const SHIPPING_FEE = 99;
+export const SHIPPING_FEE = 0;
 export const FREE_SHIPPING_THRESHOLD_PAISE = FREE_SHIPPING_THRESHOLD * 100;
 export const SHIPPING_FEE_PAISE = SHIPPING_FEE * 100;
 
@@ -62,6 +62,7 @@ export function calculateOrderPricingPaise(params: {
   subtotalRupees?: number | undefined;
   couponCode?: string | null | undefined;
   couponRule?: CouponPricingRule | null | undefined;
+  shippingFeeRupeesOverride?: number | undefined;
   codFeeRupees?: number | undefined;
   taxRateBps?: number | undefined;
 }): OrderPricingBreakdown {
@@ -121,9 +122,15 @@ export function calculateOrderPricingPaise(params: {
 
   const afterDiscountPaise = Math.max(0, subtotalPaise - discountPaise);
   const shippingPaise =
-    subtotalPaise === 0 || afterDiscountPaise >= FREE_SHIPPING_THRESHOLD_PAISE
+    subtotalPaise === 0
       ? 0
-      : SHIPPING_FEE_PAISE;
+      : typeof params.shippingFeeRupeesOverride === "number" &&
+          Number.isFinite(params.shippingFeeRupeesOverride) &&
+          params.shippingFeeRupeesOverride >= 0
+        ? toPaise(params.shippingFeeRupeesOverride)
+        : afterDiscountPaise >= FREE_SHIPPING_THRESHOLD_PAISE
+          ? 0
+          : SHIPPING_FEE_PAISE;
   const codFeePaise =
     subtotalPaise === 0 ? 0 : Math.round(toPaise(params.codFeeRupees ?? 0) / 100) * 100;
   const taxRateBps = Math.max(0, Math.floor(Number(params.taxRateBps) || 0));

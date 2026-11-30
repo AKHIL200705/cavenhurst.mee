@@ -13,6 +13,6 @@
 - [x] Cart, wishlist, orders saved to customer account
 - [x] Account page: saved cart, wishlist, order history
 - [x] Payments: Razorpay payment gateway integration (server order creation, HMAC signature verification, webhook handler)
-- [x] Shipping: ShipMaxx360 logistics integration (pickup hub 521212, live quotes, consignment creation, AWB tracking)
+- [x] Shipping: Shiprocket logistics integration (pickup hub 521212, live serviceability, shipment & AWB creation, labels, pickups, live tracking)
 - [x] Remove Watch Story button on home
 - [x] Admin dashboard (/admin with order status, filters, payment references, and AWB tracking)

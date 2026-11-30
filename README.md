@@ -18,7 +18,7 @@ GitHub Repository ───> Vercel (Edge / Serverless SSR & Functions) ──�
 - **Backend & Database**: Supabase (PostgreSQL, GoTrue Auth, Row Level Security, Storage)
 - **Deployment**: Vercel (Fluid Compute via Nitro server engine)
 - **Payments**: Razorpay (server-side HMAC verification)
-- **Shipping**: ShipMaxx360 (fulfillment, AWB generation & live tracking)
+- **Shipping**: Shiprocket (serviceability, AWB generation, labels, pickups, manifests & live tracking)
 
 ---
 
@@ -62,16 +62,17 @@ SUPABASE_SERVICE_ROLE_KEY="your-supabase-service-role-secret-key"
 # Direct PostgreSQL connection string (for migrations)
 DATABASE_URL="postgresql://postgres:[YOUR-PASSWORD]@db.[YOUR-PROJECT-ID].supabase.co:5432/postgres"
 
-# Payments (Razorpay) & Shipping (ShipMaxx360)
+# Payments (Razorpay) & Shipping (Shiprocket)
 VITE_RAZORPAY_KEY_ID="rzp_test_..."
 RAZORPAY_KEY_ID="rzp_test_..."
 RAZORPAY_KEY_SECRET="..."
 RAZORPAY_WEBHOOK_SECRET="..."
-SHIPMAXX360_BASE_URL="https://api.shipmaxx360.com"
-SHIPMAXX360_API_KEY="..."
-SHIPMAXX360_API_SECRET="..."
-SHIPMAXX360_WEBHOOK_SECRET="..."
-SHIPMAXX360_PICKUP_PINCODE="521212"
+SHIPROCKET_API_BASE="https://apiv2.shiprocket.in/v1/external"
+SHIPROCKET_EMAIL="..."
+SHIPROCKET_PASSWORD="..."
+SHIPROCKET_WEBHOOK_SECRET="..."
+SHIPROCKET_PICKUP_PINCODE="521212"
+SHIPROCKET_PICKUP_LOCATION="Primary"
 ```
 
 ### Local Development
@@ -178,11 +179,12 @@ In the Vercel project settings, add the following variables under **Settings** >
 - `RAZORPAY_KEY_ID`
 - `RAZORPAY_KEY_SECRET`
 - `RAZORPAY_WEBHOOK_SECRET`
-- `SHIPMAXX360_BASE_URL`
-- `SHIPMAXX360_API_KEY`
-- `SHIPMAXX360_API_SECRET`
-- `SHIPMAXX360_WEBHOOK_SECRET`
-- `SHIPMAXX360_PICKUP_PINCODE`
+- `SHIPROCKET_API_BASE`
+- `SHIPROCKET_EMAIL`
+- `SHIPROCKET_PASSWORD`
+- `SHIPROCKET_WEBHOOK_SECRET`
+- `SHIPROCKET_PICKUP_PINCODE`
+- `SHIPROCKET_PICKUP_LOCATION`
 - `CRON_SECRET`
 
 ### 4. Custom Domain Setup

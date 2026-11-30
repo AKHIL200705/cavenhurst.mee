@@ -3,6 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Truck, Shield, Plus, Trash2, Edit2, Check, X, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { meta } from "@/components/site/InfoPage";
+import { OrderTrackingProgress } from "@/components/site/OrderTrackingProgress";
+import { normalizeCustomerTrackingStage, sanitizeCarrierUrl } from "@/lib/tracking";
 import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
 import { useAuth } from "@/lib/auth";
 import { useStore } from "@/lib/store";
@@ -64,10 +66,18 @@ type Order = {
   id: string;
   order_number: string | null;
   total: number;
+  shipping_fee?: number | null | undefined;
+  shipping_charge?: number | null | undefined;
   status: string;
+  payment_method?: string | null | undefined;
   payment_status: string | null;
   shipment_status: string | null;
   awb_number: string | null;
+  awb_code?: string | null | undefined;
+  courier_partner?: string | null | undefined;
+  courier_name?: string | null | undefined;
+  tracking_url?: string | null | undefined;
+  pickup_status?: string | null | undefined;
   created_at: string;
   items: unknown;
 };
@@ -830,84 +840,106 @@ function Account() {
                   }>)
                 : [];
               const firstImg = resolveProductAsset(items[0]?.image);
-              const refCode = o.awb_number || o.order_number || o.id;
+              const refCode = o.awb_code || o.awb_number || o.order_number || o.id;
+              const trackingHref = sanitizeCarrierUrl(o.tracking_url);
               return (
                 <li
                   key={o.id}
-                  className="flex flex-col gap-3 p-4 text-sm transition-colors hover:bg-accent/20 sm:flex-row sm:items-center sm:justify-between"
+                  className="flex flex-col gap-3 p-4 text-sm transition-colors hover:bg-accent/20"
                 >
-                  <div className="flex items-start gap-3">
-                    {firstImg ? (
-                      <img
-                        src={firstImg}
-                        alt={items[0]?.name || "Order item"}
-                        width={44}
-                        height={56}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-14 w-11 shrink-0 rounded object-cover border border-border/60"
-                      />
-                    ) : null}
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-mono font-bold">
-                          #{o.order_number || o.id.slice(0, 8).toUpperCase()}
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-start gap-3">
+                      {firstImg ? (
+                        <img
+                          src={firstImg}
+                          alt={items[0]?.name || "Order item"}
+                          width={44}
+                          height={56}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-14 w-11 shrink-0 rounded object-cover border border-border/60"
+                        />
+                      ) : null}
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-mono font-bold">
+                            #{o.order_number || o.id.slice(0, 8).toUpperCase()}
+                          </p>
+                          <span
+                            className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                              o.payment_status === "paid"
+                                ? "bg-emerald-500/15 text-emerald-400"
+                                : o.status === "cancelled"
+                                  ? "bg-amber-500/15 text-amber-300"
+                                  : "bg-secondary text-muted-foreground"
+                            }`}
+                          >
+                            {o.status === "cancelled" ? "Cancelled" : o.payment_status || "Pending"}
+                          </span>
+                        </div>
+                        {items.length > 0 && (
+                          <p className="mt-1 text-xs text-silver">
+                            {items
+                              .slice(0, 2)
+                              .map(
+                                (item) =>
+                                  `${item.name || "Item"} (${item.size || "-"}) ×${item.qty || 1}`,
+                              )
+                              .join(" · ")}
+                            {items.length > 2 ? ` +${items.length - 2} more` : ""}
+                          </p>
+                        )}
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {new Date(o.created_at).toLocaleDateString("en-IN", {
+                            day: "numeric",
+                            month: "short",
+                            year: "numeric",
+                          })}
                         </p>
-                        <span
-                          className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                            o.payment_status === "paid"
-                              ? "bg-emerald-500/15 text-emerald-400"
-                              : o.status === "cancelled"
-                                ? "bg-amber-500/15 text-amber-300"
-                                : "bg-secondary text-muted-foreground"
-                          }`}
-                        >
-                          {o.status === "cancelled" ? "Cancelled" : o.payment_status || "Pending"}
-                        </span>
                       </div>
-                      {items.length > 0 && (
-                        <p className="mt-1 text-xs text-silver">
-                          {items
-                            .slice(0, 2)
-                            .map(
-                              (item) =>
-                                `${item.name || "Item"} (${item.size || "-"}) ×${item.qty || 1}`,
-                            )
-                            .join(" · ")}
-                          {items.length > 2 ? ` +${items.length - 2} more` : ""}
-                        </p>
-                      )}
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {new Date(o.created_at).toLocaleDateString("en-IN", {
-                          day: "numeric",
-                          month: "short",
-                          year: "numeric",
-                        })}
-                      </p>
                     </div>
-                  </div>
 
-                  <div className="flex items-center justify-between gap-4 sm:justify-end sm:text-right">
-                    {o.status !== "cancelled" && (
-                      <Link
-                        to="/track-order"
-                        search={{ order: refCode }}
-                        className="flex items-center gap-1.5 rounded border border-border px-2.5 py-1 text-xs text-silver transition hover:border-electric hover:text-foreground"
-                      >
-                        <Truck className="h-3.5 w-3.5" />{" "}
-                        {o.awb_number ? `Track #${o.awb_number}` : "Track Order"}
-                      </Link>
-                    )}
-                    <div>
-                      <p className="font-mono font-bold">{formatINR(o.total)}</p>
-                      <p className="text-xs capitalize text-silver">
-                        {(o.shipment_status && o.shipment_status !== "unfulfilled"
-                          ? o.shipment_status
-                          : o.status
-                        ).replace(/_/g, " ")}
-                      </p>
+                    <div className="flex flex-wrap items-center justify-between gap-3 sm:justify-end sm:text-right">
+                      {o.status !== "cancelled" && (
+                        <Link
+                          to="/track-order"
+                          search={{ order: refCode }}
+                          className="flex items-center gap-1.5 rounded border border-border px-2.5 py-1 text-xs text-silver transition hover:border-electric hover:text-foreground"
+                        >
+                          <Truck className="h-3.5 w-3.5" />{" "}
+                          {o.awb_code || o.awb_number
+                            ? `Track #${o.awb_code || o.awb_number}`
+                            : "Track Order"}
+                        </Link>
+                      )}
+                      {trackingHref && (
+                        <a
+                          href={trackingHref}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs font-mono text-electric hover:underline"
+                        >
+                          Carrier Link →
+                        </a>
+                      )}
+                      <div>
+                        <p className="font-mono font-bold">{formatINR(o.total)}</p>
+                        <p className="text-xs text-silver">
+                          {normalizeCustomerTrackingStage(o.status, o.shipment_status).label}
+                        </p>
+                        {(o.courier_name || o.courier_partner) && (
+                          <p className="text-[11px] font-mono text-muted-foreground">
+                            {o.courier_name || o.courier_partner}
+                          </p>
+                        )}
+                      </div>
                     </div>
                   </div>
+                  <OrderTrackingProgress
+                    compact
+                    orderStatus={o.status}
+                    shipmentStatus={o.shipment_status}
+                  />
                 </li>
               );
             })}

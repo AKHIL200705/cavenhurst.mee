@@ -134,16 +134,13 @@ describe("Step 1-2 Security Hardening Tests", () => {
     expect(verifyRazorpayWebhookSignature(rawBody, whSig)).toBe(false);
   });
 
-  it("verifies ShipMaxx360 webhook token/HMAC signatures timing-safely", async () => {
-    process.env["SHIPMAXX360_WEBHOOK_SECRET"] = "smx_secret_789";
-    const { verifyShipMaxxWebhookSignature } = await import("@/server/shipmaxx");
+  it("verifies Shiprocket webhook x-api-key tokens timing-safely", async () => {
+    process.env["SHIPROCKET_WEBHOOK_SECRET"] = "sr_secret_789";
+    const { verifyShiprocketWebhookSignature } = await import("@/server/shiprocket");
 
-    const raw = JSON.stringify({ awb: "SMX123", status: "DELIVERED" });
-    const hmacSig = createHmac("sha256", "smx_secret_789").update(raw).digest("hex");
-
-    expect(verifyShipMaxxWebhookSignature(raw, "smx_secret_789")).toBe(true);
-    expect(verifyShipMaxxWebhookSignature(raw, hmacSig)).toBe(true);
-    expect(verifyShipMaxxWebhookSignature(raw, "invalid_secret")).toBe(false);
+    expect(verifyShiprocketWebhookSignature("sr_secret_789")).toBe(true);
+    expect(verifyShiprocketWebhookSignature("")).toBe(false);
+    expect(verifyShiprocketWebhookSignature("invalid_secret")).toBe(false);
   });
 
   it("prevents client JS bundles from embedding hardcoded admin emails or unsigned JWT fallbacks", () => {
@@ -176,7 +173,7 @@ describe("Step 3-5 Data Integrity, RLS Draft & Checkout Hardening Tests", () => 
     expect(parseStockMap(null)).toEqual({});
   });
 
-  it("avoids PostgREST .or() filter interpolation in trackShipMaxxShipment and reads shipment_tracking_events", async () => {
+  it("avoids PostgREST .or() filter interpolation in trackShiprocketShipment and reads shipment_tracking_events", async () => {
     const orCalls: unknown[] = [];
     const eqCalls: Array<[string, string, unknown]> = [];
 
@@ -199,10 +196,20 @@ describe("Step 3-5 Data Integrity, RLS Draft & Checkout Hardening Tests", () => 
               data: {
                 id: "ship-1",
                 order_id: "ord-1",
-                awb_number: "SMX123",
-                shipmaxx_shipment_id: "EXT123",
+                order_number: "CVH-1",
+                provider: "shiprocket",
+                shiprocket_order_id: "5501",
+                shiprocket_shipment_id: "6601",
+                awb_number: "SR123",
+                awb_code: "SR123",
                 courier_partner: "Delhivery",
+                courier_name: "Delhivery",
                 status: "in_transit",
+                shipment_status: "in_transit",
+                pickup_pincode: "521212",
+                delivery_pincode: "500001",
+                created_at: "2026-11-26T05:00:00Z",
+                updated_at: "2026-11-26T05:00:00Z",
               },
               error: null,
             };
@@ -217,10 +224,15 @@ describe("Step 3-5 Data Integrity, RLS Draft & Checkout Hardening Tests", () => 
             resolve({
               data: [
                 {
+                  id: "ev-1",
+                  shipment_id: "ship-1",
+                  order_id: "ord-1",
+                  awb_number: "SR123",
                   status: "in_transit",
                   location: "Hyderabad Hub",
                   details: "Dispatched",
                   event_time: "2026-11-26T05:00:00Z",
+                  created_at: "2026-11-26T05:00:00Z",
                 },
               ],
               error: null,
@@ -240,9 +252,9 @@ describe("Step 3-5 Data Integrity, RLS Draft & Checkout Hardening Tests", () => 
       },
     }));
 
-    const { trackShipMaxxShipment } = await import("@/server/shipmaxx");
-    const maliciousAwb = "SMX123,id.neq.00000000-0000-0000-0000-000000000000";
-    const result = await trackShipMaxxShipment(maliciousAwb);
+    const { trackShiprocketShipment } = await import("@/server/shiprocket");
+    const maliciousAwb = "SR123,id.neq.00000000-0000-0000-0000-000000000000";
+    const result = await trackShiprocketShipment(maliciousAwb);
 
     expect(orCalls).toEqual([]);
     expect(
@@ -259,8 +271,8 @@ describe("Step 3-5 Data Integrity, RLS Draft & Checkout Hardening Tests", () => 
     expect(eqCalls.some(([t]) => t === "shipment_tracking_events")).toBe(true);
     expect(result.found).toBe(true);
     expect(result.shipment?.status).toBe("in_transit");
-    expect(result.history).toHaveLength(1);
-    expect(result.history[0]?.status_location).toBe("Hyderabad Hub");
+    expect(result.events).toHaveLength(1);
+    expect(result.events[0]?.status_location).toBe("Hyderabad Hub");
 
     vi.doUnmock("@/server/db");
     vi.doUnmock("@/integrations/supabase/client.server");
@@ -304,10 +316,10 @@ describe("Step 3-5 Data Integrity, RLS Draft & Checkout Hardening Tests", () => 
     expect(adminSrc).not.toMatch(/\.from\("refunds"\)\.(insert|update|upsert|delete)/);
     expect(adminSrc).toMatch(/syncProductAggregateStock/);
 
-    const shipmaxxSrc = fs.readFileSync(path.resolve("src/server/shipmaxx.ts"), "utf8");
-    expect(shipmaxxSrc).toMatch(/shipment_tracking_events/);
-    expect(shipmaxxSrc).not.toMatch(/^\s*\.or\(/m);
-    expect(shipmaxxSrc).not.toMatch(/\.from\("shipping_tracking"\)\.insert/);
+    const shiprocketSrc = fs.readFileSync(path.resolve("src/server/shiprocket.ts"), "utf8");
+    expect(shiprocketSrc).toMatch(/shipment_tracking_events/);
+    expect(shiprocketSrc).not.toMatch(/^\s*\.or\(/m);
+    expect(shiprocketSrc).not.toMatch(/\.from\("shipping_tracking"\)\.insert/);
 
     const catalogSrc = fs.readFileSync(path.resolve("src/server/catalog.ts"), "utf8");
     expect(catalogSrc).toMatch(/getAuthenticatedCustomerId/);

@@ -11,7 +11,7 @@ export function AnnouncementBar() {
     <div className="border-b border-border bg-navy-deep text-[11px] sm:text-xs font-bold uppercase tracking-[0.16em] text-silver font-sans">
       <div className="mx-auto flex max-w-7xl items-center justify-center gap-4 px-4 py-2.5 sm:gap-6">
         <span className="flex items-center gap-2">
-          <Truck className="h-3.5 w-3.5 text-electric" /> Free shipping above ₹1,999
+          <Truck className="h-3.5 w-3.5 text-electric" /> Free shipping across India
         </span>
         <span className="hidden sm:flex items-center gap-2">
           <RefreshCw className="h-3.5 w-3.5 text-electric" /> Easy returns (7 days)

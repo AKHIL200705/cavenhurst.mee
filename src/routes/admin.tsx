@@ -1013,6 +1013,7 @@ function AdminDashboard() {
                   <ShipmentsTab
                     shipments={shipments}
                     loading={loading}
+                    authToken={authToken}
                     onRefresh={() => void loadActiveTabData()}
                   />
                 )}

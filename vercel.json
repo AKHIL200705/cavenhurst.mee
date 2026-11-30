@@ -24,7 +24,7 @@
         { "key": "Access-Control-Allow-Methods", "value": "POST, OPTIONS" },
         {
           "key": "Access-Control-Allow-Headers",
-          "value": "Content-Type, Authorization, x-razorpay-signature, x-razorpay-event-id, x-shipmaxx-signature, x-shipmaxx-event-id, x-signature, x-webhook-secret"
+          "value": "Content-Type, Authorization, x-razorpay-signature, x-razorpay-event-id, x-api-key, x-webhook-secret"
         }
       ]
     }
