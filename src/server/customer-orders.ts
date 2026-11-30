@@ -311,6 +311,8 @@ export async function listAuthenticatedCustomerOrders(
           s.shipment_status AS joined_shipment_status,
           s.awb_number AS joined_awb_number,
           s.awb_code AS joined_awb_code,
+          s.shiprocket_order_id AS joined_shiprocket_order_id,
+          s.shiprocket_shipment_id AS joined_shiprocket_shipment_id,
           s.courier_partner AS joined_courier_partner,
           s.courier_name AS joined_courier_name,
           s.tracking_url AS joined_tracking_url,
@@ -327,7 +329,8 @@ export async function listAuthenticatedCustomerOrders(
             estimated_delivery, pickup_date, delivered_date, actual_delivery_date,
             shiprocket_origin, shiprocket_destination, current_tracking_location,
             last_tracking_synced_at, ndr_status, ndr_reason, shipment_status,
-            awb_number, awb_code, courier_partner, courier_name, tracking_url,
+            awb_number, awb_code, shiprocket_order_id, shiprocket_shipment_id,
+            courier_partner, courier_name, tracking_url,
             pickup_status, shipping_charge
           FROM public.shipments
           WHERE order_id = o.id
@@ -408,6 +411,8 @@ export async function listAuthenticatedCustomerOrders(
           row["joined_shipment_status"] ||
           row["joined_awb_code"] ||
           row["joined_awb_number"] ||
+          row["joined_shiprocket_order_id"] ||
+          row["joined_shiprocket_shipment_id"] ||
           row["shipment_last_synced_at"]
             ? {
                 estimated_delivery: row["estimated_delivery"],
@@ -423,6 +428,8 @@ export async function listAuthenticatedCustomerOrders(
                 shipment_status: row["joined_shipment_status"],
                 awb_number: row["joined_awb_number"],
                 awb_code: row["joined_awb_code"],
+                shiprocket_order_id: row["joined_shiprocket_order_id"],
+                shiprocket_shipment_id: row["joined_shiprocket_shipment_id"],
                 courier_partner: row["joined_courier_partner"],
                 courier_name: row["joined_courier_name"],
                 tracking_url: row["joined_tracking_url"],
@@ -465,12 +472,12 @@ export async function listAuthenticatedCustomerOrders(
     .or(orClauses.join(","))
     .order("created_at", { ascending: false });
 
-  if (error || !orders) {
-    if (error) console.error("[Customer Orders] REST fetch error:", error);
-    return [];
+  if (error) {
+    console.error("[Customer Orders] REST fetch error:", error);
+    throw new Error("Unable to load your orders right now. Please try again.");
   }
 
-  return (orders as Array<Record<string, unknown>>).map((row) =>
+  return ((orders as Array<Record<string, unknown>>) || []).map((row) =>
     toCustomerOrderSummaryDTO(row, null, null, null, null),
   );
 }

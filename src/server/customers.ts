@@ -70,7 +70,7 @@ export const getCustomerOrdersServerFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const auth = await getAuthenticatedCustomerId(data?.authToken);
     if (!auth) {
-      return [];
+      throw new Error("Authentication required to view your orders.");
     }
     return listAuthenticatedCustomerOrders(auth);
   });

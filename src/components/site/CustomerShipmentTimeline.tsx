@@ -123,6 +123,9 @@ export function CustomerShipmentTimeline({
 
   const courierName = resolveDisplayCourierName(activeOrder, shipment);
   const awb = resolveDisplayAwb(activeOrder, shipment);
+  const shiprocketOrderId = shipment?.shiprocket_order_id || activeOrder.shiprocket_order_id;
+  const shiprocketShipmentId =
+    shipment?.shiprocket_shipment_id || activeOrder.shiprocket_shipment_id;
   const sanitizedCarrierLink = safeTrackingCarrierUrl(
     shipment?.tracking_url || activeOrder.tracking_url,
   );
@@ -219,74 +222,104 @@ export function CustomerShipmentTimeline({
         </div>
       </div>
 
-      {/* Real Courier / ETD Metadata Strip */}
-      {(courierName || awb || estimatedDelivery || deliveredDate || origin || destination) && (
-        <div className="grid gap-3 rounded-xl border border-border/70 bg-background/45 p-3.5 text-xs sm:grid-cols-3">
-          <div>
-            <span className="block font-ui text-[10px] uppercase tracking-wider text-muted-foreground">
-              Courier Partner
-            </span>
-            <span className="mt-1 inline-flex items-center gap-1.5 font-semibold text-foreground">
-              <Truck className="h-3.5 w-3.5 text-electric" />
-              {courierName || "Assigned via Shiprocket"}
-            </span>
-          </div>
-
-          <div>
-            <span className="block font-ui text-[10px] uppercase tracking-wider text-muted-foreground">
-              AWB Reference
-            </span>
-            {awb ? (
-              <div className="mt-1 flex items-center gap-1.5">
-                <span className="font-mono font-semibold text-foreground">{awb}</span>
-                <button
-                  type="button"
-                  onClick={handleCopyAwb}
-                  className="rounded p-0.5 text-muted-foreground transition hover:text-foreground"
-                  aria-label="Copy AWB number"
-                >
-                  {copiedAwb ? (
-                    <Check className="h-3 w-3 text-emerald-400" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                </button>
-              </div>
-            ) : (
-              <span className="mt-1 block text-muted-foreground">Awaiting courier assignment</span>
-            )}
-          </div>
-
-          <div>
-            <span className="block font-ui text-[10px] uppercase tracking-wider text-muted-foreground">
-              {displayState.isDelivered && deliveredDate
-                ? "Delivered On"
-                : estimatedDelivery && !displayState.isCancelled && !displayState.isReturnedOrRto
-                  ? "Estimated Delivery"
-                  : origin && destination
-                    ? "Transit Route"
-                    : "Last Synced"}
-            </span>
-            {displayState.isDelivered && deliveredDate ? (
-              <span className="mt-1 inline-flex items-center gap-1.5 font-semibold text-emerald-300">
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {deliveredDate}
+      {/* Real Courier / ETD & Shiprocket Reference Strip */}
+      {(courierName ||
+        awb ||
+        shiprocketOrderId ||
+        shiprocketShipmentId ||
+        estimatedDelivery ||
+        deliveredDate ||
+        origin ||
+        destination) && (
+        <div className="space-y-3 rounded-xl border border-border/70 bg-background/45 p-3.5 text-xs">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <span className="block font-ui text-[10px] uppercase tracking-wider text-muted-foreground">
+                Courier Partner
               </span>
-            ) : estimatedDelivery && !displayState.isCancelled && !displayState.isReturnedOrRto ? (
               <span className="mt-1 inline-flex items-center gap-1.5 font-semibold text-foreground">
-                <Calendar className="h-3.5 w-3.5 text-electric" />
-                {estimatedDelivery}
+                <Truck className="h-3.5 w-3.5 text-electric" />
+                {courierName || "Assigned via Shiprocket"}
               </span>
-            ) : origin && destination ? (
-              <span className="mt-1 block font-medium text-foreground">
-                {origin} → {destination}
+            </div>
+
+            <div>
+              <span className="block font-ui text-[10px] uppercase tracking-wider text-muted-foreground">
+                AWB Reference
               </span>
-            ) : (
-              <span className="mt-1 block font-mono text-[11px] text-muted-foreground">
-                {lastSyncedText || "Recorded"}
+              {awb ? (
+                <div className="mt-1 flex items-center gap-1.5">
+                  <span className="font-mono font-semibold text-foreground">{awb}</span>
+                  <button
+                    type="button"
+                    onClick={handleCopyAwb}
+                    className="rounded p-0.5 text-muted-foreground transition hover:text-foreground"
+                    aria-label="Copy AWB number"
+                  >
+                    {copiedAwb ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                  </button>
+                </div>
+              ) : (
+                <span className="mt-1 block text-muted-foreground">
+                  Awaiting courier assignment
+                </span>
+              )}
+            </div>
+
+            <div>
+              <span className="block font-ui text-[10px] uppercase tracking-wider text-muted-foreground">
+                {displayState.isDelivered && deliveredDate
+                  ? "Delivered On"
+                  : estimatedDelivery && !displayState.isCancelled && !displayState.isReturnedOrRto
+                    ? "Estimated Delivery"
+                    : origin && destination
+                      ? "Transit Route"
+                      : "Last Synced"}
               </span>
-            )}
+              {displayState.isDelivered && deliveredDate ? (
+                <span className="mt-1 inline-flex items-center gap-1.5 font-semibold text-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {deliveredDate}
+                </span>
+              ) : estimatedDelivery &&
+                !displayState.isCancelled &&
+                !displayState.isReturnedOrRto ? (
+                <span className="mt-1 inline-flex items-center gap-1.5 font-semibold text-foreground">
+                  <Calendar className="h-3.5 w-3.5 text-electric" />
+                  {estimatedDelivery}
+                </span>
+              ) : origin && destination ? (
+                <span className="mt-1 block font-medium text-foreground">
+                  {origin} → {destination}
+                </span>
+              ) : (
+                <span className="mt-1 block font-mono text-[11px] text-muted-foreground">
+                  {lastSyncedText || "Recorded"}
+                </span>
+              )}
+            </div>
           </div>
+
+          {(shiprocketOrderId || shiprocketShipmentId) && (
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-border/50 pt-2.5 text-[11px]">
+              {shiprocketOrderId && (
+                <span className="text-muted-foreground">
+                  Shiprocket Order ID:{" "}
+                  <strong className="font-mono text-silver">#{shiprocketOrderId}</strong>
+                </span>
+              )}
+              {shiprocketShipmentId && (
+                <span className="text-muted-foreground">
+                  Shipment ID:{" "}
+                  <strong className="font-mono text-silver">#{shiprocketShipmentId}</strong>
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 

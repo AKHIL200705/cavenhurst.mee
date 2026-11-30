@@ -658,10 +658,13 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
       throw new Error("Your shopping bag is empty.");
     }
 
-    // 2. Derive verified user identity strictly from server session or passed token (NEVER link guest email to another account!)
+    // 2. Derive verified user identity strictly from server session or passed token (NEVER use email alone as ownership identifier!)
     const tokenAuth = await getAuthenticatedCustomerId(data.authToken);
     const headerAuth = tokenAuth ? null : await getServerSessionUser();
     const verifiedUserId = tokenAuth?.id ?? headerAuth?.id ?? null;
+    if (!verifiedUserId) {
+      throw new Error("Please sign in to place an order.");
+    }
     const verifiedUserEmail = (tokenAuth?.email ?? headerAuth?.email)?.toLowerCase().trim() || null;
     let customerUuid: string | null = tokenAuth?.customerUuid ?? null;
 
@@ -672,29 +675,50 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
         const [c] = await sql<{ id: string }[]>`
           SELECT id FROM public.customers WHERE auth_provider_uid = ${verifiedUserId} LIMIT 1
         `.catch(() => []);
-        if (c) customerUuid = c.id;
+        if (c) {
+          customerUuid = c.id;
+        } else {
+          // Ensure an authenticated customer row exists bound strictly to verifiedUserId
+          const [createdCust] = await sql<{ id: string }[]>`
+            INSERT INTO public.customers (
+              auth_provider_uid, full_name, email, phone, account_status, registration_date, updated_at
+            ) VALUES (
+              ${verifiedUserId},
+              ${customer.name.trim()},
+              ${verifiedUserEmail || customer.email.trim().toLowerCase()},
+              ${customer.phone.replace(/\D/g, "").slice(-10)},
+              'active',
+              now(),
+              now()
+            )
+            ON CONFLICT (auth_provider_uid) DO UPDATE SET
+              updated_at = now()
+            RETURNING id
+          `.catch(() => []);
+          if (createdCust) customerUuid = createdCust.id;
+        }
       } else {
         const { data: c } = await supabaseAdmin
           .from("customers")
           .select("id")
           .eq("auth_provider_uid", verifiedUserId)
           .maybeSingle();
-        if (c) customerUuid = c.id;
-      }
-    }
-    if (!customerUuid && verifiedUserId && verifiedUserEmail) {
-      if (sql) {
-        const [c] = await sql<{ id: string }[]>`
-          SELECT id FROM public.customers WHERE lower(email) = ${verifiedUserEmail} LIMIT 1
-        `.catch(() => []);
-        if (c) customerUuid = c.id;
-      } else {
-        const { data: c } = await supabaseAdmin
-          .from("customers")
-          .select("id")
-          .ilike("email", verifiedUserEmail)
-          .maybeSingle();
-        if (c) customerUuid = c.id;
+        if (c) {
+          customerUuid = c.id;
+        } else {
+          const { data: createdCust } = await supabaseAdmin
+            .from("customers")
+            .insert({
+              auth_provider_uid: verifiedUserId,
+              full_name: customer.name.trim(),
+              email: verifiedUserEmail || customer.email.trim().toLowerCase(),
+              phone: customer.phone.replace(/\D/g, "").slice(-10),
+              account_status: "active",
+            })
+            .select("id")
+            .maybeSingle();
+          if (createdCust) customerUuid = createdCust.id;
+        }
       }
     }
 
@@ -773,6 +797,7 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
                  razorpay_order_id, awb_number, courier_partner
           FROM public.orders
           WHERE shipping->>'idempotencyKey' = ${cleanIdemKey}
+            AND user_id = ${verifiedUserId}
           ORDER BY created_at DESC
           LIMIT 1
         `.catch(() => []);
@@ -783,6 +808,7 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
           .select(
             "id, order_number, status, payment_method, payment_status, total, razorpay_order_id, awb_number, courier_partner",
           )
+          .eq("user_id", verifiedUserId)
           .filter("shipping->>idempotencyKey", "eq", cleanIdemKey)
           .order("created_at", { ascending: false })
           .limit(1)
@@ -867,39 +893,131 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
       }
     };
 
-    // 5. Insert order into Supabase
+    // 5. Atomic Postgres transaction for order, order_items, addresses & status history
     let orderId = "";
     if (sql) {
       try {
-        const [insertedOrder] = await sql<{ id: string }[]>`
-          INSERT INTO public.orders (
-            user_id, customer_id, order_number, customer_name, customer_email, customer_phone,
-            items, subtotal, discount, shipping_fee, taxes, total,
-            status, payment_method, payment_status, shipment_status, shipping
-          ) VALUES (
-            ${verifiedUserId},
-            ${validCustUuid ? sql`${validCustUuid}::uuid` : null},
-            ${orderNumber},
-            ${customer.name.trim()},
-            ${customer.email.trim()},
-            ${customer.phone.replace(/\D/g, "")},
-            ${sql.json(itemsWithDetails as unknown as Json)},
-            ${subtotal},
-            ${discount},
-            ${shippingFee},
-            ${taxes},
-            ${total},
-            ${paymentMethod === "cod" ? "confirmed" : "pending_payment"},
-            ${paymentMethod},
-            'pending',
-            'unfulfilled',
-            ${sql.json(shippingJson)}
-          ) RETURNING id
-        `;
-        if (!insertedOrder?.id) {
-          throw new Error("Order insert returned null");
-        }
-        orderId = insertedOrder.id;
+        orderId = await sql.begin(async (tx) => {
+          const [insertedOrder] = await tx<{ id: string }[]>`
+            INSERT INTO public.orders (
+              user_id, customer_id, order_number, customer_name, customer_email, customer_phone,
+              items, subtotal, discount, shipping_fee, taxes, total,
+              status, payment_method, payment_status, shipment_status, shipping
+            ) VALUES (
+              ${verifiedUserId},
+              ${validCustUuid ? tx`${validCustUuid}::uuid` : null},
+              ${orderNumber},
+              ${customer.name.trim()},
+              ${customer.email.trim()},
+              ${customer.phone.replace(/\D/g, "")},
+              ${sql.json(itemsWithDetails as unknown as Json)},
+              ${subtotal},
+              ${discount},
+              ${shippingFee},
+              ${taxes},
+              ${total},
+              ${paymentMethod === "cod" ? "confirmed" : "pending_payment"},
+              ${paymentMethod},
+              'pending',
+              'unfulfilled',
+              ${sql.json(shippingJson)}
+            ) RETURNING id
+          `;
+          if (!insertedOrder?.id) {
+            throw new Error("Order insert returned null");
+          }
+          const newOrderId = insertedOrder.id;
+
+          for (const item of itemsWithDetails) {
+            await tx`
+              INSERT INTO public.order_items (
+                order_id, product_id, variant_id, product_slug, name, size, color, price, qty, image
+              ) VALUES (
+                ${newOrderId}::uuid,
+                ${item.productId ? tx`${item.productId}::uuid` : null},
+                ${item.variantId ? tx`${item.variantId}::uuid` : null},
+                ${item.slug},
+                ${item.name},
+                ${item.size},
+                ${item.color},
+                ${item.price},
+                ${item.qty},
+                ${item.image}
+              )
+            `;
+          }
+
+          await tx`
+            INSERT INTO public.order_addresses (
+              order_id, address_type, full_name, phone, email, address_line1, address_line2, city, state, postal_code, country
+            ) VALUES (
+              ${newOrderId}::uuid, 'shipping', ${customer.name.trim()}, ${customer.phone.replace(/\D/g, "")},
+              ${customer.email.trim()}, ${customer.address.trim()}, ${customer.landmark?.trim() || null},
+              ${customer.city.trim()}, ${customer.state.trim()}, ${customer.pin.trim()}, 'India'
+            )
+          `;
+
+          await tx`
+            INSERT INTO public.shipping_addresses (
+              order_id, user_id, full_name, phone, email, address_line1, address_line2, city, state, pincode, country
+            ) VALUES (
+              ${newOrderId}::uuid, ${verifiedUserId}, ${customer.name.trim()}, ${customer.phone.replace(/\D/g, "")},
+              ${customer.email.trim()}, ${customer.address.trim()}, ${customer.landmark?.trim() || null},
+              ${customer.city.trim()}, ${customer.state.trim()}, ${customer.pin.trim()}, 'India'
+            )
+          `;
+
+          if (
+            verifiedUserId &&
+            validCustUuid &&
+            !customer.selectedAddressId &&
+            customer.saveAddress !== false
+          ) {
+            try {
+              await tx.savepoint(async (sp) => {
+                const cleanPhone = customer.phone.replace(/\D/g, "").slice(-10);
+                const cleanLine1 = customer.address.trim();
+                const cleanPin = customer.pin.trim();
+                const [existingDup] = await sp<{ id: string }[]>`
+                  SELECT id FROM public.customer_addresses
+                  WHERE customer_id = ${validCustUuid}::uuid
+                    AND postal_code = ${cleanPin}
+                    AND lower(address_line1) = lower(${cleanLine1})
+                  LIMIT 1
+                `;
+                if (!existingDup) {
+                  await sp`
+                    INSERT INTO public.customer_addresses (
+                      customer_id, customer_auth_uid, address_type, is_default, full_name, phone, address_line1, address_line2, city, state, postal_code, country
+                    ) VALUES (
+                      ${validCustUuid}::uuid, ${verifiedUserId}, 'shipping', false, ${customer.name.trim()},
+                      ${cleanPhone}, ${cleanLine1}, ${customer.landmark?.trim() || null},
+                      ${customer.city.trim()}, ${customer.state.trim()}, ${cleanPin}, 'India'
+                    )
+                  `;
+                }
+              });
+            } catch (addrErr) {
+              console.warn("[Customer Address Book] Note: could not save address:", addrErr);
+            }
+          }
+
+          await tx`
+            INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
+            VALUES (
+              ${newOrderId}::uuid,
+              ${paymentMethod === "cod" ? "confirmed" : "pending_payment"},
+              ${
+                paymentMethod === "cod"
+                  ? "Order placed and confirmed with Cash on Delivery (COD)"
+                  : "Order created; awaiting Razorpay payment confirmation"
+              },
+              ${verifiedUserId}
+            )
+          `;
+
+          return newOrderId;
+        });
       } catch (orderErr) {
         await logStructuredServerError({
           source: "checkout",
@@ -909,109 +1027,10 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
           error: orderErr,
           context: { checkoutMode, paymentMethod, total },
         });
-        throw new Error("Failed to create order record. Please try again.");
+        throw new Error("Failed to create order record. Please try again.", {
+          cause: orderErr,
+        });
       }
-
-      // 6. Insert line items into order_items
-      try {
-        for (const item of itemsWithDetails) {
-          await sql`
-            INSERT INTO public.order_items (
-              order_id, product_id, variant_id, product_slug, name, size, color, price, qty, image
-            ) VALUES (
-              ${orderId}::uuid,
-              ${item.productId ? sql`${item.productId}::uuid` : null},
-              ${item.variantId ? sql`${item.variantId}::uuid` : null},
-              ${item.slug},
-              ${item.name},
-              ${item.size},
-              ${item.color},
-              ${item.price},
-              ${item.qty},
-              ${item.image}
-            )
-          `;
-        }
-      } catch {
-        await removeOrderById(orderId);
-        throw new Error("Failed to record order items. Please try again.");
-      }
-
-      // 7. Insert immutable order address snapshot into order_addresses & shipping_addresses
-      try {
-        await sql`
-          INSERT INTO public.order_addresses (
-            order_id, address_type, full_name, phone, email, address_line1, address_line2, city, state, postal_code, country
-          ) VALUES (
-            ${orderId}::uuid, 'shipping', ${customer.name.trim()}, ${customer.phone.replace(/\D/g, "")},
-            ${customer.email.trim()}, ${customer.address.trim()}, ${customer.landmark?.trim() || null},
-            ${customer.city.trim()}, ${customer.state.trim()}, ${customer.pin.trim()}, 'India'
-          )
-        `;
-      } catch {
-        await removeOrderById(orderId);
-        throw new Error("Failed to record delivery address. Please try again.");
-      }
-
-      await sql`
-        INSERT INTO public.shipping_addresses (
-          order_id, user_id, full_name, phone, email, address_line1, address_line2, city, state, pincode, country
-        ) VALUES (
-          ${orderId}::uuid, ${verifiedUserId}, ${customer.name.trim()}, ${customer.phone.replace(/\D/g, "")},
-          ${customer.email.trim()}, ${customer.address.trim()}, ${customer.landmark?.trim() || null},
-          ${customer.city.trim()}, ${customer.state.trim()}, ${customer.pin.trim()}, 'India'
-        )
-      `.catch((saErr) => {
-        console.warn("[Shipping Address Snapshot] Write warning:", saErr);
-      });
-
-      if (
-        verifiedUserId &&
-        validCustUuid &&
-        !customer.selectedAddressId &&
-        customer.saveAddress !== false
-      ) {
-        try {
-          const cleanPhone = customer.phone.replace(/\D/g, "").slice(-10);
-          const cleanLine1 = customer.address.trim();
-          const cleanPin = customer.pin.trim();
-          const [existingDup] = await sql<{ id: string }[]>`
-            SELECT id FROM public.customer_addresses
-            WHERE customer_id = ${validCustUuid}::uuid
-              AND postal_code = ${cleanPin}
-              AND lower(address_line1) = lower(${cleanLine1})
-            LIMIT 1
-          `;
-          if (!existingDup) {
-            await sql`
-              INSERT INTO public.customer_addresses (
-                customer_id, customer_auth_uid, address_type, is_default, full_name, phone, address_line1, address_line2, city, state, postal_code, country
-              ) VALUES (
-                ${validCustUuid}::uuid, ${verifiedUserId}, 'shipping', false, ${customer.name.trim()},
-                ${cleanPhone}, ${cleanLine1}, ${customer.landmark?.trim() || null},
-                ${customer.city.trim()}, ${customer.state.trim()}, ${cleanPin}, 'India'
-              )
-            `;
-          }
-        } catch (addrErr) {
-          console.warn("[Customer Address Book] Note: could not save address:", addrErr);
-        }
-      }
-
-      // 8. Order status history audit trail
-      await sql`
-        INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
-        VALUES (
-          ${orderId}::uuid,
-          ${paymentMethod === "cod" ? "confirmed" : "pending_payment"},
-          ${
-            paymentMethod === "cod"
-              ? "Order placed and confirmed with Cash on Delivery (COD)"
-              : "Order created; awaiting Razorpay payment confirmation"
-          },
-          ${verifiedUserId || "customer"}
-        )
-      `.catch(() => {});
     } else {
       const { data: order, error: orderErr } = await supabaseAdmin
         .from("orders")
@@ -1380,7 +1399,37 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
         total,
       };
     } else {
-      // Cash on Delivery (COD)
+      // Cash on Delivery (COD) — record payment ledger entry & create Shiprocket shipment
+      if (sql) {
+        await sql`
+          INSERT INTO public.payments (
+            order_id, user_id, gateway, payment_method, amount, amount_paise, currency, status
+          ) VALUES (
+            ${orderId}::uuid, ${verifiedUserId}, 'cod', 'cod', ${total}, ${totalPaise}, 'INR', 'pending'
+          )
+        `.catch((pmtErr) => {
+          console.warn("[Payments Ledger] COD payment record notice:", pmtErr);
+        });
+      } else {
+        await supabaseAdmin
+          .from("payments")
+          .insert({
+            order_id: orderId,
+            user_id: verifiedUserId,
+            gateway: "cod",
+            payment_method: "cod",
+            amount: total,
+            amount_paise: totalPaise,
+            currency: "INR",
+            status: "pending",
+          })
+          .then(({ error: codPmtErr }) => {
+            if (codPmtErr) {
+              console.warn("[Payments Ledger] COD payment record notice:", codPmtErr.message);
+            }
+          });
+      }
+
       const shipmentRes = await createShiprocketShipment({
         orderId,
         orderNumber,

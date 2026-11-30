@@ -25,27 +25,48 @@ export const Route = createFileRoute("/account_/orders")({
 });
 
 function AccountOrdersPage() {
-  const { user, sessionToken, ready } = useAuth();
+  const { user, sessionToken, ready, signOut } = useAuth();
   const navigate = useNavigate();
   const search = Route.useSearch();
   const [orders, setOrders] = useState<CustomerOrderSummaryDTO[] | null>(null);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
   const [realtimeTick, setRealtimeTick] = useState(0);
 
   useEffect(() => {
     if (ready && !user) {
-      void navigate({ to: "/login" });
+      let active = true;
+      void Promise.resolve().then(() => {
+        if (!active) return;
+        setOrders(null);
+        setOrdersError(null);
+        void navigate({ to: "/login", replace: true });
+      });
+      return () => {
+        active = false;
+      };
     }
+    return undefined;
   }, [ready, user, navigate]);
 
   const loadOrders = useCallback(async () => {
     if (!user || !sessionToken) return;
     try {
+      setOrdersError(null);
       const list = await getCustomerOrdersServerFn({ data: { authToken: sessionToken } });
       setOrders((list || []) as CustomerOrderSummaryDTO[]);
-    } catch {
-      setOrders((prev) => prev ?? []);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Could not load your orders from the database.";
+      if (/authentication required|session/i.test(msg)) {
+        setOrders(null);
+        setOrdersError(null);
+        await signOut();
+        void navigate({ to: "/login", replace: true });
+        return;
+      }
+      setOrdersError(msg);
     }
-  }, [user, sessionToken]);
+  }, [user, sessionToken, signOut, navigate]);
 
   useEffect(() => {
     let active = true;
@@ -66,6 +87,11 @@ function AccountOrdersPage() {
     onUpdate: () => {
       void loadOrders();
       setRealtimeTick((t) => t + 1);
+    },
+    onSessionExpired: () => {
+      setOrders(null);
+      setOrdersError(null);
+      void navigate({ to: "/login", replace: true });
     },
   });
 
@@ -115,6 +141,8 @@ function AccountOrdersPage() {
       <MyOrdersWorkspace
         orders={orders}
         sessionToken={sessionToken}
+        error={ordersError}
+        onRetry={() => void loadOrders()}
         initialOrderId={search.order}
         realtimeTick={realtimeTick}
         onOrderSynced={(detail) => {

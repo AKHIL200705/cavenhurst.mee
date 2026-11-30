@@ -1,5 +1,13 @@
 import { Link } from "@tanstack/react-router";
-import { Calendar, ChevronRight, Package, ShoppingBag } from "lucide-react";
+import {
+  AlertTriangle,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  Package,
+  RefreshCw,
+  ShoppingBag,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CustomerOrderDetailsPanel,
@@ -9,7 +17,9 @@ import {
   MY_ORDERS_FILTERS,
   filterCustomerOrders,
   formatOrderDate,
+  formatOrderStatusLabel,
   formatPaymentPresentation,
+  formatShipmentStatusLabel,
   resolveOrderDisplayState,
   type CustomerOrderDetailDTO,
   type CustomerOrderSummaryDTO,
@@ -19,9 +29,13 @@ import { formatINR } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
 import { getCustomerOrderDetailsServerFn } from "@/server/customers";
 
+const ORDERS_PAGE_SIZE = 10;
+
 export interface MyOrdersWorkspaceProps {
   orders: CustomerOrderSummaryDTO[] | null;
   sessionToken: string | null;
+  error?: string | null | undefined;
+  onRetry?: (() => void) | undefined;
   initialOrderId?: string | undefined;
   /** Incrementing timestamp/signal from parent Supabase realtime listener */
   realtimeTick?: number | undefined;
@@ -48,6 +62,8 @@ function getIsDesktopViewport(): boolean {
 export function MyOrdersWorkspace({
   orders,
   sessionToken,
+  error,
+  onRetry,
   initialOrderId,
   realtimeTick = 0,
   fetchOrderDetail,
@@ -55,6 +71,7 @@ export function MyOrdersWorkspace({
   onOrderSynced,
 }: MyOrdersWorkspaceProps) {
   const [filter, setFilter] = useState<MyOrdersFilterKey>("all");
+  const [page, setPage] = useState<number>(1);
   const [prevInitialOrderId, setPrevInitialOrderId] = useState(initialOrderId);
   const [explicitSelectedId, setExplicitSelectedId] = useState<string | null>(null);
   const [dismissedSelection, setDismissedSelection] = useState(false);
@@ -63,6 +80,7 @@ export function MyOrdersWorkspace({
     setPrevInitialOrderId(initialOrderId);
     setExplicitSelectedId(initialOrderId?.trim() || null);
     setDismissedSelection(false);
+    setPage(1);
   }
 
   const [detailCache, setDetailCache] = useState<Record<string, CustomerOrderDetailDTO>>({});
@@ -75,6 +93,13 @@ export function MyOrdersWorkspace({
     () => (orders ? filterCustomerOrders(orders, filter) : []),
     [orders, filter],
   );
+
+  const totalPages = Math.max(1, Math.ceil(filteredOrders.length / ORDERS_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedOrders = useMemo(() => {
+    const start = (safePage - 1) * ORDERS_PAGE_SIZE;
+    return filteredOrders.slice(start, start + ORDERS_PAGE_SIZE);
+  }, [filteredOrders, safePage]);
 
   const filterCounts = useMemo(() => {
     const counts: Record<MyOrdersFilterKey, number> = {
@@ -107,7 +132,7 @@ export function MyOrdersWorkspace({
     }
 
     if (autoSelectFirstOnDesktop && getIsDesktopViewport()) {
-      return (filteredOrders[0] || orders[0])?.id || null;
+      return (pagedOrders[0] || filteredOrders[0] || orders[0])?.id || null;
     }
     return null;
   }, [
@@ -116,6 +141,7 @@ export function MyOrdersWorkspace({
     dismissedSelection,
     initialOrderId,
     autoSelectFirstOnDesktop,
+    pagedOrders,
     filteredOrders,
   ]);
 
@@ -232,6 +258,34 @@ export function MyOrdersWorkspace({
     setDismissedSelection(false);
   };
 
+  if (error) {
+    return (
+      <div
+        role="alert"
+        data-testid="my-orders-error"
+        className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-6 sm:p-8 text-center space-y-4"
+      >
+        <AlertTriangle className="mx-auto h-6 w-6 text-amber-300" />
+        <div className="space-y-1">
+          <h3 className="font-heading text-base font-bold uppercase tracking-wider text-foreground">
+            Unable to load orders
+          </h3>
+          <p className="mx-auto max-w-md text-xs text-amber-100/90">{error}</p>
+        </div>
+        {onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="store-motion inline-flex items-center gap-2 rounded-md border border-amber-400/40 bg-background/70 px-4 py-2 font-ui text-xs font-semibold text-foreground hover:border-silver"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Try Again
+          </button>
+        )}
+      </div>
+    );
+  }
+
   if (orders === null) {
     return (
       <div className="space-y-4">
@@ -279,6 +333,9 @@ export function MyOrdersWorkspace({
     );
   }
 
+  const pageStart = (safePage - 1) * ORDERS_PAGE_SIZE + 1;
+  const pageEnd = Math.min(safePage * ORDERS_PAGE_SIZE, filteredOrders.length);
+
   return (
     <div className="space-y-5">
       {/* Status Filter Pills */}
@@ -298,6 +355,7 @@ export function MyOrdersWorkspace({
               aria-selected={active}
               onClick={() => {
                 setFilter(tab.key);
+                setPage(1);
                 if (getIsDesktopViewport()) {
                   const nextList = filterCustomerOrders(orders, tab.key);
                   const firstMatch = nextList[0];
@@ -342,151 +400,208 @@ export function MyOrdersWorkspace({
               No orders in this category.
             </div>
           ) : (
-            <ul className="space-y-3" data-testid="orders-card-list">
-              {filteredOrders.map((order) => {
-                const detail = detailCache[order.id] ?? null;
-                const activeOrder = detail?.order ?? order;
-                const display = resolveOrderDisplayState(activeOrder);
-                const payment = formatPaymentPresentation(
-                  activeOrder.payment_method,
-                  activeOrder.payment_status,
-                  activeOrder.razorpay_payment_id,
-                );
-                const firstItem = activeOrder.items[0];
-                const extraItemsCount = Math.max(0, activeOrder.items.length - 1);
-                const orderRef =
-                  activeOrder.order_number || activeOrder.id.slice(0, 8).toUpperCase();
-                const orderDate = formatOrderDate(activeOrder.created_at) || activeOrder.created_at;
-                const etaDate = formatOrderDate(
-                  detail?.shipment?.estimated_delivery || activeOrder.estimated_delivery,
-                );
-                const isSelected = selectedOrder?.id === activeOrder.id;
+            <>
+              <ul className="space-y-3" data-testid="orders-card-list">
+                {pagedOrders.map((order) => {
+                  const detail = detailCache[order.id] ?? null;
+                  const activeOrder = detail?.order ?? order;
+                  const display = resolveOrderDisplayState(activeOrder);
+                  const payment = formatPaymentPresentation(
+                    activeOrder.payment_method,
+                    activeOrder.payment_status,
+                    activeOrder.razorpay_payment_id,
+                  );
+                  const orderStatusText = formatOrderStatusLabel(activeOrder.status);
+                  const shipmentStatusText = formatShipmentStatusLabel(activeOrder);
+                  const firstItem = activeOrder.items[0];
+                  const extraItemsCount = Math.max(0, activeOrder.items.length - 1);
+                  const orderRef =
+                    activeOrder.order_number || activeOrder.id.slice(0, 8).toUpperCase();
+                  const orderDate =
+                    formatOrderDate(activeOrder.created_at) || activeOrder.created_at;
+                  const etaDate = formatOrderDate(
+                    detail?.shipment?.estimated_delivery || activeOrder.estimated_delivery,
+                  );
+                  const isSelected = selectedOrder?.id === activeOrder.id;
 
-                return (
-                  <li key={activeOrder.id}>
-                    <button
-                      type="button"
-                      data-testid={`order-card-${orderRef}`}
-                      aria-pressed={isSelected}
-                      onClick={() => handleSelectOrder(order)}
-                      className={cn(
-                        "store-motion group w-full rounded-2xl border p-4 text-left transition",
-                        isSelected
-                          ? "border-electric bg-card shadow-card"
-                          : "border-border/80 bg-card/70 hover:border-silver/45 hover:bg-card",
-                      )}
-                    >
-                      {/* Top row: Order ID & Date + Status Badge */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs font-bold text-foreground">
-                            #{orderRef}
-                          </span>
-                          <span className="text-[11px] text-muted-foreground">· {orderDate}</span>
-                        </div>
-                        <span
-                          className={cn(
-                            "inline-flex items-center rounded-full border px-2.5 py-0.5 font-ui text-[10px] font-semibold uppercase tracking-wider",
-                            statusBadgeClasses(display.tone),
-                          )}
-                        >
-                          {display.badgeLabel}
-                        </span>
-                      </div>
-
-                      {/* Middle: Product Summary Preview */}
-                      <div className="mt-3 flex items-start gap-3">
-                        {firstItem?.image ? (
-                          <img
-                            src={firstItem.image}
-                            alt={firstItem.name}
-                            className="h-16 w-14 shrink-0 rounded-lg border border-border/60 object-cover bg-background"
-                          />
-                        ) : (
-                          <div className="flex h-16 w-14 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-background text-muted-foreground">
-                            <Package className="h-4 w-4" />
-                          </div>
+                  return (
+                    <li key={activeOrder.id}>
+                      <button
+                        type="button"
+                        data-testid={`order-card-${orderRef}`}
+                        aria-pressed={isSelected}
+                        onClick={() => handleSelectOrder(order)}
+                        className={cn(
+                          "store-motion group w-full rounded-2xl border p-4 text-left transition",
+                          isSelected
+                            ? "border-electric bg-card shadow-card"
+                            : "border-border/80 bg-card/70 hover:border-silver/45 hover:bg-card",
                         )}
-
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <p className="truncate font-heading text-sm font-bold uppercase tracking-wide text-foreground">
-                            {firstItem?.name || "CAVENHURST Order"}
-                          </p>
-                          {firstItem && (
-                            <p className="text-xs text-muted-foreground">
-                              {[
-                                firstItem.size ? `Size ${firstItem.size}` : null,
-                                firstItem.color || null,
-                                `Qty ${firstItem.qty}`,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </p>
-                          )}
-                          {extraItemsCount > 0 && (
-                            <p className="font-ui text-[11px] font-medium text-silver">
-                              + {extraItemsCount} more {extraItemsCount === 1 ? "piece" : "pieces"}
-                            </p>
-                          )}
-                        </div>
-
-                        <ChevronRight
-                          className={cn(
-                            "mt-1 h-4 w-4 shrink-0 transition-transform",
-                            isSelected
-                              ? "text-electric translate-x-0.5"
-                              : "text-muted-foreground group-hover:text-silver",
-                          )}
-                        />
-                      </div>
-
-                      {/* Bottom row: Total + Payment + Estimated Delivery */}
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5 text-[11px]">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="font-mono font-bold text-foreground tabular-nums">
-                            {formatINR(activeOrder.total)}
-                          </span>
-                          <span className="text-muted-foreground">·</span>
-                          <span className="text-silver">
-                            {payment.isCod ? "Cash on Delivery" : payment.methodLabel}
-                          </span>
+                      >
+                        {/* Top row: Order ID & Date + Order/Fulfillment Status */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-foreground">
+                              #{orderRef}
+                            </span>
+                            <span className="text-[11px] text-muted-foreground">· {orderDate}</span>
+                          </div>
                           <span
                             className={cn(
-                              "font-medium",
-                              payment.isPaidVerified ? "text-emerald-300" : "text-muted-foreground",
+                              "inline-flex items-center rounded-full border px-2.5 py-0.5 font-ui text-[10px] font-semibold uppercase tracking-wider",
+                              statusBadgeClasses(display.tone),
                             )}
                           >
-                            (
-                            {payment.isCod
-                              ? payment.isPaidVerified
-                                ? "Collected"
-                                : "COD"
-                              : payment.isPaidVerified
-                                ? "Paid"
-                                : payment.isRefunded
-                                  ? "Refunded"
-                                  : payment.isFailed
-                                    ? "Failed"
-                                    : "Pending"}
-                            )
+                            {display.badgeLabel}
                           </span>
                         </div>
 
-                        {etaDate &&
-                          !display.isDelivered &&
-                          !display.isCancelled &&
-                          !display.isReturnedOrRto && (
-                            <span className="inline-flex items-center gap-1 font-medium text-silver">
-                              <Calendar className="h-3 w-3 text-electric" />
-                              Est. {etaDate}
-                            </span>
+                        {/* Middle: Product Image, Name, Variant, Qty, Product Price */}
+                        <div className="mt-3 flex items-start gap-3">
+                          {firstItem?.image ? (
+                            <img
+                              src={firstItem.image}
+                              alt={firstItem.name}
+                              className="h-16 w-14 shrink-0 rounded-lg border border-border/60 object-cover bg-background"
+                            />
+                          ) : (
+                            <div className="flex h-16 w-14 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-background text-muted-foreground">
+                              <Package className="h-4 w-4" />
+                            </div>
                           )}
-                      </div>
+
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <p className="truncate font-heading text-sm font-bold uppercase tracking-wide text-foreground">
+                              {firstItem?.name || "CAVENHURST Order"}
+                            </p>
+                            {firstItem && (
+                              <p className="text-xs text-muted-foreground">
+                                {[
+                                  firstItem.size ? `Size ${firstItem.size}` : null,
+                                  firstItem.color || null,
+                                  `Qty ${firstItem.qty}`,
+                                  formatINR(firstItem.price),
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </p>
+                            )}
+                            {extraItemsCount > 0 && (
+                              <p className="font-ui text-[11px] font-medium text-silver">
+                                + {extraItemsCount} more{" "}
+                                {extraItemsCount === 1 ? "piece" : "pieces"}
+                              </p>
+                            )}
+                          </div>
+
+                          <ChevronRight
+                            className={cn(
+                              "mt-1 h-4 w-4 shrink-0 transition-transform",
+                              isSelected
+                                ? "text-electric translate-x-0.5"
+                                : "text-muted-foreground group-hover:text-silver",
+                            )}
+                          />
+                        </div>
+
+                        {/* Bottom row: Total + Payment Method & Status + Order/Shipment Status + ETA */}
+                        <div className="mt-3 space-y-1.5 border-t border-border/50 pt-2.5 text-[11px]">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="font-mono font-bold text-foreground tabular-nums">
+                                Total {formatINR(activeOrder.total)}
+                              </span>
+                              <span className="text-muted-foreground">·</span>
+                              <span className="text-silver">
+                                {payment.isCod ? "Cash on Delivery" : payment.methodLabel}
+                              </span>
+                              <span
+                                className={cn(
+                                  "font-medium",
+                                  payment.isPaidVerified
+                                    ? "text-emerald-300"
+                                    : payment.isFailed
+                                      ? "text-red-300"
+                                      : "text-muted-foreground",
+                                )}
+                              >
+                                (
+                                {payment.isCod
+                                  ? payment.isPaidVerified
+                                    ? "Collected"
+                                    : "COD"
+                                  : payment.isPaidVerified
+                                    ? "Paid"
+                                    : payment.isRefunded
+                                      ? "Refunded"
+                                      : payment.isFailed
+                                        ? "Failed"
+                                        : "Pending"}
+                                )
+                              </span>
+                            </div>
+
+                            {etaDate &&
+                              !display.isDelivered &&
+                              !display.isCancelled &&
+                              !display.isReturnedOrRto && (
+                                <span className="inline-flex items-center gap-1 font-medium text-silver">
+                                  <Calendar className="h-3 w-3 text-electric" />
+                                  Est. {etaDate}
+                                </span>
+                              )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-muted-foreground">
+                            <span>
+                              Order: <strong className="text-silver">{orderStatusText}</strong>
+                            </span>
+                            <span>
+                              Shipment:{" "}
+                              <strong className="text-silver">{shipmentStatusText}</strong>
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+
+              {totalPages > 1 && (
+                <div
+                  data-testid="orders-pagination"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-card/50 px-3.5 py-2.5 text-xs"
+                >
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    Showing {pageStart}–{pageEnd} of {filteredOrders.length}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      className="inline-flex items-center gap-1 rounded border border-border px-2.5 py-1 text-[11px] text-silver hover:border-silver/60 hover:text-foreground disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-3 w-3" />
+                      Prev
                     </button>
-                  </li>
-                );
-              })}
-            </ul>
+                    <span className="font-mono text-[11px] text-silver">
+                      {safePage} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                      className="inline-flex items-center gap-1 rounded border border-border px-2.5 py-1 text-[11px] text-silver hover:border-silver/60 hover:text-foreground disabled:opacity-40"
+                    >
+                      Next
+                      <ChevronRight className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
 

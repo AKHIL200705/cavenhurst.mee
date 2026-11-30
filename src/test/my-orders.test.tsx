@@ -634,4 +634,65 @@ describe("MyOrdersWorkspace UI & Instant Shipment Timeline (Scenarios 1–16)", 
     });
     expect(screen.getByTestId("order-card-CAV-MOB-88")).toBeInTheDocument();
   });
+
+  it("17. displays database error with Retry button, paginates > 10 orders, shows unit price, dual order/shipment status, Shiprocket IDs & payment pending state", async () => {
+    setViewportWidth(true);
+    const onRetry = vi.fn();
+
+    // Error banner state must NOT mimic 0 orders empty state
+    const { rerender } = render(
+      <MyOrdersWorkspace
+        orders={null}
+        sessionToken="tok"
+        error="Unable to load your orders right now. Please try again."
+        onRetry={onRetry}
+      />,
+    );
+    expect(screen.getByTestId("my-orders-error")).toHaveTextContent(/unable to load your orders/i);
+    expect(screen.queryByTestId("my-orders-empty")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /try again/i }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    // 12 orders -> paginates cleanly with 10 on page 1 and 2 on page 2, plus Shiprocket IDs & card fields
+    const manyOrders: CustomerOrderSummaryDTO[] = Array.from({ length: 12 }, (_, idx) =>
+      makeOrder({
+        id: `ord-page-${idx + 1}`,
+        order_number: `CAV-PG-${String(idx + 1).padStart(2, "0")}`,
+        status: idx === 0 ? "pending_payment" : "confirmed",
+        payment_status: idx === 0 ? "pending" : "paid",
+        shipment_status: idx === 0 ? "unfulfilled" : "in_transit",
+        shiprocket_order_id: idx === 1 ? "SR-ORD-771" : null,
+        shiprocket_shipment_id: idx === 1 ? "SR-SHIP-662" : null,
+        courier_name: idx === 1 ? "Delhivery" : null,
+        awb_code: idx === 1 ? "DLV555" : null,
+      }),
+    );
+
+    const fetcher = vi.fn(async ({ orderId }: { orderId: string }) => {
+      const matched = manyOrders.find((o) => o.id === orderId) || manyOrders[0]!;
+      return makeDetail(matched);
+    });
+
+    rerender(
+      <MyOrdersWorkspace orders={manyOrders} sessionToken="tok" fetchOrderDetail={fetcher} />,
+    );
+
+    expect(screen.getByTestId("order-card-CAV-PG-01")).toHaveTextContent("₹2,499");
+    expect(screen.getByTestId("order-card-CAV-PG-01")).toHaveTextContent("Payment pending");
+    expect(screen.getByTestId("order-card-CAV-PG-01")).toHaveTextContent("Shipment:");
+    expect(screen.getByTestId("orders-pagination")).toHaveTextContent("Showing 1–10 of 12");
+    expect(screen.queryByTestId("order-card-CAV-PG-11")).toBeNull();
+
+    // Selecting order #2 reveals Shiprocket Order ID & Shipment ID in timeline strip
+    fireEvent.click(screen.getByTestId("order-card-CAV-PG-02"));
+    await waitFor(() =>
+      expect(screen.getByTestId("order-details-panel")).toHaveTextContent("SR-ORD-771"),
+    );
+    expect(screen.getByTestId("order-details-panel")).toHaveTextContent("SR-SHIP-662");
+
+    // Advance to page 2 -> shows orders 11 & 12
+    fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    expect(screen.getByTestId("orders-pagination")).toHaveTextContent("Showing 11–12 of 12");
+    expect(screen.getByTestId("order-card-CAV-PG-11")).toBeInTheDocument();
+  });
 });

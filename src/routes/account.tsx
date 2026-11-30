@@ -79,6 +79,7 @@ function Account() {
   const { user, sessionToken, ready, signOut, refreshProfile } = useAuth();
   const { cart, wishlist } = useStore();
   const [orders, setOrders] = useState<CustomerOrderSummaryDTO[] | null>(null);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
   const [realtimeTick, setRealtimeTick] = useState(0);
   const [addresses, setAddresses] = useState<Address[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -113,20 +114,41 @@ function Account() {
   });
 
   const loadData = useCallback(async () => {
-    if (!user) return;
+    if (!user) {
+      setOrders(null);
+      setOrdersError(null);
+      return;
+    }
 
     try {
+      setOrdersError(null);
       const checkAdminOnServer = user.isAdmin === undefined || user.isAdmin === null;
-      const [addrs, ords, prof, adminCheck] = await Promise.all([
+      const [addrs, ordsRes, prof, adminCheck] = await Promise.all([
         getCustomerAddressesServerFn({ data: { authToken: sessionToken || undefined } }),
-        getCustomerOrdersServerFn({ data: { authToken: sessionToken || undefined } }),
+        getCustomerOrdersServerFn({ data: { authToken: sessionToken || undefined } })
+          .then((rows) => ({ ok: true as const, rows }))
+          .catch((err) => ({ ok: false as const, err })),
         getCustomerProfileServerFn({ data: { authToken: sessionToken || undefined } }),
         checkAdminOnServer
           ? verifyCurrentAdminServerFn({ data: { authToken: sessionToken || undefined } })
           : Promise.resolve({ isAdmin: Boolean(user.isAdmin) }),
       ]);
       setAddresses((addrs as Address[]) || []);
-      setOrders((ords as CustomerOrderSummaryDTO[]) || []);
+      if (ordsRes.ok) {
+        setOrders((ordsRes.rows as CustomerOrderSummaryDTO[]) || []);
+      } else {
+        const msg =
+          ordsRes.err instanceof Error
+            ? ordsRes.err.message
+            : "Could not load your orders from the database.";
+        if (/authentication required|session/i.test(msg)) {
+          setOrders(null);
+          await signOut();
+          void navigate({ to: "/login", replace: true });
+          return;
+        }
+        setOrdersError(msg);
+      }
       setIsAdmin(Boolean(adminCheck?.isAdmin));
       if (prof) {
         setProfileData({
@@ -138,7 +160,7 @@ function Account() {
     } catch (err) {
       console.error("[Account] Error fetching customer data:", err);
     }
-  }, [user, sessionToken]);
+  }, [user, sessionToken, signOut, navigate]);
 
   useEffect(() => {
     let active = true;
@@ -159,6 +181,11 @@ function Account() {
     onUpdate: () => {
       void loadData();
       setRealtimeTick((t) => t + 1);
+    },
+    onSessionExpired: () => {
+      setOrders(null);
+      setOrdersError(null);
+      void navigate({ to: "/login", replace: true });
     },
   });
 
@@ -802,6 +829,8 @@ function Account() {
         <MyOrdersWorkspace
           orders={orders}
           sessionToken={sessionToken}
+          error={ordersError}
+          onRetry={() => void loadData()}
           realtimeTick={realtimeTick}
           onOrderSynced={(detail) => {
             setOrders((prev) =>

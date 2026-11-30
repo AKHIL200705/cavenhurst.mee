@@ -326,6 +326,21 @@ export function resolveOrderDisplayState(
     };
   }
 
+  if (orderStatusLower === "pending_payment") {
+    return {
+      filterCategory: "processing",
+      badgeLabel: "Payment pending",
+      tone: "exception",
+      detailSubtitle:
+        "Checkout payment has not been verified yet. Confirm Razorpay payment or place a fresh order.",
+      hasHandoverToCourier: false,
+      isCancelled: false,
+      isReturnedOrRto: false,
+      isDelivered: false,
+      stepIndex: 0,
+    };
+  }
+
   const normalized = normalizeCustomerTrackingStage(order.status, order.shipment_status);
 
   // Exception priority (delay, NDR, address issue, pickup failed, customer unavailable)
@@ -416,6 +431,47 @@ export function resolveOrderDisplayState(
     isDelivered: false,
     stepIndex: normalized.stepIndex,
   };
+}
+
+export function formatOrderStatusLabel(status?: string | null): string {
+  const s = (status || "").trim().toLowerCase();
+  switch (s) {
+    case "pending_payment":
+      return "Payment Pending";
+    case "confirmed":
+      return "Confirmed";
+    case "processing":
+      return "Processing";
+    case "packed":
+      return "Packed";
+    case "shipped":
+      return "Shipped";
+    case "delivered":
+      return "Delivered";
+    case "cancelled":
+      return "Cancelled";
+    case "refunded":
+      return "Refunded";
+    case "returned":
+      return "Returned";
+    default:
+      return s ? s.replace(/[_-]+/g, " ").replace(/\b\w/g, (m) => m.toUpperCase()) : "Confirmed";
+  }
+}
+
+export function formatShipmentStatusLabel(
+  order: Pick<CustomerOrderSummaryDTO, "status" | "shipment_status" | "pickup_status">,
+): string {
+  const s = (order.shipment_status || "").trim().toLowerCase();
+  if (!s || s === "unfulfilled") {
+    const orderLower = (order.status || "").trim().toLowerCase();
+    if (orderLower === "cancelled" || orderLower === "refunded") return "Not Dispatched";
+    if ((order.pickup_status || "").trim().toLowerCase() === "scheduled") return "Pickup Scheduled";
+    return "Awaiting Dispatch";
+  }
+  const classified = classifyCourierScanMilestone(s);
+  if (classified.key !== "order_placed") return classified.label;
+  return s.replace(/[_-]+/g, " ").replace(/\b\w/g, (m) => m.toUpperCase());
 }
 
 export function filterCustomerOrders(

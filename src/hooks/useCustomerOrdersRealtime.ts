@@ -4,23 +4,28 @@ import { supabase } from "@/integrations/supabase/client";
 /**
  * Subscribes to Supabase Realtime updates across orders, shipments, and
  * shipment_tracking_events scoped to the signed-in customer's userId and orderIds,
- * safely deduplicating callbacks so open order timelines stay live automatically.
+ * handles safe revisit/visibility refetching (throttled), and cleans up on unmount/logout.
  */
 export function useCustomerOrdersRealtime(options: {
   userId?: string | null | undefined;
   orderIds: ReadonlyArray<string>;
   onUpdate: () => void;
+  onSessionExpired?: (() => void) | undefined;
 }) {
-  const { userId, orderIds, onUpdate } = options;
+  const { userId, orderIds, onUpdate, onSessionExpired } = options;
   const onUpdateRef = useRef(onUpdate);
+  const onSessionExpiredRef = useRef(onSessionExpired);
   useEffect(() => {
     onUpdateRef.current = onUpdate;
-  }, [onUpdate]);
+    onSessionExpiredRef.current = onSessionExpired;
+  }, [onUpdate, onSessionExpired]);
 
   const orderIdSetRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     orderIdSetRef.current = new Set(orderIds);
   }, [orderIds]);
+
+  const lastRevisitSyncRef = useRef<number>(0);
 
   useEffect(() => {
     if (!userId) return;
@@ -71,8 +76,36 @@ export function useCustomerOrdersRealtime(options: {
       )
       .subscribe();
 
+    const { data: authSub } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") {
+        onSessionExpiredRef.current?.();
+      }
+    });
+
+    const handleRevisitRefetch = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastRevisitSyncRef.current < 5000) return;
+      lastRevisitSyncRef.current = now;
+      onUpdateRef.current();
+    };
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", handleRevisitRefetch);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleRevisitRefetch);
+    }
+
     return () => {
       void supabase.removeChannel(channel);
+      authSub.subscription.unsubscribe();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", handleRevisitRefetch);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleRevisitRefetch);
+      }
     };
   }, [userId]);
 }

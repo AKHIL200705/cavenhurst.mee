@@ -209,4 +209,63 @@ describe("My Orders server authentication & customer isolation (Scenario 17)", (
     // Recent sync (<30s ago) keeps manual forceSync throttled so Shiprocket isn't hammered
     expect(mockSync).toHaveBeenCalledWith("SR12345678", { forceSync: false });
   });
+
+  it("throws explicit error when database order query fails instead of masking as empty history", async () => {
+    const failingAdmin = {
+      from: () => ({
+        select: () => ({
+          or: () => ({
+            order: async () => ({ data: null, error: { message: "connection timeout" } }),
+          }),
+        }),
+      }),
+    };
+
+    await expect(
+      listAuthenticatedCustomerOrders(
+        { id: "customer-a-uid" },
+        { getDb: () => null, supabaseAdmin: failingAdmin as never },
+      ),
+    ).rejects.toThrow(/unable to load your orders/i);
+  });
+
+  it("loads historical orders linked solely by user_id (when legacy customer_id is null) alongside newest orders", async () => {
+    const historicalOrder = {
+      id: "44444444-4444-4444-8444-444444444444",
+      user_id: "customer-a-uid",
+      customer_id: null,
+      order_number: "CVH-20261115-HIST",
+      status: "delivered",
+      shipment_status: "delivered",
+      payment_method: "online",
+      payment_status: "paid",
+      subtotal: 1499,
+      discount: 0,
+      shipping_fee: 0,
+      taxes: 0,
+      total: 1499,
+      items: [{ name: "Legacy Tee", size: "M", color: "Jet Black", qty: 1, price: 1499 }],
+      shipping: { name: "Aarav", city: "Mumbai", state: "Maharashtra", pin: "400001" },
+      created_at: "2026-11-15T10:00:00.000Z",
+    };
+
+    const restClient = {
+      from: () => ({
+        select: () => ({
+          or: () => ({
+            order: async () => ({ data: [historicalOrder], error: null }),
+          }),
+        }),
+      }),
+    };
+
+    const list = await listAuthenticatedCustomerOrders(
+      { id: "customer-a-uid", customerUuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+      { getDb: () => null, supabaseAdmin: restClient as never },
+    );
+
+    expect(list).toHaveLength(1);
+    expect(list[0]?.order_number).toBe("CVH-20261115-HIST");
+    expect(list[0]?.items[0]?.price).toBe(1499);
+  });
 });
