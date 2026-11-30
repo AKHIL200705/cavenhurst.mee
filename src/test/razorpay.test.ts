@@ -114,6 +114,15 @@ describe("Razorpay Standard Checkout SDK & REST API Handlers", () => {
     });
     expect(unconfigured.status).toBe(500);
     expect(unconfigured.body["verified"]).toBe(false);
+
+    // 5. Trims wrapping quotes and accidental whitespace from env secrets
+    process.env["RAZORPAY_KEY_SECRET"] = ' "unit_verify_secret_xyz"\n';
+    const trimmedValid = processVerifyPaymentApi({
+      razorpay_order_id: "order_1",
+      razorpay_payment_id: "pay_1",
+      razorpay_signature: validSig,
+    });
+    expect(trimmedValid.status).toBe(200);
   });
 
   it("never hardcodes Razorpay credentials or exposes RAZORPAY_KEY_SECRET in frontend source", () => {

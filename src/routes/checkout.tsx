@@ -448,7 +448,9 @@ function Checkout() {
 
       // Handle Online Payment (Razorpay)
       if (paymentMode === "online") {
-        const checkoutKeyId = orderRes.keyId || import.meta.env["VITE_RAZORPAY_KEY_ID"];
+        const checkoutKeyId = (orderRes.keyId || import.meta.env["VITE_RAZORPAY_KEY_ID"] || "")
+          .trim()
+          .replace(/^["']|["']$/g, "");
         if (!orderRes.razorpayOrderId || !checkoutKeyId) {
           const msg =
             "Online payment gateway is temporarily unavailable. Please choose Cash on Delivery.";

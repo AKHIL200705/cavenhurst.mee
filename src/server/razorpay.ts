@@ -23,17 +23,27 @@ export interface VerifyPaymentInput {
   userId?: string | null | undefined;
 }
 
+function readTrimmedEnv(name: string): string | null {
+  const raw = process.env[name];
+  if (!raw) return null;
+  const cleaned = raw
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
 export function isRazorpayConfigured(): boolean {
-  return Boolean(getRazorpayKeyId() && process.env["RAZORPAY_KEY_SECRET"]);
+  return Boolean(getRazorpayKeyId() && readTrimmedEnv("RAZORPAY_KEY_SECRET"));
 }
 
 export function getRazorpayKeyId(): string | null {
-  return process.env["RAZORPAY_KEY_ID"] || process.env["VITE_RAZORPAY_KEY_ID"] || null;
+  return readTrimmedEnv("RAZORPAY_KEY_ID") || readTrimmedEnv("VITE_RAZORPAY_KEY_ID") || null;
 }
 
 function getRazorpayClient(): { client: Razorpay; keyId: string; keySecret: string } | null {
   const keyId = getRazorpayKeyId();
-  const keySecret = process.env["RAZORPAY_KEY_SECRET"];
+  const keySecret = readTrimmedEnv("RAZORPAY_KEY_SECRET");
   if (!keyId || !keySecret) return null;
 
   return {
@@ -145,7 +155,7 @@ export function verifyRazorpaySignature(params: {
   razorpayPaymentId: string;
   razorpaySignature: string;
 }): boolean {
-  const keySecret = process.env["RAZORPAY_KEY_SECRET"];
+  const keySecret = readTrimmedEnv("RAZORPAY_KEY_SECRET");
   if (
     !keySecret ||
     !params.razorpayOrderId ||
@@ -176,7 +186,7 @@ export function verifyRazorpaySignature(params: {
  * Verifies Razorpay Webhook signature using RAZORPAY_WEBHOOK_SECRET.
  */
 export function verifyRazorpayWebhookSignature(rawBody: string, signature: string): boolean {
-  const webhookSecret = process.env["RAZORPAY_WEBHOOK_SECRET"];
+  const webhookSecret = readTrimmedEnv("RAZORPAY_WEBHOOK_SECRET");
   if (!webhookSecret || !signature) return false;
 
   try {
@@ -1233,7 +1243,7 @@ export function processVerifyPaymentApi(rawBody: unknown): ApiRouteResult {
     };
   }
 
-  if (!process.env["RAZORPAY_KEY_SECRET"]) {
+  if (!readTrimmedEnv("RAZORPAY_KEY_SECRET")) {
     return {
       status: 500,
       body: {
