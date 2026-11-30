@@ -3,7 +3,12 @@ import "./lib/error-capture";
 import defaultServerEntry, { createServerEntry } from "@tanstack/react-start/server-entry";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
-import { processRazorpayWebhook, verifyRazorpayWebhookSignature } from "./server/razorpay";
+import {
+  processCreateOrderApi,
+  processRazorpayWebhook,
+  processVerifyPaymentApi,
+  verifyRazorpayWebhookSignature,
+} from "./server/razorpay";
 import { processShipMaxxWebhook, verifyShipMaxxWebhookSignature } from "./server/shipmaxx";
 import {
   processSendOtpApi,
@@ -201,6 +206,38 @@ async function handleAuthApiRoute(request: Request, url: URL): Promise<Response 
   return null;
 }
 
+/**
+ * Handles REST API Razorpay checkout endpoints (/api/create-order, /api/verify-payment).
+ */
+async function handleRazorpayApiRoute(request: Request, url: URL): Promise<Response | null> {
+  if (request.method !== "POST") return null;
+  const pathname = url.pathname.replace(/\/+$/, "");
+
+  if (pathname !== "/api/create-order" && pathname !== "/api/verify-payment") {
+    return null;
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON request body." }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  const result =
+    pathname === "/api/create-order"
+      ? await processCreateOrderApi(body)
+      : processVerifyPaymentApi(body);
+
+  return new Response(JSON.stringify(result.body), {
+    status: result.status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
 async function handleSeoRoute(request: Request, url: URL): Promise<Response | null> {
   if (request.method !== "GET" && request.method !== "HEAD") return null;
   const pathname = url.pathname.replace(/\/+$/, "") || "/";
@@ -318,6 +355,12 @@ export default createServerEntry({
       const authApiResponse = await handleAuthApiRoute(request, url);
       if (authApiResponse) {
         return authApiResponse;
+      }
+
+      // REST Razorpay API route interceptor (/api/create-order, /api/verify-payment)
+      const razorpayApiResponse = await handleRazorpayApiRoute(request, url);
+      if (razorpayApiResponse) {
+        return razorpayApiResponse;
       }
 
       const response = await defaultServerEntry.fetch(request, opts);

@@ -1,9 +1,12 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import Razorpay from "razorpay";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
 import { commitOrderInventory, releaseOrderInventoryReservations } from "./inventory";
 import { logStructuredServerError } from "./logger";
 import type { Json } from "@/integrations/supabase/types";
+
+const RazorpayCtor = (Razorpay as unknown as { default?: typeof Razorpay }).default ?? Razorpay;
 
 export interface CreateRazorpayOrderInput {
   amountInPaise: number;
@@ -21,75 +24,113 @@ export interface VerifyPaymentInput {
 }
 
 export function isRazorpayConfigured(): boolean {
-  return Boolean(process.env["RAZORPAY_KEY_ID"] && process.env["RAZORPAY_KEY_SECRET"]);
+  return Boolean(getRazorpayKeyId() && process.env["RAZORPAY_KEY_SECRET"]);
 }
 
 export function getRazorpayKeyId(): string | null {
   return process.env["RAZORPAY_KEY_ID"] || process.env["VITE_RAZORPAY_KEY_ID"] || null;
 }
 
+function getRazorpayClient(): { client: Razorpay; keyId: string; keySecret: string } | null {
+  const keyId = getRazorpayKeyId();
+  const keySecret = process.env["RAZORPAY_KEY_SECRET"];
+  if (!keyId || !keySecret) return null;
+
+  return {
+    client: new RazorpayCtor({ key_id: keyId, key_secret: keySecret }),
+    keyId,
+    keySecret,
+  };
+}
+
+function extractRazorpayError(
+  error: unknown,
+  fallbackMessage: string,
+): {
+  statusCode: number;
+  message: string;
+  raw?: unknown;
+} {
+  if (error && typeof error === "object" && "statusCode" in error) {
+    const sdkErr = error as {
+      statusCode?: unknown;
+      error?: { description?: unknown; message?: unknown; code?: unknown } | undefined;
+    };
+    const rawStatus = typeof sdkErr.statusCode === "number" ? sdkErr.statusCode : 500;
+    const mappedStatus =
+      rawStatus === 401 ? 401 : rawStatus >= 400 && rawStatus < 500 ? rawStatus : 500;
+    const desc =
+      (typeof sdkErr.error?.description === "string" && sdkErr.error.description) ||
+      (typeof sdkErr.error?.message === "string" && sdkErr.error.message) ||
+      fallbackMessage;
+    return { statusCode: mappedStatus, message: desc, raw: error };
+  }
+
+  return {
+    statusCode: 500,
+    message: error instanceof Error ? error.message : fallbackMessage,
+    raw: error,
+  };
+}
+
 /**
- * Creates an order directly on Razorpay's API.
- * Amounts are in paise (1 INR = 100 paise).
+ * Creates an order directly on Razorpay's API via the official Razorpay SDK.
+ * Amounts are in paise (1 INR = 100 paise, minimum 100 paise).
  */
 export async function createRazorpayOrder(input: CreateRazorpayOrderInput) {
-  const keyId = process.env["RAZORPAY_KEY_ID"];
-  const keySecret = process.env["RAZORPAY_KEY_SECRET"];
+  const rzp = getRazorpayClient();
 
-  if (!keyId || !keySecret) {
+  if (!rzp) {
     return {
       success: false,
       configured: false,
+      statusCode: 401,
       error:
         "Razorpay credentials are not configured on the server. Please set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET.",
     };
   }
 
-  try {
-    const authHeader = `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString("base64")}`;
-    const response = await fetch("https://api.razorpay.com/v1/orders", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: authHeader,
-      },
-      body: JSON.stringify({
-        amount: input.amountInPaise,
-        currency: input.currency || "INR",
-        receipt: input.receipt,
-        notes: input.notes || {},
-      }),
-    });
-
-    if (!response.ok) {
-      const errText = await response.text();
-      console.error("[Razorpay] Order creation failed:", response.status, errText);
-      return {
-        success: false,
-        configured: true,
-        error: `Razorpay rejected order creation (${response.status}): ${errText}`,
-      };
-    }
-
-    const data = (await response.json()) as {
-      id: string;
-      amount: number;
-      currency: string;
-      receipt: string;
-      status: string;
+  if (!Number.isInteger(input.amountInPaise) || input.amountInPaise < 100) {
+    return {
+      success: false,
+      configured: true,
+      statusCode: 400,
+      error: "Amount must be an integer of at least 100 paise (INR 1.00).",
     };
+  }
+
+  try {
+    const receipt = (input.receipt || `rcpt_${Date.now()}`).slice(0, 40);
+    const data = await rzp.client.orders.create({
+      amount: input.amountInPaise,
+      currency: input.currency || "INR",
+      receipt,
+      ...(input.notes && Object.keys(input.notes).length > 0 ? { notes: input.notes } : {}),
+    });
 
     return {
       success: true,
       configured: true,
-      order: data,
+      statusCode: 200,
+      order: {
+        id: data.id,
+        amount: Number(data.amount),
+        currency: data.currency,
+        receipt: data.receipt ?? receipt,
+        status: data.status,
+      },
     };
   } catch (error) {
-    console.error("[Razorpay] Network error creating order:", error);
+    const parsed = extractRazorpayError(error, "Failed to communicate with Razorpay API.");
+    console.error("[Razorpay] Order creation failed:", parsed.statusCode, parsed.message);
     return {
       success: false,
       configured: true,
-      error: error instanceof Error ? error.message : "Failed to communicate with Razorpay API.",
+      statusCode: parsed.statusCode === 401 ? 401 : 500,
+      error:
+        parsed.statusCode === 401
+          ? `Razorpay authentication failed: ${parsed.message}`
+          : `Razorpay rejected order creation (${parsed.statusCode}): ${parsed.message}`,
     };
   }
 }
@@ -105,7 +146,14 @@ export function verifyRazorpaySignature(params: {
   razorpaySignature: string;
 }): boolean {
   const keySecret = process.env["RAZORPAY_KEY_SECRET"];
-  if (!keySecret) return false;
+  if (
+    !keySecret ||
+    !params.razorpayOrderId ||
+    !params.razorpayPaymentId ||
+    !params.razorpaySignature
+  ) {
+    return false;
+  }
 
   const payload = `${params.razorpayOrderId}|${params.razorpayPaymentId}`;
   const generatedSignature = createHmac("sha256", keySecret).update(payload).digest("hex");
@@ -400,10 +448,9 @@ export async function confirmVerifiedPayment(input: VerifyPaymentInput) {
   }
 
   // 5. Verification against Razorpay API (amount, currency, captured status)
-  const keyId = process.env["RAZORPAY_KEY_ID"];
-  const keySecret = process.env["RAZORPAY_KEY_SECRET"];
+  const rzp = getRazorpayClient();
 
-  if (!keyId || !keySecret) {
+  if (!rzp) {
     return {
       success: false,
       error: "Payment gateway credentials are not configured on the server.",
@@ -411,74 +458,56 @@ export async function confirmVerifiedPayment(input: VerifyPaymentInput) {
   }
 
   try {
-    const authHeader = `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString("base64")}`;
-    const rzpRes = await fetch(
-      `https://api.razorpay.com/v1/payments/${encodeURIComponent(input.razorpayPaymentId)}`,
-      {
-        headers: {
-          Authorization: authHeader,
-        },
-      },
-    );
+    const paymentData = await rzp.client.payments.fetch(input.razorpayPaymentId);
 
-    if (rzpRes.ok) {
-      const paymentData = (await rzpRes.json()) as {
-        id: string;
-        order_id: string;
-        status: string;
-        amount: number;
-        currency: string;
-        captured?: boolean;
-      };
-
-      // Verify order reference on payment entity
-      if (paymentData.order_id && paymentData.order_id !== input.razorpayOrderId) {
-        return {
-          success: false,
-          error: "Payment verification failed: Payment entity order_id does not match order.",
-        };
-      }
-
-      // Verify currency
-      if (paymentData.currency && paymentData.currency !== "INR") {
-        return {
-          success: false,
-          error: `Payment verification failed: Currency mismatch (${paymentData.currency}). Expected INR.`,
-        };
-      }
-
-      // Verify amount in paise matches order total
-      const expectedPaise = Math.round(existingOrder.total * 100);
-      if (paymentData.amount !== expectedPaise) {
-        console.error(
-          `[Razorpay Amount Mismatch] expected=${expectedPaise} paise, received=${paymentData.amount} paise`,
-        );
-        return {
-          success: false,
-          error: `Payment verification failed: Amount mismatch. Expected ₹${existingOrder.total}, received ₹${paymentData.amount / 100}.`,
-        };
-      }
-
-      // Verify status is strictly captured (never treat authorized as captured!)
-      if (paymentData.status !== "captured") {
-        return {
-          success: false,
-          error: `Payment verification failed: Payment status is '${paymentData.status}'. Payment must be fully captured to confirm order.`,
-        };
-      }
-    } else {
-      const errText = await rzpRes.text().catch(() => "");
-      console.error("[Razorpay API Verification Failed]", rzpRes.status, errText);
+    // Verify order reference on payment entity
+    if (paymentData.order_id && paymentData.order_id !== input.razorpayOrderId) {
       return {
         success: false,
-        error: "Payment verification failed with provider API.",
+        error: "Payment verification failed: Payment entity order_id does not match order.",
+      };
+    }
+
+    // Verify currency
+    if (paymentData.currency && paymentData.currency !== "INR") {
+      return {
+        success: false,
+        error: `Payment verification failed: Currency mismatch (${paymentData.currency}). Expected INR.`,
+      };
+    }
+
+    // Verify amount in paise matches order total
+    const expectedPaise = Math.round(existingOrder.total * 100);
+    const actualPaise = Number(paymentData.amount);
+    if (actualPaise !== expectedPaise) {
+      console.error(
+        `[Razorpay Amount Mismatch] expected=${expectedPaise} paise, received=${actualPaise} paise`,
+      );
+      return {
+        success: false,
+        error: `Payment verification failed: Amount mismatch. Expected ₹${existingOrder.total}, received ₹${actualPaise / 100}.`,
+      };
+    }
+
+    // Verify status is strictly captured (never treat authorized as captured!)
+    if (paymentData.status !== "captured") {
+      return {
+        success: false,
+        error: `Payment verification failed: Payment status is '${paymentData.status}'. Payment must be fully captured to confirm order.`,
       };
     }
   } catch (err) {
-    console.error("[Razorpay Verification Error] Network or API failure:", err);
+    const parsed = extractRazorpayError(
+      err,
+      "Unable to verify payment status with payment gateway. Please contact support.",
+    );
+    console.error("[Razorpay Verification Error]", parsed.statusCode, parsed.message);
     return {
       success: false,
-      error: "Unable to verify payment status with payment gateway. Please contact support.",
+      error:
+        parsed.statusCode >= 500
+          ? "Unable to verify payment status with payment gateway. Please contact support."
+          : "Payment verification failed with provider API.",
     };
   }
 
@@ -1051,10 +1080,9 @@ export async function refundRazorpayPayment(input: {
   error?: string | undefined;
   raw?: unknown | undefined;
 }> {
-  const keyId = process.env["RAZORPAY_KEY_ID"];
-  const keySecret = process.env["RAZORPAY_KEY_SECRET"];
+  const rzp = getRazorpayClient();
 
-  if (!keyId || !keySecret) {
+  if (!rzp) {
     return {
       success: false,
       error: "Razorpay credentials are not configured on the server. Cannot process refund.",
@@ -1062,44 +1090,19 @@ export async function refundRazorpayPayment(input: {
   }
 
   try {
-    const authHeader = `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString("base64")}`;
-    const payload: Record<string, unknown> = {};
+    const payload: { amount?: number; notes?: Record<string, string | number> } = {};
     if (input.amountInPaise && input.amountInPaise > 0) {
-      payload["amount"] = input.amountInPaise;
+      payload.amount = input.amountInPaise;
     }
     if (input.notes) {
-      payload["notes"] = input.notes;
+      payload.notes = input.notes;
     }
 
-    const response = await fetch(
-      `https://api.razorpay.com/v1/payments/${encodeURIComponent(input.paymentId)}/refund`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: authHeader,
-        },
-        body: JSON.stringify(payload),
-      },
-    );
+    const data = await rzp.client.payments.refund(input.paymentId, payload);
 
-    const data = (await response.json()) as Record<string, unknown>;
-    if (!response.ok) {
-      console.error("[Razorpay Refund Failed]", data);
-      const errObj = (data["error"] as Record<string, string>) || {};
-      return {
-        success: false,
-        error:
-          errObj["description"] ||
-          errObj["message"] ||
-          "Razorpay refund request was rejected by gateway.",
-        raw: data,
-      };
-    }
-
-    const refundId = (data["id"] as string) || undefined;
-    const amountVal = typeof data["amount"] === "number" ? data["amount"] / 100 : undefined;
-    const statusVal = (data["status"] as string) || undefined;
+    const refundId = data.id || undefined;
+    const amountVal = typeof data.amount === "number" ? data.amount / 100 : undefined;
+    const statusVal = data.status || undefined;
 
     return {
       success: true,
@@ -1109,13 +1112,162 @@ export async function refundRazorpayPayment(input: {
       raw: data,
     };
   } catch (err) {
-    console.error("[Razorpay Refund Exception]", err);
+    const parsed = extractRazorpayError(err, "Razorpay refund request was rejected by gateway.");
+    console.error("[Razorpay Refund Failed]", parsed.statusCode, parsed.message);
     return {
       success: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : "Internal error communicating with Razorpay refund API.",
+      error: parsed.message,
+      raw: parsed.raw,
     };
   }
+}
+
+export interface ApiRouteResult {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+/**
+ * REST handler logic for POST /api/create-order.
+ * Validates minimum 100 paise amount, delegates order creation to Razorpay SDK,
+ * and returns 400/401/500 error codes cleanly.
+ */
+export async function processCreateOrderApi(rawBody: unknown): Promise<ApiRouteResult> {
+  const payload = (rawBody && typeof rawBody === "object" ? rawBody : {}) as Record<
+    string,
+    unknown
+  >;
+  const amount = Number(payload["amount"]);
+  const currency =
+    typeof payload["currency"] === "string" && payload["currency"].trim()
+      ? payload["currency"].trim().toUpperCase()
+      : "INR";
+  const receipt =
+    typeof payload["receipt"] === "string" && payload["receipt"].trim()
+      ? payload["receipt"].trim().slice(0, 40)
+      : `rcpt_${Date.now()}`;
+  const notes =
+    payload["notes"] && typeof payload["notes"] === "object" && !Array.isArray(payload["notes"])
+      ? Object.fromEntries(
+          Object.entries(payload["notes"] as Record<string, unknown>).map(([k, v]) => [
+            k,
+            String(v),
+          ]),
+        )
+      : undefined;
+
+  if (!Number.isInteger(amount) || amount < 100) {
+    return {
+      status: 400,
+      body: {
+        error: "Invalid amount. Minimum order amount is 100 paise (INR 1.00).",
+      },
+    };
+  }
+
+  const res = await createRazorpayOrder({
+    amountInPaise: amount,
+    currency,
+    receipt,
+    ...(notes ? { notes } : {}),
+  });
+
+  if (!res.success || !res.order) {
+    return {
+      status: res.statusCode === 401 ? 401 : res.statusCode === 400 ? 400 : 500,
+      body: {
+        error: res.error || "Failed to create Razorpay order.",
+      },
+    };
+  }
+
+  return {
+    status: 200,
+    body: {
+      order_id: res.order.id,
+      amount: res.order.amount,
+      currency: res.order.currency,
+      receipt: res.order.receipt,
+    },
+  };
+}
+
+/**
+ * REST handler logic for POST /api/verify-payment.
+ * Computes HMAC-SHA256(razorpay_order_id + "|" + razorpay_payment_id, KEY_SECRET)
+ * and uses constant-time signature comparison.
+ */
+export function processVerifyPaymentApi(rawBody: unknown): ApiRouteResult {
+  const payload = (rawBody && typeof rawBody === "object" ? rawBody : {}) as Record<
+    string,
+    unknown
+  >;
+  const razorpayOrderId =
+    typeof payload["razorpay_order_id"] === "string"
+      ? payload["razorpay_order_id"].trim()
+      : typeof payload["razorpayOrderId"] === "string"
+        ? payload["razorpayOrderId"].trim()
+        : "";
+  const razorpayPaymentId =
+    typeof payload["razorpay_payment_id"] === "string"
+      ? payload["razorpay_payment_id"].trim()
+      : typeof payload["razorpayPaymentId"] === "string"
+        ? payload["razorpayPaymentId"].trim()
+        : "";
+  const razorpaySignature =
+    typeof payload["razorpay_signature"] === "string"
+      ? payload["razorpay_signature"].trim()
+      : typeof payload["razorpaySignature"] === "string"
+        ? payload["razorpaySignature"].trim()
+        : "";
+
+  if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+    return {
+      status: 400,
+      body: {
+        success: false,
+        verified: false,
+        error:
+          "Missing required payment verification fields (razorpay_order_id, razorpay_payment_id, razorpay_signature).",
+      },
+    };
+  }
+
+  if (!process.env["RAZORPAY_KEY_SECRET"]) {
+    return {
+      status: 500,
+      body: {
+        success: false,
+        verified: false,
+        error: "Razorpay key secret is not configured on the server.",
+      },
+    };
+  }
+
+  const verified = verifyRazorpaySignature({
+    razorpayOrderId,
+    razorpayPaymentId,
+    razorpaySignature,
+  });
+
+  if (!verified) {
+    return {
+      status: 400,
+      body: {
+        success: false,
+        verified: false,
+        error: "Payment signature verification failed.",
+      },
+    };
+  }
+
+  return {
+    status: 200,
+    body: {
+      success: true,
+      verified: true,
+      razorpay_order_id: razorpayOrderId,
+      razorpay_payment_id: razorpayPaymentId,
+    },
+  };
 }

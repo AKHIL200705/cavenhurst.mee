@@ -102,10 +102,17 @@ function loadRazorpayScript(): Promise<boolean> {
   return new Promise((resolve) => {
     if (typeof window === "undefined") return resolve(false);
     if (window.Razorpay) return resolve(true);
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://checkout.razorpay.com/v1/checkout.js"]',
+    );
+    if (existing) {
+      // Remove stale script node from a prior failed load so retries can re-fetch cleanly
+      existing.remove();
+    }
     const script = document.createElement("script");
     script.src = "https://checkout.razorpay.com/v1/checkout.js";
     script.async = true;
-    script.onload = () => resolve(true);
+    script.onload = () => resolve(Boolean(window.Razorpay));
     script.onerror = () => resolve(false);
     document.body.appendChild(script);
   });
@@ -167,6 +174,7 @@ function Checkout() {
 
   const [paymentMode, setPaymentMode] = useState<"online" | "cod">("online");
   const [busy, setBusy] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
   const [orderSuccess, setOrderSuccess] = useState<{
     orderNumber: string;
     isCod: boolean;
@@ -396,6 +404,7 @@ function Checkout() {
       return;
     }
 
+    setPaymentError(null);
     setBusy(true);
 
     try {
@@ -439,10 +448,12 @@ function Checkout() {
 
       // Handle Online Payment (Razorpay)
       if (paymentMode === "online") {
-        if (!orderRes.razorpayOrderId || !orderRes.keyId) {
-          toast.error(
-            "Online payment gateway is temporarily unavailable. Please choose Cash on Delivery.",
-          );
+        const checkoutKeyId = orderRes.keyId || import.meta.env["VITE_RAZORPAY_KEY_ID"];
+        if (!orderRes.razorpayOrderId || !checkoutKeyId) {
+          const msg =
+            "Online payment gateway is temporarily unavailable. Please choose Cash on Delivery.";
+          setPaymentError(msg);
+          toast.error(msg);
           setBusy(false);
           return;
         }
@@ -450,15 +461,16 @@ function Checkout() {
         // Load Razorpay Checkout SDK
         const loaded = await loadRazorpayScript();
         if (!loaded || !window.Razorpay) {
-          toast.error(
-            "Could not load Razorpay payment window. Please check your internet connection.",
-          );
+          const msg =
+            "Could not load Razorpay payment window. Please check your internet connection.";
+          setPaymentError(msg);
+          toast.error(msg);
           setBusy(false);
           return;
         }
 
         const options = {
-          key: orderRes.keyId,
+          key: checkoutKeyId,
           amount: orderRes.amountInPaise,
           currency: orderRes.currency || "INR",
           name: "CAVENHUSRT",
@@ -475,11 +487,11 @@ function Checkout() {
           modal: {
             ondismiss: () => {
               setBusy(false);
-              toast.info(
-                isDirectBuy
-                  ? "Payment window closed. Your Buy Now item remains ready."
-                  : "Payment window closed. Your items remain in your cart.",
-              );
+              const dismissMsg = isDirectBuy
+                ? "Payment cancelled. Your Buy Now item remains ready."
+                : "Payment cancelled. Your items remain in your cart.";
+              setPaymentError(dismissMsg);
+              toast.info(dismissMsg);
             },
           },
           handler: async (response: {
@@ -504,6 +516,7 @@ function Checkout() {
               toast.dismiss("pay-verify");
 
               if (verifyRes.success) {
+                setPaymentError(null);
                 clearCompletedOrderSource();
                 setOrderSuccess({
                   orderNumber: verifyRes.orderNumber,
@@ -511,11 +524,15 @@ function Checkout() {
                 });
                 toast.success(`Payment verified! Order #${verifyRes.orderNumber} confirmed.`);
               } else {
-                toast.error("Payment verification failed. Please contact support.");
+                const msg = "Payment verification failed. Please contact support.";
+                setPaymentError(msg);
+                toast.error(msg);
               }
             } catch (err) {
               toast.dismiss("pay-verify");
-              toast.error(err instanceof Error ? err.message : "Payment verification failed.");
+              const msg = err instanceof Error ? err.message : "Payment verification failed.";
+              setPaymentError(msg);
+              toast.error(msg);
             } finally {
               setBusy(false);
             }
@@ -527,17 +544,20 @@ function Checkout() {
           rzp.on("payment.failed", (failedResp: unknown) => {
             setBusy(false);
             const errObj = failedResp as { error?: { description?: string } };
-            toast.error(
+            const msg =
               errObj?.error?.description ||
-                "Payment could not be completed. You can retry safely without duplicate charges.",
-            );
+              "Payment could not be completed. You can retry safely without duplicate charges.";
+            setPaymentError(msg);
+            toast.error(msg);
           });
         }
         rzp.open();
       }
     } catch (err) {
       console.error("[Checkout] Order submission error:", err);
-      toast.error(err instanceof Error ? err.message : "Failed to place order. Please try again.");
+      const msg = err instanceof Error ? err.message : "Failed to place order. Please try again.";
+      setPaymentError(msg);
+      toast.error(msg);
       setBusy(false);
     }
   };
@@ -755,6 +775,7 @@ function Checkout() {
                     checked={paymentMode === id}
                     onChange={() => {
                       setPaymentMode(id);
+                      setPaymentError(null);
                       if (/^[1-9]\d{5}$/.test(f.pin)) {
                         void checkPincode(f.pin, id === "cod" ? "cod" : "prepaid");
                       }
@@ -987,6 +1008,15 @@ function Checkout() {
           couponCodeOverride={activeCoupon}
           couponRuleOverride={activeCouponRule}
         />
+
+        {paymentError && (
+          <div
+            role="alert"
+            className="mt-4 rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs font-medium text-destructive"
+          >
+            {paymentError}
+          </div>
+        )}
 
         <button
           type="submit"
