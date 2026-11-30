@@ -1129,9 +1129,31 @@ function parseNumericStatusId(value: unknown): number | null {
   return null;
 }
 
+function toIsoStringOrNull(value: unknown): string | null {
+  if (!value) return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed || null;
+  }
+  return null;
+}
+
+function parseJsonMaybe(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+}
+
 function sanitizeTrackingItems(rawItems: unknown): NonNullable<TrackingOrderDTO["items"]> {
-  if (!Array.isArray(rawItems)) return [];
-  return rawItems.map((entry) => {
+  const parsed = parseJsonMaybe(rawItems);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.map((entry) => {
     const item = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
     const rawSlug = item["slug"] ?? item["productSlug"] ?? item["product_slug"];
     const rawName = String(item["title"] || item["name"] || "").trim();
@@ -1165,10 +1187,11 @@ function extractSafeDestination(rawShipping: unknown): {
   state: string | null;
   pincode: string | null;
 } {
-  if (!rawShipping || typeof rawShipping !== "object") {
+  const parsed = parseJsonMaybe(rawShipping);
+  if (!parsed || typeof parsed !== "object") {
     return { city: null, state: null, pincode: null };
   }
-  const s = rawShipping as Record<string, unknown>;
+  const s = parsed as Record<string, unknown>;
   const city = typeof s["city"] === "string" && s["city"].trim() ? s["city"].trim() : null;
   const state = typeof s["state"] === "string" && s["state"].trim() ? s["state"].trim() : null;
   const pincode =
@@ -1208,6 +1231,65 @@ async function emitTrackingMilestoneNotification(params: {
     location: params.location ?? null,
     trackingUrl: params.trackingUrl ?? null,
   });
+}
+
+async function insertOrderStatusHistory(entry: {
+  orderId: string;
+  status: string;
+  comment: string;
+  changedBy: string;
+}): Promise<void> {
+  const sql = getDb();
+  if (sql) {
+    try {
+      await sql`
+        INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
+        VALUES (${entry.orderId}::uuid, ${entry.status}, ${entry.comment}, ${entry.changedBy})
+      `;
+      return;
+    } catch {
+      // Fall back to Supabase REST API if Postgres insert fails
+    }
+  }
+
+  await supabaseAdmin.from("order_status_history").insert({
+    order_id: entry.orderId,
+    status: entry.status,
+    comment: entry.comment,
+    changed_by: entry.changedBy,
+  });
+}
+
+async function updateShipmentById(
+  shipmentId: string,
+  fields: Database["public"]["Tables"]["shipments"]["Update"],
+): Promise<void> {
+  const payload: Database["public"]["Tables"]["shipments"]["Update"] = {
+    ...fields,
+    updated_at: fields.updated_at || new Date().toISOString(),
+  };
+
+  const sql = getDb();
+  if (sql) {
+    try {
+      const cleanRecord: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(payload)) {
+        if (v !== undefined) {
+          cleanRecord[k] = v;
+        }
+      }
+      await sql`
+        UPDATE public.shipments
+        SET ${sql(cleanRecord as never)}
+        WHERE id = ${shipmentId}::uuid
+      `;
+      return;
+    } catch {
+      // Fall back to Supabase REST API
+    }
+  }
+
+  await supabaseAdmin.from("shipments").update(payload).eq("id", shipmentId);
 }
 
 async function syncOrderLogisticsColumns(
@@ -1290,6 +1372,36 @@ async function syncOrderLogisticsColumns(
     updatePayload.tracking_data = fields.trackingData;
   }
 
+  const sql = getDb();
+  if (sql) {
+    try {
+      const scalarRecord: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(updatePayload)) {
+        if (v !== undefined && k !== "tracking_data") {
+          scalarRecord[k] = v;
+        }
+      }
+      if (fields.trackingData !== undefined) {
+        const serializedTrack = JSON.stringify(fields.trackingData);
+        await sql`
+          UPDATE public.orders
+          SET ${sql(scalarRecord as never)},
+              tracking_data = ${serializedTrack}::jsonb
+          WHERE id = ${orderId}::uuid
+        `;
+      } else {
+        await sql`
+          UPDATE public.orders
+          SET ${sql(scalarRecord as never)}
+          WHERE id = ${orderId}::uuid
+        `;
+      }
+      return;
+    } catch {
+      // Fall back to Supabase REST API
+    }
+  }
+
   await supabaseAdmin.from("orders").update(updatePayload).eq("id", orderId);
 }
 
@@ -1348,11 +1460,42 @@ export async function createShiprocketShipment(
   }
 
   // 2. Payment safety: prepaid orders must have verified 'paid' status in DB before dispatch
-  const { data: orderCheck } = await supabaseAdmin
-    .from("orders")
-    .select("payment_status, payment_method, total, customer_id, user_id")
-    .eq("id", params.orderId)
-    .maybeSingle();
+  let orderCheck: {
+    payment_status: string | null;
+    payment_method: string | null;
+    total: number;
+    customer_id: string | null;
+    user_id: string | null;
+  } | null;
+  const sqlPayCheck = getDb();
+  if (sqlPayCheck) {
+    try {
+      const rows = await sqlPayCheck<
+        Array<{
+          payment_status: string | null;
+          payment_method: string | null;
+          total: number;
+          customer_id: string | null;
+          user_id: string | null;
+        }>
+      >`
+        SELECT payment_status, payment_method, total, customer_id, user_id
+        FROM public.orders
+        WHERE id = ${params.orderId}::uuid
+        LIMIT 1
+      `;
+      orderCheck = rows[0] || null;
+    } catch {
+      orderCheck = null;
+    }
+  } else {
+    const { data } = await supabaseAdmin
+      .from("orders")
+      .select("payment_status, payment_method, total, customer_id, user_id")
+      .eq("id", params.orderId)
+      .maybeSingle();
+    orderCheck = data || null;
+  }
 
   if (params.paymentMode === "prepaid" && orderCheck && orderCheck.payment_status !== "paid") {
     return {
@@ -1586,11 +1729,66 @@ export async function createShiprocketShipment(
       raw_response: createRes.data as unknown as Json,
     };
 
-    const { data: insertedShipment, error: insertError } = await supabaseAdmin
-      .from("shipments")
-      .insert(shipmentRecord)
-      .select("id")
-      .single();
+    let insertedShipment: { id: string } | null = null;
+    let insertError: unknown = null;
+    const sqlInsertShip = getDb();
+    if (sqlInsertShip) {
+      try {
+        const rawRespJson = JSON.stringify(createRes.data || {});
+        const insRows = await sqlInsertShip<Array<{ id: string }>>`
+          INSERT INTO public.shipments (
+            order_id, user_id, customer_id, order_number, provider,
+            shiprocket_order_id, shiprocket_shipment_id, awb_code, awb_number,
+            courier_name, courier_partner, courier_company_id, payment_mode, cod_amount,
+            pickup_pincode, delivery_pincode, package_weight, package_length_cm,
+            package_breadth_cm, package_height_cm, package_type, shipping_charge,
+            status, shipment_status, tracking_url, pickup_location, pickup_status,
+            raw_response
+          ) VALUES (
+            ${shipmentRecord.order_id}::uuid,
+            ${shipmentRecord.user_id ?? null}::uuid,
+            ${shipmentRecord.customer_id ?? null}::uuid,
+            ${shipmentRecord.order_number},
+            ${shipmentRecord.provider},
+            ${shipmentRecord.shiprocket_order_id},
+            ${shipmentRecord.shiprocket_shipment_id},
+            ${shipmentRecord.awb_code},
+            ${shipmentRecord.awb_number},
+            ${shipmentRecord.courier_name},
+            ${shipmentRecord.courier_partner},
+            ${shipmentRecord.courier_company_id},
+            ${shipmentRecord.payment_mode},
+            ${shipmentRecord.cod_amount},
+            ${shipmentRecord.pickup_pincode},
+            ${shipmentRecord.delivery_pincode},
+            ${shipmentRecord.package_weight},
+            ${shipmentRecord.package_length_cm},
+            ${shipmentRecord.package_breadth_cm},
+            ${shipmentRecord.package_height_cm},
+            ${shipmentRecord.package_type},
+            ${shipmentRecord.shipping_charge},
+            ${shipmentRecord.status},
+            ${shipmentRecord.shipment_status},
+            ${shipmentRecord.tracking_url},
+            ${shipmentRecord.pickup_location},
+            ${shipmentRecord.pickup_status},
+            ${rawRespJson}::jsonb
+          )
+          RETURNING id
+        `;
+        insertedShipment = insRows[0] || null;
+      } catch (pgErr) {
+        insertError = pgErr;
+      }
+    } else {
+      const res = await supabaseAdmin
+        .from("shipments")
+        .insert(shipmentRecord)
+        .select("id")
+        .single();
+      insertedShipment = res.data;
+      insertError = res.error;
+    }
 
     if (insertError) {
       // Handle race-condition duplicate gracefully
@@ -1631,13 +1829,13 @@ export async function createShiprocketShipment(
       ...(awbCode ? { orderStatus: "ready_to_ship" } : {}),
     });
 
-    await supabaseAdmin.from("order_status_history").insert({
-      order_id: params.orderId,
+    await insertOrderStatusHistory({
+      orderId: params.orderId,
       status: awbCode ? "ready_to_ship" : "processing",
       comment: awbCode
         ? `Shiprocket shipment ${srShipmentId} created with AWB ${awbCode} (${courierName || "Courier Assigned"}).`
         : `Shiprocket order ${srOrderId} created (Shipment ${srShipmentId}).${awbWarning ? ` AWB note: ${awbWarning}` : ""}`,
-      changed_by: "system_shiprocket",
+      changedBy: "system_shiprocket",
     });
 
     await emitTrackingMilestoneNotification({
@@ -1702,6 +1900,54 @@ async function resolveShipmentForOrderOrId(params: {
   manifest_url: string | null;
   pickup_status: string | null;
 } | null> {
+  type ResolvedShipmentRow = {
+    id: string;
+    order_id: string;
+    order_number: string | null;
+    shiprocket_order_id: string | null;
+    shiprocket_shipment_id: string | null;
+    awb_code: string | null;
+    awb_number: string | null;
+    courier_name: string | null;
+    courier_partner: string | null;
+    status: string;
+    shipment_status: string | null;
+    label_url: string | null;
+    manifest_url: string | null;
+    pickup_status: string | null;
+  };
+  const sql = getDb();
+  if (sql) {
+    try {
+      if (params.shipmentId) {
+        const rows = await sql<ResolvedShipmentRow[]>`
+          SELECT id, order_id, order_number, shiprocket_order_id, shiprocket_shipment_id,
+                 awb_code, awb_number, courier_name, courier_partner, status, shipment_status,
+                 label_url, manifest_url, pickup_status
+          FROM public.shipments
+          WHERE id = ${params.shipmentId}::uuid
+          LIMIT 1
+        `;
+        return rows[0] || null;
+      }
+      if (params.orderId) {
+        const rows = await sql<ResolvedShipmentRow[]>`
+          SELECT id, order_id, order_number, shiprocket_order_id, shiprocket_shipment_id,
+                 awb_code, awb_number, courier_name, courier_partner, status, shipment_status,
+                 label_url, manifest_url, pickup_status
+          FROM public.shipments
+          WHERE order_id = ${params.orderId}::uuid
+          ORDER BY created_at DESC
+          LIMIT 1
+        `;
+        return rows[0] || null;
+      }
+      return null;
+    } catch {
+      // Fall back to REST API
+    }
+  }
+
   const query = supabaseAdmin
     .from("shipments")
     .select(
@@ -1819,20 +2065,17 @@ export async function assignShiprocketAwb(params: {
   const courierName = awbData.courier_name ? String(awbData.courier_name).trim() : null;
   const trackingUrl = `https://shiprocket.co/tracking/${encodeURIComponent(awbCode)}`;
 
-  await supabaseAdmin
-    .from("shipments")
-    .update({
-      awb_code: awbCode,
-      awb_number: awbCode,
-      courier_name: courierName,
-      courier_partner: courierName,
-      courier_company_id: awbData.courier_company_id || params.courierCompanyId || null,
-      tracking_url: trackingUrl,
-      status: "ready_to_ship",
-      shipment_status: "ready_to_ship",
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", shipment.id);
+  await updateShipmentById(shipment.id, {
+    awb_code: awbCode,
+    awb_number: awbCode,
+    courier_name: courierName,
+    courier_partner: courierName,
+    courier_company_id: awbData.courier_company_id || params.courierCompanyId || null,
+    tracking_url: trackingUrl,
+    status: "ready_to_ship",
+    shipment_status: "ready_to_ship",
+    updated_at: new Date().toISOString(),
+  });
 
   await syncOrderLogisticsColumns(shipment.order_id, {
     awbCode,
@@ -1842,13 +2085,13 @@ export async function assignShiprocketAwb(params: {
     orderStatus: "ready_to_ship",
   });
 
-  await supabaseAdmin.from("order_status_history").insert({
-    order_id: shipment.order_id,
+  await insertOrderStatusHistory({
+    orderId: shipment.order_id,
     status: "ready_to_ship",
     comment: params.forceReassign
       ? `Courier reassigned to ${courierName || "Selected Courier"} · New AWB ${awbCode}.`
       : `AWB ${awbCode} generated via ${courierName || "Shiprocket Courier"}.`,
-    changed_by: "system_shiprocket",
+    changedBy: "system_shiprocket",
   });
 
   if (shipment.order_number) {
@@ -1934,14 +2177,11 @@ export async function generateShiprocketLabel(params: {
   }
 
   const labelUrl = res.data.label_url;
-  await supabaseAdmin
-    .from("shipments")
-    .update({
-      label_url: labelUrl,
-      shipping_label_url: labelUrl,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", shipment.id);
+  await updateShipmentById(shipment.id, {
+    label_url: labelUrl,
+    shipping_label_url: labelUrl,
+    updated_at: new Date().toISOString(),
+  });
 
   await syncOrderLogisticsColumns(shipment.order_id, { labelUrl });
 
@@ -1997,25 +2237,22 @@ export async function scheduleShiprocketPickup(params: {
 
   if (!res.ok) {
     const errMsg = res.error || res.data?.message || "Shiprocket pickup scheduling failed.";
-    await supabaseAdmin
-      .from("shipments")
-      .update({
-        pickup_status: "failed",
-        ndr_status: "pickup_failed",
-        ndr_reason: errMsg.slice(0, 400),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", shipment.id);
+    await updateShipmentById(shipment.id, {
+      pickup_status: "failed",
+      ndr_status: "pickup_failed",
+      ndr_reason: errMsg.slice(0, 400),
+      updated_at: new Date().toISOString(),
+    });
 
     await syncOrderLogisticsColumns(shipment.order_id, {
       pickupStatus: "failed",
     });
 
-    await supabaseAdmin.from("order_status_history").insert({
-      order_id: shipment.order_id,
+    await insertOrderStatusHistory({
+      orderId: shipment.order_id,
       status: "ready_to_ship",
       comment: `Pickup scheduling failed: ${errMsg.slice(0, 200)}.`,
-      changed_by: "system_shiprocket",
+      changedBy: "system_shiprocket",
     });
 
     if (shipment.order_number) {
@@ -2042,17 +2279,14 @@ export async function scheduleShiprocketPickup(params: {
       ? new Date(scheduledRaw).toISOString()
       : new Date().toISOString();
 
-  await supabaseAdmin
-    .from("shipments")
-    .update({
-      pickup_status: "scheduled",
-      pickup_token_number: token || null,
-      pickup_scheduled_date: scheduledIso,
-      status: "ready_to_ship",
-      shipment_status: "ready_to_ship",
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", shipment.id);
+  await updateShipmentById(shipment.id, {
+    pickup_status: "scheduled",
+    pickup_token_number: token || null,
+    pickup_scheduled_date: scheduledIso,
+    status: "ready_to_ship",
+    shipment_status: "ready_to_ship",
+    updated_at: new Date().toISOString(),
+  });
 
   await syncOrderLogisticsColumns(shipment.order_id, {
     pickupStatus: "scheduled",
@@ -2060,11 +2294,11 @@ export async function scheduleShiprocketPickup(params: {
     orderStatus: "ready_to_ship",
   });
 
-  await supabaseAdmin.from("order_status_history").insert({
-    order_id: shipment.order_id,
+  await insertOrderStatusHistory({
+    orderId: shipment.order_id,
     status: "ready_to_ship",
     comment: `Pickup scheduled${token ? ` (Token ${token})` : ""}.`,
-    changed_by: "system_shiprocket",
+    changedBy: "system_shiprocket",
   });
 
   if (shipment.order_number) {
@@ -2130,13 +2364,10 @@ export async function generateShiprocketManifest(params: {
   }
 
   const manifestUrl = printRes.data.manifest_url;
-  await supabaseAdmin
-    .from("shipments")
-    .update({
-      manifest_url: manifestUrl,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", shipment.id);
+  await updateShipmentById(shipment.id, {
+    manifest_url: manifestUrl,
+    updated_at: new Date().toISOString(),
+  });
 
   await syncOrderLogisticsColumns(shipment.order_id, { manifestUrl });
 
@@ -2196,25 +2427,22 @@ export async function cancelShiprocketShipment(params: {
   }
 
   const nowIso = new Date().toISOString();
-  await supabaseAdmin
-    .from("shipments")
-    .update({
-      status: "cancelled",
-      shipment_status: "cancelled",
-      cancelled_at: nowIso,
-      updated_at: nowIso,
-    })
-    .eq("id", shipment.id);
+  await updateShipmentById(shipment.id, {
+    status: "cancelled",
+    shipment_status: "cancelled",
+    cancelled_at: nowIso,
+    updated_at: nowIso,
+  });
 
   await syncOrderLogisticsColumns(shipment.order_id, {
     shipmentStatus: "cancelled",
   });
 
-  await supabaseAdmin.from("order_status_history").insert({
-    order_id: shipment.order_id,
+  await insertOrderStatusHistory({
+    orderId: shipment.order_id,
     status: "cancelled",
     comment: params.reason || `Shipment ${awb || shipment.shiprocket_order_id || ""} cancelled.`,
-    changed_by: "system_shiprocket",
+    changedBy: "system_shiprocket",
   });
 
   return { success: true, message: "Shipment cancelled." };
@@ -2246,10 +2474,10 @@ function toSafeTrackingOrder(
     total?: number | null;
     items?: Json | null;
     shipping?: Json | null;
-    last_tracking_synced_at?: string | null;
+    last_tracking_synced_at?: string | Date | null;
     cod_remittance_status?: string | null;
-    created_at: string;
-    updated_at: string;
+    created_at: string | Date;
+    updated_at: string | Date;
   } | null,
 ): TrackingOrderDTO | null {
   if (!row) return null;
@@ -2266,19 +2494,39 @@ function toSafeTrackingOrder(
     courier_partner: row.courier_partner,
     courier_name: row.courier_name,
     tracking_url: sanitizeCarrierUrl(row.tracking_url),
-    shipping_charge: row.shipping_charge,
-    subtotal: row.subtotal ?? null,
-    discount: row.discount ?? null,
-    shipping_fee: row.shipping_fee ?? null,
-    total: row.total ?? null,
+    shipping_charge: row.shipping_charge !== null ? Number(row.shipping_charge) : null,
+    subtotal: row.subtotal !== undefined && row.subtotal !== null ? Number(row.subtotal) : null,
+    discount: row.discount !== undefined && row.discount !== null ? Number(row.discount) : null,
+    shipping_fee:
+      row.shipping_fee !== undefined && row.shipping_fee !== null ? Number(row.shipping_fee) : null,
+    total: row.total !== undefined && row.total !== null ? Number(row.total) : null,
     items: sanitizeTrackingItems(row.items),
     destination_city: dest.city,
     destination_state: dest.state,
     destination_pincode: dest.pincode,
-    last_tracking_synced_at: row.last_tracking_synced_at ?? null,
+    last_tracking_synced_at: toIsoStringOrNull(row.last_tracking_synced_at),
     cod_remittance_status: row.cod_remittance_status ?? null,
-    created_at: row.created_at,
-    updated_at: row.updated_at,
+    created_at: toIsoStringOrNull(row.created_at) || "",
+    updated_at: toIsoStringOrNull(row.updated_at) || "",
+  };
+}
+
+function normalizeTrackingShipmentRow(row: TrackingShipmentDTO | null): TrackingShipmentDTO | null {
+  if (!row) return null;
+  return {
+    ...row,
+    shipping_charge:
+      row.shipping_charge !== null && row.shipping_charge !== undefined
+        ? Number(row.shipping_charge)
+        : null,
+    tracking_url: sanitizeCarrierUrl(row.tracking_url),
+    pickup_date: toIsoStringOrNull(row.pickup_date),
+    delivered_date: toIsoStringOrNull(row.delivered_date),
+    actual_delivery_date: toIsoStringOrNull(row.actual_delivery_date),
+    last_tracking_synced_at: toIsoStringOrNull(row.last_tracking_synced_at),
+    cod_remitted_at: toIsoStringOrNull(row.cod_remitted_at),
+    created_at: toIsoStringOrNull(row.created_at) || "",
+    updated_at: toIsoStringOrNull(row.updated_at) || "",
   };
 }
 
@@ -2433,34 +2681,31 @@ async function applyShiprocketTrackingData(params: {
         ? (shipment.ndr_attempts || 0) + 1
         : shipment.ndr_attempts || 0;
 
-    await supabaseAdmin
-      .from("shipments")
-      .update({
-        status: mapped.shipmentStatus,
-        shipment_status: mapped.shipmentStatus,
-        ...(statusId !== null ? { shipment_status_id: statusId } : {}),
-        ...(origin ? { shiprocket_origin: origin } : {}),
-        ...(destination ? { shiprocket_destination: destination } : {}),
-        ...(currentLocation ? { current_tracking_location: currentLocation } : {}),
-        ...(pickupDate ? { pickup_date: pickupDate } : {}),
-        ...(deliveredDate
-          ? { delivered_date: deliveredDate, actual_delivery_date: deliveredDate }
+    await updateShipmentById(shipment.id, {
+      status: mapped.shipmentStatus,
+      shipment_status: mapped.shipmentStatus,
+      ...(statusId !== null ? { shipment_status_id: statusId } : {}),
+      ...(origin ? { shiprocket_origin: origin } : {}),
+      ...(destination ? { shiprocket_destination: destination } : {}),
+      ...(currentLocation ? { current_tracking_location: currentLocation } : {}),
+      ...(pickupDate ? { pickup_date: pickupDate } : {}),
+      ...(deliveredDate
+        ? { delivered_date: deliveredDate, actual_delivery_date: deliveredDate }
+        : {}),
+      ...(td.etd ? { estimated_delivery: td.etd } : {}),
+      ...(trackingUrl ? { tracking_url: trackingUrl } : {}),
+      ...(isNdrOrException
+        ? {
+            ndr_status: latestClassified.key,
+            ndr_reason: (latestScan?.det || latestClassified.label).slice(0, 400),
+            ndr_attempts: nextNdrAttempts,
+          }
+        : mapped.stage === "delivered"
+          ? { ndr_status: null, ndr_reason: null }
           : {}),
-        ...(td.etd ? { estimated_delivery: td.etd } : {}),
-        ...(trackingUrl ? { tracking_url: trackingUrl } : {}),
-        ...(isNdrOrException
-          ? {
-              ndr_status: latestClassified.key,
-              ndr_reason: (latestScan?.det || latestClassified.label).slice(0, 400),
-              ndr_attempts: nextNdrAttempts,
-            }
-          : mapped.stage === "delivered"
-            ? { ndr_status: null, ndr_reason: null }
-            : {}),
-        last_tracking_synced_at: nowIso,
-        updated_at: nowIso,
-      })
-      .eq("id", shipment.id);
+      last_tracking_synced_at: nowIso,
+      updated_at: nowIso,
+    });
 
     shipment.status = mapped.shipmentStatus;
     shipment.shipment_status = mapped.shipmentStatus;
@@ -2507,11 +2752,11 @@ async function applyShiprocketTrackingData(params: {
     }
 
     if (statusChanged) {
-      await supabaseAdmin.from("order_status_history").insert({
-        order_id: order.id,
+      await insertOrderStatusHistory({
+        orderId: order.id,
         status: !isTerminal ? mapped.stage : order.status,
         comment: `Shiprocket tracking sync: ${latestScan?.det || mapped.label}${currentLocation ? ` (${currentLocation})` : ""}.`,
-        changed_by: "system_shiprocket",
+        changedBy: "system_shiprocket",
       });
     }
 
@@ -2531,40 +2776,20 @@ async function applyShiprocketTrackingData(params: {
 
   let newEventsInserted = 0;
   if (parsedActivities.length > 0 && effectiveAwb) {
-    const { data: existingEvents } = await supabaseAdmin
-      .from("shipment_tracking_events")
-      .select("status, location, details, event_time")
-      .eq("awb_number", effectiveAwb);
-
-    const seen = new Set(
-      (existingEvents || []).map(
-        (ev) =>
-          `${ev.status}|${ev.location || ""}|${ev.event_time ? new Date(ev.event_time).toISOString() : ""}`,
-      ),
-    );
-
-    const newRows = parsedActivities
-      .filter((r) => !seen.has(`${r.st}|${r.loc || ""}|${r.isoTime}`))
-      .map((r) => ({
-        shipment_id: shipment?.id ?? null,
-        order_id: order?.id ?? null,
-        awb_number: effectiveAwb,
-        status: r.st,
-        location: r.loc,
-        details: r.det,
-        courier_scan_code: r.scanCode,
-        event_time: r.isoTime,
-        raw_event: r.raw as unknown as Json,
-      }));
-
-    if (newRows.length > 0) {
-      const { error: insertErr } = await supabaseAdmin
-        .from("shipment_tracking_events")
-        .insert(newRows);
-      if (!insertErr) {
-        newEventsInserted = newRows.length;
-      }
-    }
+    const entries = parsedActivities.map((r) => ({
+      status: r.st,
+      location: r.loc,
+      details: r.det,
+      courierScanCode: r.scanCode,
+      eventTime: r.isoTime,
+      rawEvent: r.raw as unknown as Json,
+    }));
+    newEventsInserted = await insertDeduplicatedTrackingEvents({
+      shipmentId: shipment?.id ?? null,
+      orderId: order?.id ?? null,
+      awbNumber: effectiveAwb,
+      entries,
+    });
   }
 
   return { mapped, updated: statusChanged || newEventsInserted > 0 };
@@ -2590,70 +2815,153 @@ export async function trackShiprocketShipment(
     throw new Error("Please enter a valid Order Number or AWB Tracking Number.");
   }
 
-  let order: TrackingOrderDTO | null;
+  let order: TrackingOrderDTO | null = null;
+  let shipment: TrackingShipmentDTO | null = null;
 
-  const { data: orderByNum } = await supabaseAdmin
-    .from("orders")
-    .select(RAW_ORDER_TRACKING_SELECT)
-    .eq("order_number", cleanQuery)
-    .maybeSingle();
+  const sql = getDb();
+  if (sql) {
+    try {
+      const orderRows = await sql<
+        Array<Parameters<typeof toSafeTrackingOrder>[0] & Record<string, unknown>>
+      >`
+        SELECT
+          id, order_number, status, payment_method, payment_status, shipment_status,
+          awb_number, awb_code, courier_partner, courier_name, tracking_url, shipping_charge,
+          subtotal, discount, shipping_fee, total, items, shipping,
+          last_tracking_synced_at, cod_remittance_status, created_at, updated_at
+        FROM public.orders
+        WHERE upper(order_number) = upper(${cleanQuery})
+           OR awb_number = ${cleanQuery}
+           OR awb_code = ${cleanQuery}
+        ORDER BY created_at DESC
+        LIMIT 1
+      `;
+      if (orderRows[0]) {
+        order = toSafeTrackingOrder(orderRows[0]);
+      }
 
-  if (orderByNum) {
-    order = toSafeTrackingOrder(orderByNum);
-  } else {
-    const { data: orderByAwb } = await supabaseAdmin
-      .from("orders")
-      .select(RAW_ORDER_TRACKING_SELECT)
-      .eq("awb_number", cleanQuery)
-      .maybeSingle();
-    order = toSafeTrackingOrder(orderByAwb || null);
-
-    if (!order) {
-      const { data: orderByAwbCode } = await supabaseAdmin
-        .from("orders")
-        .select(RAW_ORDER_TRACKING_SELECT)
-        .eq("awb_code", cleanQuery)
-        .maybeSingle();
-      order = toSafeTrackingOrder(orderByAwbCode || null);
+      if (order) {
+        const shipRows = await sql<TrackingShipmentDTO[]>`
+          SELECT
+            id, order_id, order_number, provider, shiprocket_order_id, shiprocket_shipment_id,
+            awb_number, awb_code, courier_partner, courier_name, status, shipment_status,
+            shipment_status_id, pickup_status, pickup_pincode, delivery_pincode,
+            shiprocket_origin, shiprocket_destination, current_tracking_location,
+            shipping_charge, estimated_delivery, pickup_date, delivered_date,
+            actual_delivery_date, last_tracking_synced_at, ndr_status, ndr_reason, ndr_attempts,
+            cod_remittance_status, cod_remitted_at, cod_remittance_reference,
+            tracking_url, created_at, updated_at
+          FROM public.shipments
+          WHERE order_id = ${order.id}::uuid
+          ORDER BY created_at DESC
+          LIMIT 1
+        `;
+        shipment = shipRows[0] || null;
+      } else {
+        const shipRows = await sql<TrackingShipmentDTO[]>`
+          SELECT
+            id, order_id, order_number, provider, shiprocket_order_id, shiprocket_shipment_id,
+            awb_number, awb_code, courier_partner, courier_name, status, shipment_status,
+            shipment_status_id, pickup_status, pickup_pincode, delivery_pincode,
+            shiprocket_origin, shiprocket_destination, current_tracking_location,
+            shipping_charge, estimated_delivery, pickup_date, delivered_date,
+            actual_delivery_date, last_tracking_synced_at, ndr_status, ndr_reason, ndr_attempts,
+            cod_remittance_status, cod_remitted_at, cod_remittance_reference,
+            tracking_url, created_at, updated_at
+          FROM public.shipments
+          WHERE awb_number = ${cleanQuery}
+             OR awb_code = ${cleanQuery}
+             OR upper(order_number) = upper(${cleanQuery})
+          ORDER BY created_at DESC
+          LIMIT 1
+        `;
+        shipment = shipRows[0] || null;
+        if (shipment?.order_id) {
+          const linkedRows = await sql<
+            Array<Parameters<typeof toSafeTrackingOrder>[0] & Record<string, unknown>>
+          >`
+            SELECT
+              id, order_number, status, payment_method, payment_status, shipment_status,
+              awb_number, awb_code, courier_partner, courier_name, tracking_url, shipping_charge,
+              subtotal, discount, shipping_fee, total, items, shipping,
+              last_tracking_synced_at, cod_remittance_status, created_at, updated_at
+            FROM public.orders
+            WHERE id = ${shipment.order_id}::uuid
+            LIMIT 1
+          `;
+          if (linkedRows[0]) {
+            order = toSafeTrackingOrder(linkedRows[0]);
+          }
+        }
+      }
+    } catch {
+      order = null;
+      shipment = null;
     }
   }
 
-  let shipment: TrackingShipmentDTO | null;
-
-  if (order) {
-    const { data } = await supabaseAdmin
-      .from("shipments")
-      .select(RAW_SHIPMENT_TRACKING_SELECT)
-      .eq("order_id", order.id)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    shipment = (data as TrackingShipmentDTO | null) || null;
-  } else {
-    const { data: byAwb } = await supabaseAdmin
-      .from("shipments")
-      .select(RAW_SHIPMENT_TRACKING_SELECT)
-      .eq("awb_number", cleanQuery)
+  if (!sql) {
+    const { data: orderByNum } = await supabaseAdmin
+      .from("orders")
+      .select(RAW_ORDER_TRACKING_SELECT)
+      .eq("order_number", cleanQuery)
       .maybeSingle();
 
-    if (byAwb) {
-      shipment = byAwb as TrackingShipmentDTO;
+    if (orderByNum) {
+      order = toSafeTrackingOrder(orderByNum);
     } else {
-      const { data: byAwbCode } = await supabaseAdmin
-        .from("shipments")
-        .select(RAW_SHIPMENT_TRACKING_SELECT)
-        .eq("awb_code", cleanQuery)
-        .maybeSingle();
-      shipment = (byAwbCode as TrackingShipmentDTO | null) || null;
-    }
-
-    if (shipment?.order_id) {
-      const { data: linkedOrder } = await supabaseAdmin
+      const { data: orderByAwb } = await supabaseAdmin
         .from("orders")
         .select(RAW_ORDER_TRACKING_SELECT)
-        .eq("id", shipment.order_id)
+        .eq("awb_number", cleanQuery)
         .maybeSingle();
-      order = toSafeTrackingOrder(linkedOrder || null);
+      order = toSafeTrackingOrder(orderByAwb || null);
+
+      if (!order) {
+        const { data: orderByAwbCode } = await supabaseAdmin
+          .from("orders")
+          .select(RAW_ORDER_TRACKING_SELECT)
+          .eq("awb_code", cleanQuery)
+          .maybeSingle();
+        order = toSafeTrackingOrder(orderByAwbCode || null);
+      }
+    }
+
+    if (order) {
+      const { data } = await supabaseAdmin
+        .from("shipments")
+        .select(RAW_SHIPMENT_TRACKING_SELECT)
+        .eq("order_id", order.id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      shipment = (data as TrackingShipmentDTO | null) || null;
+    } else {
+      const { data: byAwb } = await supabaseAdmin
+        .from("shipments")
+        .select(RAW_SHIPMENT_TRACKING_SELECT)
+        .eq("awb_number", cleanQuery)
+        .maybeSingle();
+
+      if (byAwb) {
+        shipment = byAwb as TrackingShipmentDTO;
+      } else {
+        const { data: byAwbCode } = await supabaseAdmin
+          .from("shipments")
+          .select(RAW_SHIPMENT_TRACKING_SELECT)
+          .eq("awb_code", cleanQuery)
+          .maybeSingle();
+        shipment = (byAwbCode as TrackingShipmentDTO | null) || null;
+      }
+
+      if (shipment?.order_id) {
+        const { data: linkedOrder } = await supabaseAdmin
+          .from("orders")
+          .select(RAW_ORDER_TRACKING_SELECT)
+          .eq("id", shipment.order_id)
+          .maybeSingle();
+        order = toSafeTrackingOrder(linkedOrder || null);
+      }
     }
   }
 
@@ -2774,20 +3082,54 @@ export async function trackShiprocketShipment(
   }
 
   let events: TrackingEventDTO[] = [];
-  if (shipment?.id || targetAwb) {
-    const queryBuilder = supabaseAdmin
-      .from("shipment_tracking_events")
-      .select(
-        "id, shipment_id, order_id, awb_number, status, location, details, courier_scan_code, event_time, created_at",
-      )
-      .order("event_time", { ascending: false });
+  if (shipment?.id || targetAwb || order?.id) {
+    type RawTrackingEv = {
+      id: string;
+      shipment_id: string | null;
+      order_id: string | null;
+      awb_number: string;
+      status: string;
+      location: string | null;
+      details: string | null;
+      courier_scan_code: string | null;
+      event_time: string | null;
+      created_at: string | null;
+    };
+    let evData: RawTrackingEv[];
 
-    const { data: evData } = targetAwb
-      ? await queryBuilder.eq("awb_number", targetAwb)
-      : await queryBuilder.eq("shipment_id", shipment!.id);
+    if (sql) {
+      try {
+        evData = await sql<RawTrackingEv[]>`
+          SELECT id, shipment_id, order_id, awb_number, status, location, details, courier_scan_code, event_time, created_at
+          FROM public.shipment_tracking_events
+          WHERE (${targetAwb ?? null}::text IS NOT NULL AND awb_number = ${targetAwb ?? null})
+             OR (${shipment?.id ?? null}::uuid IS NOT NULL AND shipment_id = ${shipment?.id ?? null}::uuid)
+             OR (${order?.id ?? null}::uuid IS NOT NULL AND order_id = ${order?.id ?? null}::uuid)
+          ORDER BY event_time DESC NULLS LAST
+        `;
+      } catch {
+        evData = [];
+      }
+    } else {
+      const queryBuilder = supabaseAdmin
+        .from("shipment_tracking_events")
+        .select(
+          "id, shipment_id, order_id, awb_number, status, location, details, courier_scan_code, event_time, created_at",
+        )
+        .order("event_time", { ascending: false });
 
-    events = (evData || []).map((ev) => {
+      const { data: restEv } = targetAwb
+        ? await queryBuilder.eq("awb_number", targetAwb)
+        : shipment?.id
+          ? await queryBuilder.eq("shipment_id", shipment.id)
+          : await queryBuilder.eq("order_id", order!.id);
+      evData = (restEv || []) as RawTrackingEv[];
+    }
+
+    events = evData.map((ev) => {
       const classified = classifyCourierScanMilestone(ev.status, ev.details);
+      const eventTimeIso = toIsoStringOrNull(ev.event_time);
+      const createdAtIso = toIsoStringOrNull(ev.created_at) || eventTimeIso || "";
       return {
         id: ev.id,
         shipment_id: ev.shipment_id,
@@ -2804,25 +3146,47 @@ export async function trackShiprocketShipment(
         classified_label: classified.label,
         category: classified.category,
         is_exception: classified.isException,
-        event_time: ev.event_time,
-        status_time: ev.event_time,
-        created_at: ev.created_at || ev.event_time || "",
+        event_time: eventTimeIso,
+        status_time: eventTimeIso,
+        created_at: createdAtIso,
       };
     });
   }
 
   let history: OrderStatusHistoryDTO[] = [];
   if (order?.id) {
-    const { data: hist } = await supabaseAdmin
-      .from("order_status_history")
-      .select("id, order_id, status, comment, changed_by, created_at")
-      .eq("order_id", order.id)
-      .order("created_at", { ascending: true });
-    history = hist || [];
+    if (sql) {
+      try {
+        const histRows = await sql<OrderStatusHistoryDTO[]>`
+          SELECT id, order_id, status, comment, changed_by, created_at
+          FROM public.order_status_history
+          WHERE order_id = ${order.id}::uuid
+          ORDER BY created_at ASC
+        `;
+        history = histRows.map((h) => ({
+          ...h,
+          created_at: toIsoStringOrNull(h.created_at),
+        }));
+      } catch {
+        history = [];
+      }
+    } else {
+      const { data: hist } = await supabaseAdmin
+        .from("order_status_history")
+        .select("id, order_id, status, comment, changed_by, created_at")
+        .eq("order_id", order.id)
+        .order("created_at", { ascending: true });
+      history = hist || [];
+    }
   }
 
+  const isOrderCancelledOrReturned = ["cancelled", "refunded", "returned"].includes(
+    (order?.status || "").toLowerCase(),
+  );
   const normalizedStage = mapShiprocketStatus(
-    shipment?.shipment_status || order?.shipment_status || order?.status,
+    isOrderCancelledOrReturned
+      ? order?.status
+      : shipment?.shipment_status || order?.shipment_status || order?.status,
   );
   const latestScanClassified = events[0]
     ? classifyCourierScanMilestone(events[0].status, events[0].details)
@@ -2830,9 +3194,7 @@ export async function trackShiprocketShipment(
       ? classifyCourierScanMilestone(shipment.ndr_status, shipment.ndr_reason)
       : null;
 
-  const sanitizedShipment = shipment
-    ? { ...shipment, tracking_url: sanitizeCarrierUrl(shipment.tracking_url) }
-    : shipment;
+  const sanitizedShipment = normalizeTrackingShipmentRow(shipment);
 
   return {
     found: true,
@@ -2845,7 +3207,8 @@ export async function trackShiprocketShipment(
       latestScanClassified && latestScanClassified.isException
         ? { key: latestScanClassified.key, label: latestScanClassified.label }
         : null,
-    lastSyncedAt: shipment?.last_tracking_synced_at || order?.last_tracking_synced_at || null,
+    lastSyncedAt:
+      sanitizedShipment?.last_tracking_synced_at || order?.last_tracking_synced_at || null,
     syncSource,
     events,
     history,
@@ -2886,20 +3249,49 @@ export async function syncActiveShiprocketShipmentsBatch(
   }
 
   const limit = Math.max(1, Math.min(50, options.limit || 25));
-  const { data: candidates, error } = await supabaseAdmin
-    .from("shipments")
-    .select("id, order_number, awb_code, awb_number, shiprocket_shipment_id, status")
-    .eq("provider", "shiprocket")
-    .not("status", "in", "(delivered,cancelled,rto_delivered,failed)")
-    .order("last_tracking_synced_at", { ascending: true, nullsFirst: true })
-    .limit(limit);
+  type BatchCandidate = {
+    id: string;
+    order_number: string;
+    awb_code: string | null;
+    awb_number: string | null;
+    shiprocket_shipment_id: string | null;
+    status: string;
+  };
+  let candidates: BatchCandidate[] | null = null;
+  let queryFailed = false;
 
-  if (error || !candidates || candidates.length === 0) {
+  const sql = getDb();
+  if (sql) {
+    try {
+      candidates = await sql<BatchCandidate[]>`
+        SELECT id, order_number, awb_code, awb_number, shiprocket_shipment_id, status
+        FROM public.shipments
+        WHERE provider = 'shiprocket'
+          AND status NOT IN ('delivered', 'cancelled', 'rto_delivered', 'failed')
+        ORDER BY last_tracking_synced_at ASC NULLS FIRST
+        LIMIT ${limit}
+      `;
+    } catch {
+      queryFailed = true;
+    }
+  } else {
+    const { data, error } = await supabaseAdmin
+      .from("shipments")
+      .select("id, order_number, awb_code, awb_number, shiprocket_shipment_id, status")
+      .eq("provider", "shiprocket")
+      .not("status", "in", "(delivered,cancelled,rto_delivered,failed)")
+      .order("last_tracking_synced_at", { ascending: true, nullsFirst: true })
+      .limit(limit);
+    candidates = (data as BatchCandidate[] | null) || null;
+    queryFailed = Boolean(error);
+  }
+
+  if (queryFailed || !candidates || candidates.length === 0) {
     return {
       providerStatus: "connected",
       syncedCount: 0,
       updatedCount: 0,
-      failedCount: error ? 1 : 0,
+      failedCount: queryFailed ? 1 : 0,
       syncedAt: nowIso,
       results: [],
     };
@@ -2978,14 +3370,41 @@ export async function fetchShiprocketNdrList(): Promise<{
   }>;
   error?: string | undefined;
 }> {
-  const { data: localNdrs } = await supabaseAdmin
-    .from("shipments")
-    .select(
-      "order_number, awb_code, awb_number, courier_name, ndr_status, ndr_reason, ndr_attempts, updated_at",
-    )
-    .not("ndr_status", "is", null)
-    .order("updated_at", { ascending: false })
-    .limit(50);
+  type LocalNdrRow = {
+    order_number: string;
+    awb_code: string | null;
+    awb_number: string | null;
+    courier_name: string | null;
+    ndr_status: string | null;
+    ndr_reason: string | null;
+    ndr_attempts: number | null;
+    updated_at: string | Date;
+  };
+  let localNdrs: LocalNdrRow[];
+  const sql = getDb();
+  if (sql) {
+    try {
+      localNdrs = await sql<LocalNdrRow[]>`
+        SELECT order_number, awb_code, awb_number, courier_name, ndr_status, ndr_reason, ndr_attempts, updated_at
+        FROM public.shipments
+        WHERE ndr_status IS NOT NULL
+        ORDER BY updated_at DESC
+        LIMIT 50
+      `;
+    } catch {
+      localNdrs = [];
+    }
+  } else {
+    const { data } = await supabaseAdmin
+      .from("shipments")
+      .select(
+        "order_number, awb_code, awb_number, courier_name, ndr_status, ndr_reason, ndr_attempts, updated_at",
+      )
+      .not("ndr_status", "is", null)
+      .order("updated_at", { ascending: false })
+      .limit(50);
+    localNdrs = (data as LocalNdrRow[] | null) || [];
+  }
 
   const itemsMap = new Map<
     string,
@@ -3000,7 +3419,7 @@ export async function fetchShiprocketNdrList(): Promise<{
     }
   >();
 
-  for (const row of localNdrs || []) {
+  for (const row of localNdrs) {
     const awb = row.awb_code || row.awb_number || "";
     if (!awb) continue;
     itemsMap.set(awb, {
@@ -3010,7 +3429,7 @@ export async function fetchShiprocketNdrList(): Promise<{
       status: row.ndr_status || "ndr",
       reason: row.ndr_reason || undefined,
       attempts: row.ndr_attempts || 1,
-      ndrDate: row.updated_at,
+      ndrDate: toIsoStringOrNull(row.updated_at) || undefined,
     });
   }
 
@@ -3089,27 +3508,24 @@ export async function submitShiprocketNdrAction(params: {
 
   const nextStatus = params.action === "return" ? "rto_initiated" : "delivery_rescheduled";
   if (shipment?.id) {
-    await supabaseAdmin
-      .from("shipments")
-      .update({
-        status: nextStatus,
-        shipment_status: nextStatus,
-        ndr_status: params.action === "return" ? "rto_initiated" : "reattempt_requested",
-        ...(params.comments ? { ndr_reason: params.comments.slice(0, 250) } : {}),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", shipment.id);
+    await updateShipmentById(shipment.id, {
+      status: nextStatus,
+      shipment_status: nextStatus,
+      ndr_status: params.action === "return" ? "rto_initiated" : "reattempt_requested",
+      ...(params.comments ? { ndr_reason: params.comments.slice(0, 250) } : {}),
+      updated_at: new Date().toISOString(),
+    });
 
     await syncOrderLogisticsColumns(shipment.order_id, {
       shipmentStatus: nextStatus,
       orderStatus: params.action === "return" ? "rto" : "in_transit",
     });
 
-    await supabaseAdmin.from("order_status_history").insert({
-      order_id: shipment.order_id,
+    await insertOrderStatusHistory({
+      orderId: shipment.order_id,
       status: params.action === "return" ? "rto" : "in_transit",
       comment: `Admin NDR action (${params.action}) submitted for AWB ${targetAwb}${params.comments ? `: ${params.comments}` : ""}.`,
-      changed_by: "admin_ndr",
+      changedBy: "admin_ndr",
     });
   }
 
@@ -3135,24 +3551,19 @@ export async function updateCodRemittanceAndRtoState(params: {
   const shipment = await resolveShipmentForOrderOrId({ orderId: params.orderId });
 
   if (shipment?.id) {
-    await supabaseAdmin
-      .from("shipments")
-      .update({
-        ...(params.codRemittanceStatus
-          ? {
-              cod_remittance_status: params.codRemittanceStatus,
-              ...(params.codRemittanceStatus === "remitted" ? { cod_remitted_at: nowIso } : {}),
-            }
-          : {}),
-        ...(params.codRemittanceReference !== undefined
-          ? { cod_remittance_reference: params.codRemittanceReference || null }
-          : {}),
-        ...(params.rtoStatus
-          ? { status: params.rtoStatus, shipment_status: params.rtoStatus }
-          : {}),
-        updated_at: nowIso,
-      })
-      .eq("id", shipment.id);
+    await updateShipmentById(shipment.id, {
+      ...(params.codRemittanceStatus
+        ? {
+            cod_remittance_status: params.codRemittanceStatus,
+            ...(params.codRemittanceStatus === "remitted" ? { cod_remitted_at: nowIso } : {}),
+          }
+        : {}),
+      ...(params.codRemittanceReference !== undefined
+        ? { cod_remittance_reference: params.codRemittanceReference || null }
+        : {}),
+      ...(params.rtoStatus ? { status: params.rtoStatus, shipment_status: params.rtoStatus } : {}),
+      updated_at: nowIso,
+    });
   }
 
   await syncOrderLogisticsColumns(params.orderId, {
@@ -3170,8 +3581,8 @@ export async function updateCodRemittanceAndRtoState(params: {
     });
   }
 
-  await supabaseAdmin.from("order_status_history").insert({
-    order_id: params.orderId,
+  await insertOrderStatusHistory({
+    orderId: params.orderId,
     status: params.rtoStatus ? "rto" : "delivered",
     comment: [
       params.codRemittanceStatus ? `COD remittance marked "${params.codRemittanceStatus}"` : "",
@@ -3180,7 +3591,7 @@ export async function updateCodRemittanceAndRtoState(params: {
     ]
       .filter(Boolean)
       .join(" · "),
-    changed_by: "admin_reconcile",
+    changedBy: "admin_reconcile",
   });
 
   return { success: true, message: "Logistics reconciliation updated." };
@@ -3193,27 +3604,62 @@ export async function updateCodRemittanceAndRtoState(params: {
 export async function dispatchShiprocketForPaidOrder(
   orderId: string,
 ): Promise<ShipmentResponse | null> {
-  const { data: orderRow } = await supabaseAdmin
-    .from("orders")
-    .select(
-      "id, order_number, customer_name, customer_email, customer_phone, payment_method, payment_status, subtotal, discount, shipping_fee, total, items, shipping",
-    )
-    .eq("id", orderId)
-    .maybeSingle();
+  type DispatchOrderRow = {
+    id: string;
+    order_number: string | null;
+    customer_name: string | null;
+    customer_email: string | null;
+    customer_phone: string | null;
+    payment_method: string | null;
+    payment_status: string | null;
+    subtotal: number | null;
+    discount: number | null;
+    shipping_fee: number | null;
+    total: number;
+    items: Json;
+    shipping: Json;
+  };
+  let orderRow: DispatchOrderRow | null;
+  const sql = getDb();
+  if (sql) {
+    try {
+      const rows = await sql<DispatchOrderRow[]>`
+        SELECT id, order_number, customer_name, customer_email, customer_phone,
+               payment_method, payment_status, subtotal, discount, shipping_fee, total, items, shipping
+        FROM public.orders
+        WHERE id = ${orderId}::uuid
+        LIMIT 1
+      `;
+      orderRow = rows[0] || null;
+    } catch {
+      orderRow = null;
+    }
+  } else {
+    const { data } = await supabaseAdmin
+      .from("orders")
+      .select(
+        "id, order_number, customer_name, customer_email, customer_phone, payment_method, payment_status, subtotal, discount, shipping_fee, total, items, shipping",
+      )
+      .eq("id", orderId)
+      .maybeSingle();
+    orderRow = (data as DispatchOrderRow | null) || null;
+  }
 
   if (!orderRow) return null;
   if (orderRow.payment_status !== "paid" && orderRow.payment_method !== "cod") {
     return null;
   }
 
+  const parsedShipping = parseJsonMaybe(orderRow.shipping);
   const shippingObj =
-    orderRow.shipping && typeof orderRow.shipping === "object"
-      ? (orderRow.shipping as Record<string, unknown>)
+    parsedShipping && typeof parsedShipping === "object"
+      ? (parsedShipping as Record<string, unknown>)
       : {};
   const pincode = String(shippingObj["pincode"] || shippingObj["zip"] || "").trim();
   if (!pincode) return null;
 
-  const rawItems = Array.isArray(orderRow.items) ? orderRow.items : [];
+  const parsedItems = parseJsonMaybe(orderRow.items);
+  const rawItems = Array.isArray(parsedItems) ? parsedItems : [];
   const mappedItems = rawItems.map((entry) => {
     const it = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
     return {
@@ -3295,6 +3741,42 @@ async function querySingleShipmentBy(
   value: string,
 ): Promise<MatchedShipmentTarget | null> {
   if (!value) return null;
+  const allowedCols = new Set([
+    "awb_code",
+    "awb_number",
+    "shiprocket_shipment_id",
+    "shiprocket_order_id",
+    "order_number",
+    "order_id",
+    "id",
+  ]);
+  if (!allowedCols.has(column)) return null;
+
+  const sql = getDb();
+  if (sql) {
+    try {
+      const isUuidCol = column === "id" || column === "order_id";
+      const rows = isUuidCol
+        ? await sql<MatchedShipmentTarget[]>`
+            SELECT id, order_id, awb_code, awb_number
+            FROM public.shipments
+            WHERE ${sql(column)} = ${value}::uuid
+            ORDER BY created_at DESC
+            LIMIT 1
+          `
+        : await sql<MatchedShipmentTarget[]>`
+            SELECT id, order_id, awb_code, awb_number
+            FROM public.shipments
+            WHERE ${sql(column)} = ${value}
+            ORDER BY created_at DESC
+            LIMIT 1
+          `;
+      return rows[0] || null;
+    } catch {
+      return null;
+    }
+  }
+
   const { data } = await supabaseAdmin
     .from("shipments")
     .select("id, order_id, awb_code, awb_number")
@@ -3338,18 +3820,38 @@ async function findWebhookTargetRecords(params: {
     ["id", UUID_RE.test(params.clientOrderNumber) ? params.clientOrderNumber : ""],
   ];
 
+  const sql = getDb();
   for (const [col, val] of orderLookups) {
     if (!val) continue;
-    const { data: orderRow } = await supabaseAdmin
-      .from("orders")
-      .select("id")
-      .eq(col, val)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (orderRow?.id) {
-      const linkedShipment = await querySingleShipmentBy("order_id", orderRow.id);
-      return { shipment: linkedShipment, orderId: orderRow.id };
+    let foundOrderId: string | null;
+    if (sql) {
+      try {
+        const rows =
+          col === "id"
+            ? await sql<Array<{ id: string }>>`
+                SELECT id FROM public.orders WHERE id = ${val}::uuid LIMIT 1
+              `
+            : await sql<Array<{ id: string }>>`
+                SELECT id FROM public.orders WHERE ${sql(col)} = ${val} ORDER BY created_at DESC LIMIT 1
+              `;
+        foundOrderId = rows[0]?.id || null;
+      } catch {
+        foundOrderId = null;
+      }
+    } else {
+      const { data: orderRow } = await supabaseAdmin
+        .from("orders")
+        .select("id")
+        .eq(col, val)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      foundOrderId = orderRow?.id || null;
+    }
+
+    if (foundOrderId) {
+      const linkedShipment = await querySingleShipmentBy("order_id", foundOrderId);
+      return { shipment: linkedShipment, orderId: foundOrderId };
     }
   }
 
@@ -3358,7 +3860,7 @@ async function findWebhookTargetRecords(params: {
 
 async function insertDeduplicatedTrackingEvents(params: {
   shipmentId: string | null;
-  orderId: string;
+  orderId: string | null;
   awbNumber: string;
   entries: Array<{
     status: string;
@@ -3368,8 +3870,41 @@ async function insertDeduplicatedTrackingEvents(params: {
     eventTime: string;
     rawEvent: Json;
   }>;
-}): Promise<void> {
-  if (!params.awbNumber || params.entries.length === 0) return;
+}): Promise<number> {
+  if (!params.awbNumber || params.entries.length === 0) return 0;
+
+  const sql = getDb();
+  if (sql) {
+    let insertedCount = 0;
+    for (const r of params.entries) {
+      try {
+        const rawJson = JSON.stringify(r.rawEvent || {});
+        const rows = await sql<Array<{ id: string }>>`
+          INSERT INTO public.shipment_tracking_events (
+            shipment_id, order_id, awb_number, status, location, details, courier_scan_code, event_time, raw_event
+          ) VALUES (
+            ${params.shipmentId}::uuid,
+            ${params.orderId}::uuid,
+            ${params.awbNumber},
+            ${r.status},
+            ${r.location},
+            ${r.details},
+            ${r.courierScanCode ?? null},
+            ${r.eventTime}::timestamptz,
+            ${rawJson}::jsonb
+          )
+          ON CONFLICT (awb_number, status, COALESCE(location, ''), event_time)
+          WHERE awb_number IS NOT NULL AND event_time IS NOT NULL
+          DO NOTHING
+          RETURNING id
+        `;
+        if (rows.length > 0) insertedCount += 1;
+      } catch {
+        // Ignore individual bad/duplicate scan row without breaking tracking sync
+      }
+    }
+    return insertedCount;
+  }
 
   const { data: existingScans } = await supabaseAdmin
     .from("shipment_tracking_events")
@@ -3398,8 +3933,10 @@ async function insertDeduplicatedTrackingEvents(params: {
     }));
 
   if (uniqueRows.length > 0) {
-    await supabaseAdmin.from("shipment_tracking_events").insert(uniqueRows);
+    const { error } = await supabaseAdmin.from("shipment_tracking_events").insert(uniqueRows);
+    return error ? 0 : uniqueRows.length;
   }
+  return 0;
 }
 
 /**
@@ -3422,6 +3959,30 @@ export function verifyShiprocketWebhookSignature(headerToken: string | null | un
   } catch {
     return false;
   }
+}
+
+async function updateShippingWebhookEventStatus(
+  eventId: string,
+  fields: { processed?: boolean; error?: string | null },
+): Promise<void> {
+  const sql = getDb();
+  if (sql) {
+    try {
+      const cleanRecord: Record<string, unknown> = {};
+      if (fields.processed !== undefined) cleanRecord["processed"] = fields.processed;
+      if (fields.error !== undefined) cleanRecord["error"] = fields.error;
+      await sql`
+        UPDATE public.shipping_webhook_events
+        SET ${sql(cleanRecord as never)}
+        WHERE event_id = ${eventId}
+      `;
+      return;
+    } catch {
+      // Fall back to REST API
+    }
+  }
+
+  await supabaseAdmin.from("shipping_webhook_events").update(fields).eq("event_id", eventId);
 }
 
 /**
@@ -3503,35 +4064,84 @@ export async function processShiprocketWebhook(
   const eventId =
     cleanScalarField(headerEventId || payload["event_id"]) || `sr_${deterministicHash}`;
 
-  // Duplicate webhook idempotency check
-  const { data: existingEvent } = await supabaseAdmin
-    .from("shipping_webhook_events")
-    .select("id, processed")
-    .eq("event_id", eventId)
-    .maybeSingle();
+  const sql = getDb();
+  let existingEvent: { id: string; processed: boolean | null } | null;
+  if (sql) {
+    try {
+      const rows = await sql<Array<{ id: string; processed: boolean | null }>>`
+        SELECT id, processed
+        FROM public.shipping_webhook_events
+        WHERE event_id = ${eventId}
+        LIMIT 1
+      `;
+      existingEvent = rows[0] || null;
+    } catch {
+      existingEvent = null;
+    }
+  } else {
+    const { data } = await supabaseAdmin
+      .from("shipping_webhook_events")
+      .select("id, processed")
+      .eq("event_id", eventId)
+      .maybeSingle();
+    existingEvent = data || null;
+  }
 
   if (existingEvent?.processed) {
     return { processed: true, duplicate: true };
   }
 
   if (!existingEvent) {
-    const { error: webhookInsertErr } = await supabaseAdmin.from("shipping_webhook_events").insert({
-      event_id: eventId,
-      provider: "shiprocket",
-      event_type: rawStatus,
-      awb_number: awb || null,
-      shipment_id: srShipmentId || null,
-      received_at: new Date().toISOString(),
-      payload: payload as Json,
-      processed: false,
-    });
-
-    if (webhookInsertErr) {
-      const errMsg = webhookInsertErr.message || "";
-      if (webhookInsertErr.code === "23505" || /duplicate/i.test(errMsg)) {
-        return { processed: true, duplicate: true };
+    if (sql) {
+      try {
+        const rawPayloadJson = JSON.stringify(payload || {});
+        const insertedRows = await sql<Array<{ id: string }>>`
+          INSERT INTO public.shipping_webhook_events (
+            event_id, provider, event_type, awb_number, shipment_id, received_at, payload, processed
+          ) VALUES (
+            ${eventId},
+            'shiprocket',
+            ${rawStatus},
+            ${awb || null},
+            ${srShipmentId || null},
+            now(),
+            ${rawPayloadJson}::jsonb,
+            false
+          )
+          ON CONFLICT (event_id) DO NOTHING
+          RETURNING id
+        `;
+        if (insertedRows.length === 0) {
+          return { processed: true, duplicate: true };
+        }
+      } catch (pgErr) {
+        const errMsg = pgErr instanceof Error ? pgErr.message : String(pgErr);
+        if (/duplicate/i.test(errMsg)) {
+          return { processed: true, duplicate: true };
+        }
+        throw new Error(`Failed to persist webhook event: ${errMsg}`, { cause: pgErr });
       }
-      throw new Error(`Failed to persist webhook event: ${errMsg}`);
+    } else {
+      const { error: webhookInsertErr } = await supabaseAdmin
+        .from("shipping_webhook_events")
+        .insert({
+          event_id: eventId,
+          provider: "shiprocket",
+          event_type: rawStatus,
+          awb_number: awb || null,
+          shipment_id: srShipmentId || null,
+          received_at: new Date().toISOString(),
+          payload: payload as Json,
+          processed: false,
+        });
+
+      if (webhookInsertErr) {
+        const errMsg = webhookInsertErr.message || "";
+        if (webhookInsertErr.code === "23505" || /duplicate/i.test(errMsg)) {
+          return { processed: true, duplicate: true };
+        }
+        throw new Error(`Failed to persist webhook event: ${errMsg}`);
+      }
     }
   }
 
@@ -3549,13 +4159,10 @@ export async function processShiprocketWebhook(
     );
 
     if (!targetOrderId) {
-      await supabaseAdmin
-        .from("shipping_webhook_events")
-        .update({
-          processed: true,
-          error: "No matching CAVENHURST shipment or order found for webhook payload.",
-        })
-        .eq("event_id", eventId);
+      await updateShippingWebhookEventStatus(eventId, {
+        processed: true,
+        error: "No matching CAVENHURST shipment or order found for webhook payload.",
+      });
 
       console.info(
         `[Shiprocket Webhook] Unmatched event processed cleanly (status=${mapped.shipmentStatus})`,
@@ -3623,38 +4230,35 @@ export async function processShiprocketWebhook(
     const isException = latestClassified.isException && latestClassified.category === "exception";
 
     if (targetShipment?.id) {
-      await supabaseAdmin
-        .from("shipments")
-        .update({
-          status: mapped.shipmentStatus,
-          shipment_status: mapped.shipmentStatus,
-          ...(statusId !== null ? { shipment_status_id: statusId } : {}),
-          ...(awb ? { awb_code: awb, awb_number: awb } : {}),
-          ...(srShipmentId ? { shiprocket_shipment_id: srShipmentId } : {}),
-          ...(srOrderId ? { shiprocket_order_id: srOrderId } : {}),
-          ...(courierName ? { courier_name: courierName, courier_partner: courierName } : {}),
-          ...(etd ? { estimated_delivery: etd } : {}),
-          ...(safeTrackingUrl ? { tracking_url: safeTrackingUrl } : {}),
-          ...(origin ? { shiprocket_origin: origin } : {}),
-          ...(destination ? { shiprocket_destination: destination } : {}),
-          ...(currentLocation ? { current_tracking_location: currentLocation } : {}),
-          ...(pickupDate ? { pickup_date: pickupDate } : {}),
-          ...(deliveredDate
-            ? { delivered_date: deliveredDate, actual_delivery_date: deliveredDate }
+      await updateShipmentById(targetShipment.id, {
+        status: mapped.shipmentStatus,
+        shipment_status: mapped.shipmentStatus,
+        ...(statusId !== null ? { shipment_status_id: statusId } : {}),
+        ...(awb ? { awb_code: awb, awb_number: awb } : {}),
+        ...(srShipmentId ? { shiprocket_shipment_id: srShipmentId } : {}),
+        ...(srOrderId ? { shiprocket_order_id: srOrderId } : {}),
+        ...(courierName ? { courier_name: courierName, courier_partner: courierName } : {}),
+        ...(etd ? { estimated_delivery: etd } : {}),
+        ...(safeTrackingUrl ? { tracking_url: safeTrackingUrl } : {}),
+        ...(origin ? { shiprocket_origin: origin } : {}),
+        ...(destination ? { shiprocket_destination: destination } : {}),
+        ...(currentLocation ? { current_tracking_location: currentLocation } : {}),
+        ...(pickupDate ? { pickup_date: pickupDate } : {}),
+        ...(deliveredDate
+          ? { delivered_date: deliveredDate, actual_delivery_date: deliveredDate }
+          : {}),
+        ...(isException
+          ? {
+              ndr_status: latestClassified.key,
+              ndr_reason: (latestWebhookEntry?.details || latestClassified.label).slice(0, 400),
+            }
+          : mapped.stage === "delivered"
+            ? { ndr_status: null, ndr_reason: null }
             : {}),
-          ...(isException
-            ? {
-                ndr_status: latestClassified.key,
-                ndr_reason: (latestWebhookEntry?.details || latestClassified.label).slice(0, 400),
-              }
-            : mapped.stage === "delivered"
-              ? { ndr_status: null, ndr_reason: null }
-              : {}),
-          last_tracking_synced_at: nowIso,
-          ...(mapped.stage === "cancelled" ? { cancelled_at: nowIso } : {}),
-          updated_at: nowIso,
-        })
-        .eq("id", targetShipment.id);
+        last_tracking_synced_at: nowIso,
+        ...(mapped.stage === "cancelled" ? { cancelled_at: nowIso } : {}),
+        updated_at: nowIso,
+      });
     }
 
     const effectiveAwb =
@@ -3672,11 +4276,37 @@ export async function processShiprocketWebhook(
       entries: webhookEntries,
     });
 
-    const { data: orderRow } = await supabaseAdmin
-      .from("orders")
-      .select("order_number, status, payment_method, payment_status, courier_name, courier_partner")
-      .eq("id", targetOrderId)
-      .maybeSingle();
+    type WebhookOrderStateRow = {
+      order_number: string | null;
+      status: string;
+      payment_method: string | null;
+      payment_status: string | null;
+      courier_name: string | null;
+      courier_partner: string | null;
+    };
+    let orderRow: WebhookOrderStateRow | null = null;
+    if (sql) {
+      try {
+        const rows = await sql<WebhookOrderStateRow[]>`
+          SELECT order_number, status, payment_method, payment_status, courier_name, courier_partner
+          FROM public.orders
+          WHERE id = ${targetOrderId}::uuid
+          LIMIT 1
+        `;
+        orderRow = rows[0] || null;
+      } catch {
+        orderRow = null;
+      }
+    } else {
+      const { data } = await supabaseAdmin
+        .from("orders")
+        .select(
+          "order_number, status, payment_method, payment_status, courier_name, courier_partner",
+        )
+        .eq("id", targetOrderId)
+        .maybeSingle();
+      orderRow = (data as WebhookOrderStateRow | null) || null;
+    }
 
     if (orderRow) {
       const isTerminal = ["cancelled", "refunded", "returned"].includes(orderRow.status);
@@ -3703,11 +4333,11 @@ export async function processShiprocketWebhook(
         markCodPaid,
       });
 
-      await supabaseAdmin.from("order_status_history").insert({
-        order_id: targetOrderId,
+      await insertOrderStatusHistory({
+        orderId: targetOrderId,
         status: nextOrderStatus || currentStage,
         comment: `Shiprocket webhook: ${rawStatus || mapped.label}${effectiveAwb ? ` (Ref ${effectiveAwb})` : ""}${currentLocation ? ` · ${currentLocation}` : ""}${markCodPaid ? " · COD settled as Paid" : ""}.`,
-        changed_by: "webhook_shiprocket",
+        changedBy: "webhook_shiprocket",
       });
 
       const notifKey = resolveNotificationKeyFromMilestone(latestClassified.key, mapped.stage);
@@ -3724,10 +4354,7 @@ export async function processShiprocketWebhook(
       }
     }
 
-    await supabaseAdmin
-      .from("shipping_webhook_events")
-      .update({ processed: true, error: null })
-      .eq("event_id", eventId);
+    await updateShippingWebhookEventStatus(eventId, { processed: true, error: null });
 
     console.info(
       `[Shiprocket Webhook] Processed event ${eventId} (status=${mapped.shipmentStatus})`,
@@ -3744,10 +4371,7 @@ export async function processShiprocketWebhook(
   } catch (err) {
     const safeError = extractErrorMessage(err).slice(0, 500);
     try {
-      await supabaseAdmin
-        .from("shipping_webhook_events")
-        .update({ error: safeError })
-        .eq("event_id", eventId);
+      await updateShippingWebhookEventStatus(eventId, { error: safeError });
     } catch {
       // Non-fatal if audit failure record cannot update
     }

@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { InfoPage, meta } from "@/components/site/InfoPage";
 import { OrderTrackingProgress } from "@/components/site/OrderTrackingProgress";
+import { resolveProductAsset } from "@/lib/products";
 import { sanitizeCarrierUrl } from "@/lib/tracking";
 import { trackOrderServerFn } from "@/server/orders";
 import type { TrackOrderResponseDTO } from "@/server/shiprocket";
@@ -437,43 +438,46 @@ function Track() {
 
                   {activeOrder?.items && activeOrder.items.length > 0 ? (
                     <div className="space-y-3 max-h-56 overflow-y-auto pr-1">
-                      {activeOrder.items.map((item, idx) => (
-                        <div
-                          key={`${item.title || item.name}-${idx}`}
-                          className="flex items-center gap-3 rounded-lg border border-border/50 bg-background/40 p-2.5"
-                        >
-                          {item.image ? (
-                            <img
-                              src={item.image}
-                              alt={item.title || item.name || "CAVENHUSRT Piece"}
-                              className="h-12 w-10 rounded object-cover border border-border shrink-0"
-                            />
-                          ) : (
-                            <div className="flex h-12 w-10 items-center justify-center rounded border border-border bg-card shrink-0">
-                              <Package className="h-4 w-4 text-muted-foreground" />
+                      {activeOrder.items.map((item, idx) => {
+                        const thumbUrl = resolveProductAsset(item.image);
+                        return (
+                          <div
+                            key={`${item.title || item.name}-${idx}`}
+                            className="flex items-center gap-3 rounded-lg border border-border/50 bg-background/40 p-2.5"
+                          >
+                            {thumbUrl ? (
+                              <img
+                                src={thumbUrl}
+                                alt={item.title || item.name || "CAVENHUSRT Piece"}
+                                className="h-12 w-10 rounded object-cover border border-border shrink-0"
+                              />
+                            ) : (
+                              <div className="flex h-12 w-10 items-center justify-center rounded border border-border bg-card shrink-0">
+                                <Package className="h-4 w-4 text-muted-foreground" />
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs sm:text-sm font-semibold text-foreground">
+                                {item.title || item.name}
+                              </p>
+                              <p className="text-[11px] text-muted-foreground">
+                                {[
+                                  item.size ? `Size ${item.size}` : null,
+                                  item.color || null,
+                                  `Qty ${item.qty}`,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </p>
                             </div>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-xs sm:text-sm font-semibold text-foreground">
-                              {item.title || item.name}
-                            </p>
-                            <p className="text-[11px] text-muted-foreground">
-                              {[
-                                item.size ? `Size ${item.size}` : null,
-                                item.color || null,
-                                `Qty ${item.qty}`,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </p>
+                            {item.price !== null && item.price !== undefined && (
+                              <span className="font-mono text-xs font-semibold text-foreground">
+                                {formatInr(item.price * item.qty)}
+                              </span>
+                            )}
                           </div>
-                          {item.price !== null && item.price !== undefined && (
-                            <span className="font-mono text-xs font-semibold text-foreground">
-                              {formatInr(item.price * item.qty)}
-                            </span>
-                          )}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   ) : (
                     <p className="text-xs text-muted-foreground">
