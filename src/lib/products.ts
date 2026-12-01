@@ -447,3 +447,29 @@ export const imageFor = (p: Product, color?: string) => {
   const mapped = map?.[color];
   return (mapped ? resolveProductAsset(mapped) : "") || primary;
 };
+
+/**
+ * Resolves the deduplicated gallery image list for a product and selected colour variant.
+ * Places the active variant's photo first, preserves all real Supabase/product images,
+ * and never pads with duplicates or placeholder imagery.
+ */
+export function getProductGalleryImages(p: Product, color?: string): string[] {
+  const seen = new Set<string>();
+  const addUnique = (raw?: string | null) => {
+    const resolved = resolveProductAsset(raw);
+    if (resolved && !seen.has(resolved)) {
+      seen.add(resolved);
+    }
+  };
+
+  if (color) {
+    addUnique(imageFor(p, color));
+  }
+  for (const img of p.images) {
+    addUnique(img);
+  }
+  if (seen.size === 0) {
+    addUnique(imageFor(p));
+  }
+  return Array.from(seen);
+}

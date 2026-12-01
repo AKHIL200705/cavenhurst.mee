@@ -1,17 +1,5 @@
 import { createFileRoute, Link, notFound, useNavigate } from "@tanstack/react-router";
-import {
-  Check,
-  ChevronRight,
-  Heart,
-  Minus,
-  Plus,
-  Truck,
-  Star,
-  Rotate3d,
-  ZoomIn,
-  ZoomOut,
-  Sparkles,
-} from "lucide-react";
+import { Check, ChevronRight, Heart, Minus, Plus, Truck, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { LoadingButton } from "@/components/ui/loading-button";
@@ -24,12 +12,13 @@ import {
 } from "@/components/ui/accordion";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { ProductCard } from "@/components/site/ProductCard";
+import { ProductImageGallery } from "@/components/site/ProductImageGallery";
 import {
   SIZES,
+  getProductGalleryImages,
   imageFor,
   inStock,
   resolveProductAsset,
-  resolveProductSrcSet,
   type Size,
   type Product,
 } from "@/lib/products";
@@ -124,10 +113,21 @@ export const Route = createFileRoute("/product/$slug")({
 
 function ProductPage() {
   const { product: p, reviews: reviewsList, related } = Route.useLoaderData();
+  return <ProductPageContent key={p.slug} p={p} reviewsList={reviewsList} related={related} />;
+}
+
+function ProductPageContent({
+  p,
+  reviewsList,
+  related,
+}: {
+  p: Product;
+  reviewsList: ProductReviewItem[];
+  related: Product[];
+}) {
   const { user, sessionToken } = useAuth();
   const { add, startDirectBuy, toggleWish, wishlist } = useStore();
   const navigate = useNavigate();
-  const [img, setImg] = useState(0);
   const [color, setColor] = useState(p.colors[0]?.name || "Default");
   const [size, setSize] = useState<Size | null>(null);
   const [qty, setQty] = useState(1);
@@ -141,11 +141,6 @@ function ProductPage() {
   const [reviewText, setReviewText] = useState("");
   const [submittingReview, setSubmittingReview] = useState(false);
 
-  // Multi-Angle Viewer & Zoom State
-  const [isDragging, setIsDragging] = useState(false);
-  const [dragStartX, setDragStartX] = useState(0);
-  const [zoomActive, setZoomActive] = useState(false);
-  const [zoomPos, setZoomPos] = useState({ x: 50, y: 50 });
   const [addedToBag, setAddedToBag] = useState(false);
   const [buyingNow, setBuyingNow] = useState(false);
   const addedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -160,49 +155,8 @@ function ProductPage() {
   const stock = size ? (p.stock[size] ?? 0) : 0;
   const allOut = SIZES.every((s) => (p.stock[s] ?? 0) <= 0);
   const isSelectedOut = allOut || (Boolean(size) && stock <= 0);
-  const main = imageFor(p, color);
-  const gallery = [main, ...p.images.filter((i) => i !== main), main, main].slice(0, 4);
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    setIsDragging(true);
-    setDragStartX(e.clientX);
-    try {
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    } catch {
-      /* ignore */
-    }
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
-    const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
-
-    if (isDragging) {
-      const deltaX = e.clientX - dragStartX;
-      const threshold = 35;
-      if (Math.abs(deltaX) > threshold) {
-        const step = deltaX > 0 ? -1 : 1;
-        setImg((prev) => (prev + step + gallery.length) % gallery.length);
-        setDragStartX(e.clientX);
-      }
-    } else {
-      setZoomPos({ x, y });
-    }
-  };
-
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    setIsDragging(false);
-    try {
-      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-    } catch {
-      /* ignore */
-    }
-  };
-
-  const handlePointerLeave = () => {
-    setIsDragging(false);
-  };
+  const galleryImages = getProductGalleryImages(p, color);
+  const main = galleryImages[0] || imageFor(p, color);
 
   const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -348,119 +302,13 @@ function ProductPage() {
         <span className="truncate font-bold text-foreground">{p.name}</span>
       </nav>
       <div className="grid gap-10 lg:grid-cols-2">
-        <div className="min-w-0">
-          {/* Multi-Angle 3D Product Viewer */}
-          <div
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            onPointerLeave={handlePointerLeave}
-            className={cn(
-              "group relative aspect-[4/5] overflow-hidden rounded-2xl bg-paper select-none shadow-card touch-none",
-              isDragging ? "cursor-grabbing" : zoomActive ? "cursor-zoom-out" : "cursor-grab",
-            )}
-            title="Drag horizontally to switch angles | Click zoom to inspect texture"
-          >
-            {/* Editorial Heritage Label */}
-            <div className="pointer-events-none absolute top-4 left-4 z-20">
-              <div className="flex items-center gap-2 rounded-full border border-silver/30 bg-black/60 px-3.5 py-1.5 text-[10px] font-mono tracking-widest text-silver backdrop-blur-md shadow-xl">
-                <Sparkles className="h-3 w-3 text-silver" />
-                <span>HERITAGE CRAFT • 260 GSM</span>
-              </div>
-            </div>
-
-            {allOut && (
-              <div className="pointer-events-none absolute top-4 right-4 z-20 rounded border border-red-500/85 bg-red-600 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white shadow-sm">
-                Out of Stock
-              </div>
-            )}
-
-            {/* Rotation Control Indicator */}
-            <div className="absolute bottom-4 right-4 z-20 flex items-center gap-1.5 rounded-full border border-white/20 bg-black/55 px-3 py-1.5 text-[11px] text-white/90 backdrop-blur-md pointer-events-none shadow-md">
-              <Rotate3d className="h-3.5 w-3.5 text-silver" />
-              <span>Angle {img + 1}/4 (Drag to rotate)</span>
-            </div>
-
-            {/* Texture Zoom Toggle */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setZoomActive((v) => !v);
-              }}
-              aria-pressed={zoomActive}
-              aria-label={zoomActive ? "Reset zoom" : "Zoom in on product image"}
-              className="absolute bottom-4 left-4 z-20 flex items-center gap-1.5 rounded-full border border-white/20 bg-black/55 px-3 py-1.5 text-[11px] text-white/90 backdrop-blur-md hover:bg-black/75 transition shadow-md"
-            >
-              {zoomActive ? (
-                <ZoomOut className="h-3.5 w-3.5 text-silver" />
-              ) : (
-                <ZoomIn className="h-3.5 w-3.5 text-silver" />
-              )}
-              <span>{zoomActive ? "Reset Zoom" : "2x Zoom"}</span>
-            </button>
-
-            {/* Smooth Crossfade Product Image */}
-            <img
-              key={`${color}-${img}`}
-              src={gallery[img]}
-              srcSet={resolveProductSrcSet(gallery[img])}
-              sizes="(min-width: 1024px) 50vw, 100vw"
-              alt={`CAVENHUSRT ${p.name} in ${color} - View ${img + 1}`}
-              width={800}
-              height={1008}
-              loading="eager"
-              fetchPriority="high"
-              decoding="async"
-              draggable={false}
-              className={cn(
-                "h-full w-full object-cover animate-in fade-in duration-300 transition-transform ease-out motion-reduce:animate-none",
-                zoomActive ? "scale-[2.2]" : "scale-100",
-              )}
-              style={
-                zoomActive
-                  ? {
-                      transformOrigin: `${zoomPos.x}% ${zoomPos.y}%`,
-                    }
-                  : undefined
-              }
-            />
-          </div>
-
-          {/* Angle Thumbnails */}
-          <div className="mt-4 grid grid-cols-4 gap-3">
-            {gallery.map((g, i) => (
-              <button
-                key={i}
-                type="button"
-                onClick={() => setImg(i)}
-                aria-label={`View angle ${i + 1}`}
-                className={cn(
-                  "group relative aspect-square overflow-hidden rounded-xl border-2 bg-paper transition-all",
-                  img === i
-                    ? "border-electric ring-2 ring-electric/30 scale-105 shadow-md"
-                    : "border-transparent opacity-75 hover:opacity-100",
-                )}
-              >
-                <img
-                  src={g}
-                  srcSet={resolveProductSrcSet(g)}
-                  sizes="(min-width: 640px) 140px, 25vw"
-                  alt={`${p.name} in ${color} thumbnail ${i + 1}`}
-                  width={800}
-                  height={1008}
-                  loading="lazy"
-                  decoding="async"
-                  className={cn("h-full w-full object-cover", i % 2 && "scale-x-[-1]")}
-                />
-                <span className="absolute bottom-1 right-1 rounded bg-black/60 px-1 font-mono text-[9px] text-white">
-                  {i === 0 ? "Front" : i === 1 ? "Profile" : i === 2 ? "Back" : "Macro"}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
+        <ProductImageGallery
+          key={`${p.slug}-${color}`}
+          images={galleryImages}
+          productName={p.name}
+          color={color}
+          outOfStock={allOut}
+        />
 
         <div className="min-w-0 font-sans">
           <p className="font-heading text-xs uppercase tracking-brand text-electric">CAVENHUSRT</p>
@@ -496,7 +344,6 @@ function ProductPage() {
                   aria-label={c.name}
                   onClick={() => {
                     setColor(c.name);
-                    setImg(0);
                   }}
                   className={cn(
                     "h-9 w-9 rounded-full border border-border",

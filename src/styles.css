@@ -355,6 +355,9 @@ html[data-auth-checking="1"] [data-auth-checking-overlay] {
   .orders-detail-enter,
   .luxury-skeleton::after,
   .product-image,
+  .product-gallery-track,
+  .product-gallery-zoom,
+  .product-gallery-thumb,
   .animate-heart-pop,
   .animate-float-badge,
   .cart-bump,
@@ -459,6 +462,22 @@ html[data-auth-checking="1"] [data-auth-checking-overlay] {
 
 .orders-detail-enter {
   animation: orders-detail-in 240ms var(--ease-store) both;
+}
+
+.product-gallery-track {
+  transition: transform 360ms var(--ease-store);
+  will-change: transform;
+}
+
+.product-gallery-zoom {
+  transition: transform 280ms var(--ease-store);
+  will-change: transform;
+}
+
+.product-gallery-thumb {
+  transition:
+    border-color 200ms var(--ease-store),
+    opacity 200ms var(--ease-store);
 }
 
 @utility fade-in {
