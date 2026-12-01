@@ -62,7 +62,7 @@ function Home() {
             height={1008}
             loading="eager"
             fetchPriority="high"
-            decoding="sync"
+            decoding="async"
             className="absolute inset-0 h-full w-full object-cover object-[70%_center]"
           />
         </picture>
