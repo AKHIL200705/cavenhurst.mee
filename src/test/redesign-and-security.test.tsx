@@ -266,7 +266,7 @@ describe("Luxury customer order UI, invoice, and Out for Delivery filter", () =>
       </div>,
     );
 
-    expect(screen.getByText(/Rhea/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Rhea/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Total Orders")).toBeInTheDocument();
     expect(screen.getAllByText("Delivered").length).toBeGreaterThanOrEqual(1);
     fireEvent.click(screen.getAllByRole("button", { name: /My Orders/i })[0]!);

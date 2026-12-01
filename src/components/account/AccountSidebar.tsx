@@ -6,8 +6,8 @@ import {
   LogOut,
   MapPin,
   Package,
-  Settings,
   Shield,
+  Tag,
   User,
 } from "lucide-react";
 import { Link } from "@tanstack/react-router";
@@ -15,13 +15,14 @@ import { useState } from "react";
 import { cn } from "@/lib/utils";
 
 export type AccountSectionKey =
-  "overview" | "orders" | "profile" | "addresses" | "wishlist" | "settings";
+  "overview" | "orders" | "profile" | "addresses" | "wishlist" | "coupons" | "settings";
 
 export interface AccountSidebarProps {
   activeSection: AccountSectionKey;
   onSelectSection: (section: AccountSectionKey) => void;
   ordersCount: number;
   wishlistCount: number;
+  couponsCount?: number;
   isAdmin?: boolean;
   onSignOut: () => void;
 }
@@ -33,10 +34,10 @@ const NAV_ITEMS: ReadonlyArray<{
 }> = [
   { key: "overview", label: "My Profile", Icon: LayoutDashboard },
   { key: "orders", label: "My Orders", Icon: Package },
-  { key: "profile", label: "Personal Information", Icon: User },
-  { key: "addresses", label: "Saved Addresses", Icon: MapPin },
   { key: "wishlist", label: "Wishlist", Icon: Heart },
-  { key: "settings", label: "Account Settings", Icon: Settings },
+  { key: "profile", label: "Personal Details", Icon: User },
+  { key: "addresses", label: "Saved Addresses", Icon: MapPin },
+  { key: "coupons", label: "Rewards & Coupons", Icon: Tag },
 ];
 
 export function AccountSidebar({
@@ -44,6 +45,7 @@ export function AccountSidebar({
   onSelectSection,
   ordersCount,
   wishlistCount,
+  couponsCount = 0,
   isAdmin = false,
   onSignOut,
 }: AccountSidebarProps) {
@@ -81,9 +83,16 @@ export function AccountSidebar({
           </div>
 
           {NAV_ITEMS.map(({ key, label, Icon }) => {
-            const active = activeSection === key;
+            const active =
+              activeSection === key || (key === "profile" && activeSection === "settings");
             const badge =
-              key === "orders" ? ordersCount : key === "wishlist" ? wishlistCount : undefined;
+              key === "orders"
+                ? ordersCount
+                : key === "wishlist"
+                  ? wishlistCount
+                  : key === "coupons"
+                    ? couponsCount
+                    : undefined;
 
             return (
               <button

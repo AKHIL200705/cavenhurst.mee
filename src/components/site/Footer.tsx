@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { Heart, Home, Layers, LayoutGrid, User } from "lucide-react";
+import { Home, Layers, LayoutGrid, User } from "lucide-react";
 import { useState } from "react";
 import { Logo } from "./Logo";
 import { useAuth } from "@/lib/auth";
@@ -7,13 +7,19 @@ import { subscribeNewsletterServerFn } from "@/server/customers";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { toCustomerErrorMessage } from "@/lib/safe-error";
 
+export function shouldShowStorefrontFooter(pathname: string): boolean {
+  const normalized =
+    pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
+  return normalized === "/account";
+}
+
 export function Footer() {
   const [email, setEmail] = useState("");
   const [subscribing, setSubscribing] = useState(false);
   const { user, sessionToken } = useAuth();
 
   return (
-    <footer className="cv-auto border-t border-border bg-navy-deep pb-24 lg:pb-0">
+    <footer className="border-t border-border bg-navy-deep pb-24 lg:pb-0">
       <div className="mx-auto grid max-w-7xl grid-cols-2 gap-10 px-4 py-14 md:grid-cols-3 lg:grid-cols-6">
         <div className="col-span-2 min-w-0 md:col-span-3 lg:col-span-2">
           <Logo />
@@ -77,19 +83,17 @@ export function Footer() {
             ["/new-arrivals", "New Arrivals"],
             ["/sale", "Sale"],
             ["/mens", "Men's Collection"],
+          ]}
+        />
+
+        <FooterCol
+          title="Collections"
+          links={[
             ["/collections/t-shirts", "T-Shirts"],
             ["/collections/hoodies", "Hoodies"],
             ["/collections/oversized", "Oversized"],
             ["/collections/graphic", "Graphic"],
             ["/collections/fan-edition", "Fan Edition"],
-          ]}
-        />
-
-        <FooterCol
-          title="My Orders"
-          links={[
-            ["/account/orders", "My Orders"],
-            ["/account", "My Account"],
           ]}
         />
 
@@ -169,19 +173,19 @@ export function BottomNav() {
       Icon: Layers,
       isActive: pathname.startsWith("/collections/"),
     },
-    { to: "/wishlist", label: "Wishlist", Icon: Heart, isActive: pathname === "/wishlist" },
     {
       to: "/account",
       label: "Account",
       Icon: User,
-      isActive: pathname === "/account" || pathname.startsWith("/account/"),
+      isActive:
+        pathname === "/account" || pathname.startsWith("/account/") || pathname === "/wishlist",
     },
   ] as const;
 
   return (
     <nav
       aria-label="Mobile navigation"
-      className="glass-navigation navigation-motion fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border pb-[env(safe-area-inset-bottom)] lg:hidden font-sans"
+      className="glass-navigation navigation-motion fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-border pb-[env(safe-area-inset-bottom)] lg:hidden font-sans"
     >
       {items.map(({ to, label, Icon, isActive }) => (
         <Link

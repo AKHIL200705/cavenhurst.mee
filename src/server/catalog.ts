@@ -6,9 +6,9 @@ import { getAuthenticatedCustomerId } from "./auth-helpers";
 import {
   COLOR_PHOTOS,
   PRODUCTS,
-  SIZES,
   getProduct,
-  isAllowedSize,
+  getProductSizes,
+  isSupportedCatalogSize,
   resolveProductAsset,
   type Product,
   type Size,
@@ -24,6 +24,7 @@ interface DbProductRow {
   mrp?: number | string | null;
   colors?: Json | Array<string | { name?: string; hex?: string }> | null;
   live_stock?: Record<string, number> | null;
+  color_stock?: Record<string, Record<string, number>> | null;
   stock?: Json | Record<string, number> | null;
   images?: string[] | null;
   description?: string | null;
@@ -34,6 +35,26 @@ interface DbProductRow {
   rank?: number | string | null;
 }
 
+function normalizeColorStock(
+  rawColorStock: Record<string, Record<string, number>> | null | undefined,
+): Record<string, Record<string, number>> | undefined {
+  if (!rawColorStock || typeof rawColorStock !== "object") return undefined;
+  const out: Record<string, Record<string, number>> = {};
+  for (const [colorName, sizeMap] of Object.entries(rawColorStock)) {
+    if (!colorName || !sizeMap || typeof sizeMap !== "object") continue;
+    const cleaned: Record<string, number> = {};
+    for (const [sz, qty] of Object.entries(sizeMap)) {
+      if (isSupportedCatalogSize(sz)) {
+        cleaned[sz] = Math.max(0, Number(qty) || 0);
+      }
+    }
+    if (Object.keys(cleaned).length > 0) {
+      out[colorName] = cleaned;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /**
  * Maps database product row to the frontend Product type.
  */
@@ -42,11 +63,12 @@ function mapDbProductToFrontend(row: DbProductRow): Product {
   const stockSource = row.live_stock || row.stock;
   if (stockSource && typeof stockSource === "object") {
     for (const [k, v] of Object.entries(stockSource)) {
-      if (isAllowedSize(k)) {
+      if (isSupportedCatalogSize(k)) {
         stockObj[k] = Number(v) || 0;
       }
     }
   }
+  const colorStock = normalizeColorStock(row.color_stock);
 
   const colors = Array.isArray(row.colors)
     ? row.colors.map((c) => {
@@ -70,6 +92,12 @@ function mapDbProductToFrontend(row: DbProductRow): Product {
       ? COLOR_PHOTOS["graphic"]
       : COLOR_PHOTOS[category]);
 
+  const sizes = getProductSizes({
+    sizes: staticFallback?.sizes,
+    stock: stockObj,
+    colorStock,
+  });
+
   return {
     slug: row.slug,
     name: row.name,
@@ -79,7 +107,13 @@ function mapDbProductToFrontend(row: DbProductRow): Product {
     price: Number(row.price) || 0,
     mrp: Number(row.mrp) || Number(row.price) || 0,
     colors,
+    sizes,
     stock: stockObj,
+    ...(colorStock ? { colorStock } : {}),
+    ...(staticFallback?.measurements ? { measurements: staticFallback.measurements } : {}),
+    ...(staticFallback?.standardSizingMap
+      ? { standardSizingMap: staticFallback.standardSizingMap }
+      : {}),
     images: resolvedImages.length > 0 ? resolvedImages : ["/favicon.png"],
     description: row.description || "",
     fabric: row.fabric || "100% Cotton",
@@ -94,7 +128,7 @@ let _cachedCatalog: { data: Product[]; expiresAt: number } | null = null;
 let _inflightCatalog: Promise<Product[]> | null = null;
 let _cacheEpoch = 0;
 const CATALOG_CACHE_TTL_MS = 60_000; // 60 seconds in-memory per-instance hot cache
-const REDIS_CATALOG_KEY = "cavenhusrt:catalog:published:v2";
+const REDIS_CATALOG_KEY = "cavenhusrt:catalog:published:v3";
 const REDIS_CATALOG_TTL_SEC = 300; // 5 minutes shared cross-instance cache
 
 async function readCatalogFromRedis(): Promise<Product[] | null> {
@@ -147,16 +181,26 @@ async function fetchStoreCatalogUncached(): Promise<Product[]> {
   if (sql) {
     try {
       const queryPromise = sql`
-          WITH size_stock AS (
+          WITH color_size_stock AS (
             SELECT
               v.product_id,
+              COALESCE(NULLIF(TRIM(v.color), ''), 'Default') AS color,
               v.size,
               SUM(GREATEST(0, COALESCE(i.stock_quantity - COALESCE(i.reserved_quantity, 0), v.stock_quantity, 0)))::int AS avail
             FROM public.product_variants v
             LEFT JOIN public.inventory i ON i.variant_id = v.id
-            WHERE v.size = ANY(${[...SIZES]})
+            WHERE v.size IS NOT NULL
+              AND UPPER(v.size) NOT IN ('XS', 'XXL', 'XXS', 'XXXL')
               AND v.is_available IS NOT false
-            GROUP BY v.product_id, v.size
+            GROUP BY v.product_id, COALESCE(NULLIF(TRIM(v.color), ''), 'Default'), v.size
+          ),
+          size_stock AS (
+            SELECT
+              product_id,
+              size,
+              SUM(avail)::int AS avail
+            FROM color_size_stock
+            GROUP BY product_id, size
           ),
           prod_stock AS (
             SELECT
@@ -164,14 +208,31 @@ async function fetchStoreCatalogUncached(): Promise<Product[]> {
               jsonb_object_agg(size, avail) AS live_stock
             FROM size_stock
             GROUP BY product_id
+          ),
+          color_maps AS (
+            SELECT
+              product_id,
+              color,
+              jsonb_object_agg(size, avail) AS size_map
+            FROM color_size_stock
+            GROUP BY product_id, color
+          ),
+          prod_color_stock AS (
+            SELECT
+              product_id,
+              jsonb_object_agg(color, size_map) AS color_stock
+            FROM color_maps
+            GROUP BY product_id
           )
           SELECT
             p.slug, p.name, p.category_slug, p.tags, p.price, p.mrp,
             p.colors, p.stock, p.images, p.description, p.fabric, p.fit,
             p.is_new, p.sold, p.rank,
-            COALESCE(ps.live_stock, p.stock) AS live_stock
+            COALESCE(ps.live_stock, p.stock) AS live_stock,
+            pcs.color_stock AS color_stock
           FROM public.products p
           LEFT JOIN prod_stock ps ON ps.product_id = p.id
+          LEFT JOIN prod_color_stock pcs ON pcs.product_id = p.id
           WHERE p.is_published = true
           ORDER BY p.rank ASC
         `;
@@ -284,13 +345,36 @@ export const getProductBySlugServerFn = createServerFn({ method: "POST" })
                   FROM public.product_variants v
                   LEFT JOIN public.inventory i ON i.variant_id = v.id
                   WHERE v.product_id = p.id
-                    AND v.size = ANY(${[...SIZES]})
+                    AND v.size IS NOT NULL
+                    AND UPPER(v.size) NOT IN ('XS', 'XXL', 'XXS', 'XXXL')
                     AND v.is_available IS NOT false
                   GROUP BY v.size
                 ) sz
               ),
               p.stock
-            ) AS live_stock
+            ) AS live_stock,
+            (
+              SELECT jsonb_object_agg(cm.color, cm.size_map)
+              FROM (
+                SELECT
+                  cs.color,
+                  jsonb_object_agg(cs.size, cs.avail) AS size_map
+                FROM (
+                  SELECT
+                    COALESCE(NULLIF(TRIM(v.color), ''), 'Default') AS color,
+                    v.size,
+                    SUM(GREATEST(0, COALESCE(i.stock_quantity - COALESCE(i.reserved_quantity, 0), v.stock_quantity, 0)))::int AS avail
+                  FROM public.product_variants v
+                  LEFT JOIN public.inventory i ON i.variant_id = v.id
+                  WHERE v.product_id = p.id
+                    AND v.size IS NOT NULL
+                    AND UPPER(v.size) NOT IN ('XS', 'XXL', 'XXS', 'XXXL')
+                    AND v.is_available IS NOT false
+                  GROUP BY COALESCE(NULLIF(TRIM(v.color), ''), 'Default'), v.size
+                ) cs
+                GROUP BY cs.color
+              ) cm
+            ) AS color_stock
           FROM public.products p
           WHERE p.slug = ${data.slug} AND p.is_published = true
           LIMIT 1

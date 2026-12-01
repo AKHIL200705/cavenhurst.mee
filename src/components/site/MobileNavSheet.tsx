@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Heart, Package, ShoppingBag, User } from "lucide-react";
+import { ShoppingBag, User } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Logo } from "./Logo";
 import { COLLECTIONS } from "@/lib/products";
@@ -21,7 +21,6 @@ export default function MobileNavSheet({
   const { user } = useAuth();
   const store = useOptionalStore();
   const count = store?.count ?? 0;
-  const wishlist = store?.wishlist ?? [];
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -84,22 +83,6 @@ export default function MobileNavSheet({
             >
               <User className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{user ? "My Account" : "Sign In"}</span>
-            </Link>
-            <Link
-              to="/account/orders"
-              onClick={() => onOpenChange(false)}
-              className="flex items-center gap-2 rounded-md border border-border/60 bg-background/50 px-3 py-2 text-xs font-semibold text-silver hover:text-foreground"
-            >
-              <Package className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>My Orders</span>
-            </Link>
-            <Link
-              to="/wishlist"
-              onClick={() => onOpenChange(false)}
-              className="flex items-center gap-2 rounded-md border border-border/60 bg-background/50 px-3 py-2 text-xs font-semibold text-silver hover:text-foreground"
-            >
-              <Heart className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Wishlist ({wishlist.length})</span>
             </Link>
             <Link
               to="/cart"

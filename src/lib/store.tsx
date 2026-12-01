@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { getProduct, imageFor, type Size } from "./products";
+import { getProduct, imageFor, isSupportedCatalogSize, type Size } from "./products";
 import { type CouponPricingRule } from "./pricing";
 import { useAuth } from "./auth";
 import {
@@ -191,15 +191,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
   }, [user, sessionToken, ready, syncedUser, coupon]);
 
-  const stockFor = (item: CartItem, sizeOverride?: Size): number => {
+  const stockFor = (item: CartItem, sizeOverride?: Size, colorOverride?: string): number => {
     const targetSize = sizeOverride || item.size;
+    const targetColor = colorOverride || item.color;
+    const p = getProduct(item.slug);
+    if (p?.colorStock?.[targetColor] && targetSize in p.colorStock[targetColor]!) {
+      return Math.max(0, Number(p.colorStock[targetColor]![targetSize]) || 0);
+    }
     if (sizeOverride && item.sizeStock && typeof item.sizeStock[targetSize] === "number") {
       return item.sizeStock[targetSize];
     }
-    if (!sizeOverride && typeof item.maxStock === "number" && item.maxStock >= 0) {
+    if (
+      !sizeOverride &&
+      !colorOverride &&
+      typeof item.maxStock === "number" &&
+      item.maxStock >= 0
+    ) {
       return item.maxStock;
     }
-    const p = getProduct(item.slug);
     return p?.stock?.[targetSize] ?? 10;
   };
 
@@ -254,8 +263,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!targetItem) return false;
     if (targetItem.size === nextSize && targetItem.color === nextColor) return true;
 
-    const max = stockFor(targetItem, nextSize);
-    if (max <= 0) return false;
+    const max = stockFor(targetItem, nextSize, nextColor);
+    if (max <= 0 || !isSupportedCatalogSize(nextSize)) return false;
 
     const p = getProduct(targetItem.slug);
     const updatedImage = p ? imageFor(p, nextColor) : targetItem.image;

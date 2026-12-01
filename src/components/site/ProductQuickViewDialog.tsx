@@ -1,9 +1,10 @@
 import { Link } from "@tanstack/react-router";
-import { SIZES, type Product, type Size } from "@/lib/products";
+import { type Product, type Size } from "@/lib/products";
 import { formatINR } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { ProductSizeSelector } from "./ProductSizeSelector";
 
 export interface ProductQuickViewDialogProps {
   p: Product;
@@ -89,31 +90,13 @@ export default function ProductQuickViewDialog({
             </div>
 
             {/* Size Picker */}
-            <div className="mt-4">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                Size
-              </span>
-              <div className="mt-2 grid grid-cols-4 gap-1.5">
-                {SIZES.map((s) => {
-                  const out = (p.stock[s] ?? 0) <= 0;
-                  return (
-                    <button
-                      type="button"
-                      key={s}
-                      disabled={out}
-                      onClick={() => onQuickSizeChange(s)}
-                      className={cn(
-                        "rounded-md border border-border py-1.5 text-xs font-semibold transition",
-                        quickSize === s && "bg-primary text-primary-foreground",
-                        out && "cursor-not-allowed border-red-500/40 text-red-400/80 line-through",
-                      )}
-                    >
-                      {s}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <ProductSizeSelector
+              product={p}
+              selectedSize={quickSize}
+              selectedColor={color}
+              onSelectSize={onQuickSizeChange}
+              compact
+            />
 
             <div className="mt-auto space-y-2 pt-5">
               {!available || quickStock <= 0 ? (

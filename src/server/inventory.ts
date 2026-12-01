@@ -1,6 +1,6 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
-import { SIZES, isAllowedSize } from "@/lib/products";
+import { isSupportedCatalogSize } from "@/lib/products";
 import { invalidateCatalogCache } from "./catalog";
 import type { Json } from "@/integrations/supabase/types";
 
@@ -122,13 +122,14 @@ export async function syncProductAggregateStock(
       FROM public.product_variants v
       LEFT JOIN public.inventory i ON i.variant_id = v.id
       WHERE v.product_id = ${productId}::uuid
-        AND v.size = ANY(${[...SIZES]})
+        AND v.size IS NOT NULL
+        AND UPPER(v.size) NOT IN ('XS', 'XXL', 'XXS', 'XXXL')
         AND v.is_available IS NOT false
       GROUP BY v.size
     `;
     const agg: Record<string, number> = {};
     for (const r of rows) {
-      if (isAllowedSize(r.size)) {
+      if (isSupportedCatalogSize(r.size)) {
         agg[r.size] = Number(r.total_qty) || 0;
       }
     }
@@ -160,7 +161,7 @@ export async function syncProductAggregateStock(
 
   const agg: Record<string, number> = {};
   for (const v of variants) {
-    if (!isAllowedSize(v.size) || v.is_available === false) continue;
+    if (!isSupportedCatalogSize(v.size) || v.is_available === false) continue;
     const qty = invMap.has(v.id) ? invMap.get(v.id)! : Number(v.stock_quantity) || 0;
     agg[v.size] = (agg[v.size] || 0) + Math.max(0, qty);
   }

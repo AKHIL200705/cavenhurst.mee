@@ -19,7 +19,7 @@ import heroSm from "@/assets/hero-urban-motion-sm.webp";
 import { StoreProvider } from "@/lib/store";
 import { AuthProvider } from "@/lib/auth";
 import { AnnouncementBar, Header } from "@/components/site/Header";
-import { BottomNav, Footer } from "@/components/site/Footer";
+import { BottomNav, Footer, shouldShowStorefrontFooter } from "@/components/site/Footer";
 import { Logo, WingMark } from "@/components/site/Logo";
 import { Button } from "@/components/ui/button";
 import { PageTransition } from "@/components/ui/page-transition";
@@ -428,6 +428,7 @@ function AuthGate() {
   if (path === "/admin" || path.startsWith("/admin/")) {
     return <Outlet />;
   }
+  const showFooter = shouldShowStorefrontFooter(path);
   return (
     <>
       <div
@@ -443,12 +444,12 @@ function AuthGate() {
       <div data-storefront-shell="">
         <AnnouncementBar />
         <Header />
-        <main className="min-h-[60vh]">
+        <main className={showFooter ? "min-h-[60vh]" : "min-h-[60vh] pb-20 lg:pb-0"}>
           <PageTransition transitionKey={path}>
             <Outlet />
           </PageTransition>
         </main>
-        <Footer />
+        {showFooter && <Footer />}
         <BottomNav />
       </div>
     </>

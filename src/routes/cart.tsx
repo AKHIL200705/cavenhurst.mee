@@ -7,10 +7,10 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { toCustomerErrorMessage } from "@/lib/safe-error";
 import {
-  SIZES,
   getProduct,
+  getProductSizes,
   imageFor,
-  isAllowedSize,
+  isAllowedSizeForProduct,
   resolveProductAsset,
   type Size,
 } from "@/lib/products";
@@ -78,10 +78,16 @@ function Cart() {
             if (!itemName) return null;
             const itemPrice = c.price ?? p?.price ?? 0;
             const itemImage = resolveProductAsset(c.image) || (p ? imageFor(p, c.color) : "");
-            const stockMap = c.sizeStock || p?.stock || {};
-            const maxStock = c.maxStock ?? stockMap[c.size] ?? 10;
-            const isLegacyDiscontinuedSize = !isAllowedSize(c.size);
-            const availableSizes = SIZES.filter((s) => (stockMap[s] ?? 1) > 0);
+            const colorStockMap = p?.colorStock?.[c.color];
+            const stockMap: Record<string, number | undefined> =
+              colorStockMap || c.sizeStock || p?.stock || {};
+            const maxStock =
+              colorStockMap && c.size in colorStockMap
+                ? colorStockMap[c.size]!
+                : (c.maxStock ?? stockMap[c.size] ?? 10);
+            const isLegacyDiscontinuedSize = !isAllowedSizeForProduct(c.size, p);
+            const productSizes = getProductSizes(p);
+            const availableSizes = productSizes.filter((s) => (stockMap[s] ?? 1) > 0);
             const availableColors =
               c.availableColors && c.availableColors.length > 0
                 ? c.availableColors

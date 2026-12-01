@@ -1,4 +1,6 @@
+import crypto from "node:crypto";
 import { test, expect } from "@playwright/test";
+import { cleanupE2eUser, closeE2eSql, getE2eSql, signE2eSessionToken } from "./helpers/e2e-db";
 
 test.describe("Mobile Responsiveness, Live PIN Serviceability & Bag Variant Updates", () => {
   test.use({ viewport: { width: 390, height: 844 } });
@@ -153,13 +155,163 @@ test.describe("Mobile Responsiveness, Live PIN Serviceability & Bag Variant Upda
 
       await page.goto("/product/signature-oversized-tee");
       await page.waitForLoadState("networkidle");
-      await page.getByRole("button", { name: /Size guide/i }).click();
-      await expect(page.getByRole("heading", { name: /Size guide/i })).toBeVisible();
+      await expect(page.locator("footer")).toHaveCount(0);
+      await page.getByRole("button", { name: "M", exact: true }).click();
+      await expect(page.getByTestId("garment-measurement-line")).toContainText(
+        "GARMENT: Chest 42in · Length 29in · Shoulder 20in",
+      );
+      await page.getByRole("button", { name: /Size Chart/i }).click();
+      await expect(page.getByRole("heading", { name: /^Size Chart$/i })).toBeVisible();
       const modalOverflow = await page.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
         innerWidth: window.innerWidth,
       }));
       expect(modalOverflow.scrollWidth).toBeLessThanOrEqual(modalOverflow.innerWidth + 1);
+      await page
+        .getByRole("button", { name: /^Close$/i })
+        .first()
+        .click();
+
+      await page.goto("/shop");
+      await page.waitForLoadState("networkidle");
+      await expect(page.locator("footer")).toHaveCount(0);
+
+      await page.goto("/wishlist");
+      await page.waitForLoadState("networkidle");
+      await expect(page.locator("footer")).toHaveCount(0);
+
+      await page.goto("/checkout");
+      await page.waitForLoadState("networkidle");
+      await expect(page.locator("footer")).toHaveCount(0);
+    }
+
+    expect(pageErrors).toEqual([]);
+  });
+});
+
+test.describe("Authenticated Account Redesign & Account-Only Footer Rule", () => {
+  const userId = crypto.randomUUID();
+  const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+  const customerEmail = `e2e-account-${suffix}@cavenhusrt-test.local`;
+  const customerPhone = `94${suffix.slice(-8)}`;
+  const customerName = "Aarav Mehta";
+
+  test.beforeAll(async () => {
+    const sql = getE2eSql();
+    await sql`
+      INSERT INTO auth.users (
+        id, instance_id, aud, role, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data, is_super_admin, created_at, updated_at
+      ) VALUES (
+        ${userId}::uuid,
+        '00000000-0000-0000-0000-000000000000',
+        'authenticated',
+        'authenticated',
+        ${customerEmail},
+        crypt('E2eAccountPass#1', gen_salt('bf')),
+        now(),
+        ${sql.json({ provider: "google", providers: ["google"] })},
+        ${sql.json({ email: customerEmail, full_name: customerName, phone: customerPhone, profile_completed: true })},
+        false,
+        now(),
+        now()
+      )
+    `;
+    await sql`
+      INSERT INTO public.profiles (id, email, full_name, phone, mobile_number, auth_provider, account_status, profile_completed)
+      VALUES (${userId}::uuid, ${customerEmail}, ${customerName}, ${customerPhone}, ${customerPhone}, 'google', 'active', true)
+      ON CONFLICT (id) DO UPDATE SET
+        full_name = EXCLUDED.full_name,
+        phone = EXCLUDED.phone,
+        mobile_number = EXCLUDED.mobile_number,
+        profile_completed = true
+    `;
+    await sql`
+      INSERT INTO public.customers (id, auth_provider_uid, full_name, email, phone, account_status)
+      VALUES (${userId}::uuid, ${userId}, ${customerName}, ${customerEmail}, ${customerPhone}, 'active')
+      ON CONFLICT (id) DO UPDATE SET full_name = EXCLUDED.full_name, phone = EXCLUDED.phone
+    `;
+    await sql`
+      INSERT INTO public.customer_welcome (user_id)
+      VALUES (${userId})
+      ON CONFLICT (user_id) DO NOTHING
+    `;
+  });
+
+  test.afterAll(async () => {
+    const sql = getE2eSql();
+    await cleanupE2eUser(customerEmail);
+    await sql`DELETE FROM public.customer_welcome WHERE user_id = ${userId}`.catch(() => {});
+    await sql`DELETE FROM public.customers WHERE id = ${userId}::uuid`.catch(() => {});
+    await sql`DELETE FROM public.profiles WHERE id = ${userId}::uuid`.catch(() => {});
+    await closeE2eSql();
+  });
+
+  test("displays redesigned Account cards & shows Footer exclusively on /account across mobile, tablet, and desktop", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const token = signE2eSessionToken({
+      sub: userId,
+      email: customerEmail,
+      name: customerName,
+      isAdmin: false,
+    });
+
+    await page.addInitScript(
+      ({ authUser, authToken }) => {
+        localStorage.setItem(
+          "cavenhusrt_google_session",
+          JSON.stringify({ user: authUser, sessionToken: authToken }),
+        );
+      },
+      {
+        authUser: {
+          id: userId,
+          email: customerEmail,
+          phone: customerPhone,
+          user_metadata: {
+            full_name: customerName,
+            name: customerName,
+            phone: customerPhone,
+            mobile_number: customerPhone,
+            profile_completed: true,
+          },
+          app_metadata: { provider: "google" },
+          isAdmin: false,
+        },
+        authToken: token,
+      },
+    );
+
+    const viewports = [
+      { width: 390, height: 844 },
+      { width: 768, height: 1024 },
+      { width: 1440, height: 900 },
+    ];
+
+    for (const vp of viewports) {
+      await page.setViewportSize(vp);
+
+      await page.goto("/shop");
+      await page.waitForLoadState("networkidle");
+      await expect(page.locator("footer")).toHaveCount(0);
+
+      await page.goto("/account");
+      await page.waitForLoadState("networkidle");
+      await expect(page.getByText("Aarav Mehta")).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText(/Aarav's Preferences/i)).toBeVisible();
+      await expect(page.getByRole("button", { name: /My Orders/i }).first()).toBeVisible();
+      await expect(page.getByRole("button", { name: /Wishlist/i }).first()).toBeVisible();
+      await expect(page.getByRole("button", { name: /Coupons/i }).first()).toBeVisible();
+      await expect(page.locator("footer")).toBeVisible();
+
+      const overflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth + 1);
     }
 
     expect(pageErrors).toEqual([]);

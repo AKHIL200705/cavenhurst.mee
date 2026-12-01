@@ -3,7 +3,8 @@ import { Check, Eye, Heart, ShoppingBag } from "lucide-react";
 import { Suspense, lazy, memo, useEffect, useState, type ComponentType } from "react";
 import { useStore } from "@/lib/store";
 import {
-  SIZES,
+  getProductSizeStock,
+  getProductSizes,
   imageFor,
   inStock,
   resolveProductAsset,
@@ -63,10 +64,11 @@ export const ProductCard = memo(function ProductCard({
     }, 50);
     return () => clearTimeout(id);
   }, []);
+  const productSizes = getProductSizes(p);
   const [quickSize, setQuickSize] = useState<Size | null>(
     () =>
-      SIZES.find((s) => (p.stock[s] ?? 0) > 0 && s === "M") ??
-      SIZES.find((s) => (p.stock[s] ?? 0) > 0) ??
+      productSizes.find((s) => getProductSizeStock(p, s, color) > 0 && s === "M") ??
+      productSizes.find((s) => getProductSizeStock(p, s, color) > 0) ??
       null,
   );
 
@@ -88,7 +90,8 @@ export const ProductCard = memo(function ProductCard({
   };
 
   const handleAddToBag = (chosenSize: Size | null, chosenColor: string) => {
-    if (!chosenSize || (p.stock[chosenSize] ?? 0) <= 0) {
+    const avail = chosenSize ? getProductSizeStock(p, chosenSize, chosenColor) : 0;
+    if (!chosenSize || avail <= 0) {
       notifyToast("error", "Out of stock");
       return false;
     }
@@ -103,7 +106,7 @@ export const ProductCard = memo(function ProductCard({
         size: chosenSize,
         color: chosenColor,
         qty: 1,
-        maxStock: p.stock[chosenSize] ?? 0,
+        maxStock: avail,
       })
     ) {
       setJustAdded(true);
@@ -118,13 +121,13 @@ export const ProductCard = memo(function ProductCard({
 
   const quickAdd = () => {
     const fallbackSize =
-      SIZES.find((s) => (p.stock[s] ?? 0) > 0 && s === "M") ??
-      SIZES.find((s) => (p.stock[s] ?? 0) > 0) ??
+      productSizes.find((s) => getProductSizeStock(p, s, color) > 0 && s === "M") ??
+      productSizes.find((s) => getProductSizeStock(p, s, color) > 0) ??
       null;
     handleAddToBag(fallbackSize, color);
   };
 
-  const quickStock = quickSize ? (p.stock[quickSize] ?? 0) : 0;
+  const quickStock = quickSize ? getProductSizeStock(p, quickSize, color) : 0;
 
   return (
     <>
@@ -311,7 +314,14 @@ export const ProductCard = memo(function ProductCard({
             onOpenChange={setQuickViewOpen}
             primarySrc={primarySrc}
             color={color}
-            onColorChange={setColor}
+            onColorChange={(nextColor) => {
+              setColor(nextColor);
+              if (quickSize && getProductSizeStock(p, quickSize, nextColor) <= 0) {
+                const nextAvail =
+                  productSizes.find((s) => getProductSizeStock(p, s, nextColor) > 0) ?? null;
+                setQuickSize(nextAvail);
+              }
+            }}
             quickSize={quickSize}
             onQuickSizeChange={setQuickSize}
             off={off}
@@ -327,7 +337,14 @@ export const ProductCard = memo(function ProductCard({
               onOpenChange={setQuickViewOpen}
               primarySrc={primarySrc}
               color={color}
-              onColorChange={setColor}
+              onColorChange={(nextColor) => {
+                setColor(nextColor);
+                if (quickSize && getProductSizeStock(p, quickSize, nextColor) <= 0) {
+                  const nextAvail =
+                    productSizes.find((s) => getProductSizeStock(p, s, nextColor) > 0) ?? null;
+                  setQuickSize(nextAvail);
+                }
+              }}
               quickSize={quickSize}
               onQuickSizeChange={setQuickSize}
               off={off}

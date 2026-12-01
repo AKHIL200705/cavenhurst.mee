@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
-import { PRODUCTS, SIZES, isAllowedSize } from "@/lib/products";
+import { PRODUCTS, SIZES, isSupportedCatalogSize } from "@/lib/products";
 import { invalidateCatalogCache, invalidateProductReviewsCache } from "./catalog";
 import { refundRazorpayPayment } from "./razorpay";
 import {
@@ -4248,8 +4248,8 @@ export const saveAdminVariantServerFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
     const cleanSize = data.size.trim().toUpperCase();
-    if (!isAllowedSize(cleanSize)) {
-      throw new Error("Only sizes S, M, L, and XL are supported.");
+    if (!isSupportedCatalogSize(cleanSize)) {
+      throw new Error("Please enter a valid available size (e.g. S, M, L, XL or numeric 38-44).");
     }
     const variantPayload = {
       product_id: data.productId,

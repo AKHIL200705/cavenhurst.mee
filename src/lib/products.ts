@@ -116,15 +116,135 @@ export function resolveProductSrcSet(src?: string | null): string | undefined {
 
 export type Color = { name: string; hex: string };
 export const SIZES = ["S", "M", "L", "XL"] as const;
-export type Size = (typeof SIZES)[number];
+export type StandardSize = (typeof SIZES)[number];
+export type Size = StandardSize | (string & {});
 
-export function isAllowedSize(size: string): size is Size {
+export type GarmentMeasurement = {
+  chest?: string;
+  length?: string;
+  shoulder?: string;
+  sleeve?: string;
+};
+
+const DISCONTINUED_SIZES = new Set(["XS", "XXL", "XXS", "XXXL"]);
+
+const DEFAULT_GARMENT_MEASUREMENTS: Record<StandardSize, GarmentMeasurement> = {
+  S: { chest: "40in", length: "28in", shoulder: "19in" },
+  M: { chest: "42in", length: "29in", shoulder: "20in" },
+  L: { chest: "44in", length: "30in", shoulder: "21in" },
+  XL: { chest: "46in", length: "31in", shoulder: "22in" },
+};
+
+export function isAllowedSize(size: string): size is StandardSize {
   return (SIZES as readonly string[]).includes(size);
+}
+
+export function isNumericGarmentSize(size: string): boolean {
+  return /^(2[6-9]|3[0-9]|4[0-9]|5[0-6])$/.test(size.trim());
+}
+
+export function isSupportedCatalogSize(size: string): boolean {
+  const clean = size.trim();
+  if (!clean || DISCONTINUED_SIZES.has(clean.toUpperCase())) return false;
+  return isAllowedSize(clean) || isNumericGarmentSize(clean);
+}
+
+export function getProductSizes(
+  product?: Pick<Product, "sizes" | "stock" | "colorStock"> | null,
+): string[] {
+  if (!product) return [...SIZES];
+  if (Array.isArray(product.sizes) && product.sizes.length > 0) {
+    const filtered = product.sizes.filter((s) => isSupportedCatalogSize(s));
+    if (filtered.length > 0) return filtered;
+  }
+
+  const keys = new Set<string>();
+  if (product.stock) {
+    for (const k of Object.keys(product.stock)) {
+      if (isSupportedCatalogSize(k)) keys.add(k);
+    }
+  }
+  if (product.colorStock) {
+    for (const map of Object.values(product.colorStock)) {
+      for (const k of Object.keys(map || {})) {
+        if (isSupportedCatalogSize(k)) keys.add(k);
+      }
+    }
+  }
+
+  if (keys.size > 0) {
+    const onlyStandard = [...keys].every((k) => isAllowedSize(k)) && SIZES.some((s) => keys.has(s));
+    if (onlyStandard) {
+      return [...SIZES];
+    }
+    return [...keys].sort((a, b) => {
+      const ai = (SIZES as readonly string[]).indexOf(a);
+      const bi = (SIZES as readonly string[]).indexOf(b);
+      if (ai !== -1 && bi !== -1) return ai - bi;
+      if (ai !== -1) return -1;
+      if (bi !== -1) return 1;
+      const an = Number(a);
+      const bn = Number(b);
+      if (!Number.isNaN(an) && !Number.isNaN(bn)) return an - bn;
+      return a.localeCompare(b);
+    });
+  }
+
+  return [...SIZES];
+}
+
+export function isAllowedSizeForProduct(
+  size: string,
+  product?: Pick<Product, "sizes" | "stock" | "colorStock"> | null,
+): boolean {
+  const clean = size.trim();
+  if (!clean || DISCONTINUED_SIZES.has(clean.toUpperCase())) return false;
+  if (product) {
+    return getProductSizes(product).includes(clean);
+  }
+  return isSupportedCatalogSize(clean);
+}
+
+export function getProductSizeStock(
+  product: Pick<Product, "stock" | "colorStock">,
+  size: string,
+  color?: string,
+): number {
+  if (color && product.colorStock?.[color]) {
+    const byColor = product.colorStock[color]!;
+    if (size in byColor) {
+      return Math.max(0, Number(byColor[size]) || 0);
+    }
+  }
+  return Math.max(0, Number(product.stock?.[size]) || 0);
+}
+
+export function getProductMeasurement(
+  product: Pick<Product, "measurements" | "sizes" | "stock" | "colorStock">,
+  size: string,
+): GarmentMeasurement | null {
+  if (product.measurements?.[size]) {
+    return product.measurements[size]!;
+  }
+  if (isAllowedSize(size)) {
+    return DEFAULT_GARMENT_MEASUREMENTS[size];
+  }
+  return null;
+}
+
+export function formatMeasurementSummary(measurement: GarmentMeasurement | null): string | null {
+  if (!measurement) return null;
+  const parts: string[] = [];
+  if (measurement.chest) parts.push(`Chest ${measurement.chest}`);
+  if (measurement.length) parts.push(`Length ${measurement.length}`);
+  if (measurement.shoulder) parts.push(`Shoulder ${measurement.shoulder}`);
+  if (measurement.sleeve) parts.push(`Sleeve ${measurement.sleeve}`);
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 export function validateAllowedOrderSizes(items: ReadonlyArray<{ size: string }>): void {
   for (const item of items) {
-    if (!isAllowedSize(item.size)) {
+    if (!isAllowedSizeForProduct(item.size)) {
       throw new Error(`Size "${item.size}" is no longer available. Please choose S, M, L, or XL.`);
     }
   }
@@ -136,11 +256,19 @@ export type Product = {
   category: "t-shirts" | "hoodies";
   tags: ("oversized" | "essentials" | "graphic" | "fan-edition")[];
   /** photo per colour name */
-  colorImages?: Record<string, string>;
+  colorImages?: Record<string, string> | undefined;
   price: number;
   mrp: number;
   colors: Color[];
-  stock: Partial<Record<Size, number>>;
+  /** Configured ordered sizes for this product (e.g. ["S","M","L","XL"] or ["38","40","42","44"]) */
+  sizes?: string[] | undefined;
+  stock: Record<string, number | undefined>;
+  /** Optional variant stock broken down per colour -> size */
+  colorStock?: Record<string, Record<string, number>> | undefined;
+  /** Real garment measurements per size when available */
+  measurements?: Record<string, GarmentMeasurement> | undefined;
+  /** Optional genuine standard-sizing equivalent map (shown only when configured) */
+  standardSizingMap?: Record<string, string> | undefined;
   images: string[];
   description: string;
   fabric: string;

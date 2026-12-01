@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
+import { isSupportedCatalogSize } from "@/lib/products";
 import { getAuthenticatedCustomerId, resolveIsActiveAdmin } from "./auth-helpers";
 import {
   cancelAuthenticatedCustomerOrder,
@@ -367,6 +368,16 @@ export interface CustomerProfileData {
   mobileNumber: string | null;
   avatarUrl: string | null;
   profileCompleted: boolean;
+  sizePreference?: string | null;
+}
+
+export interface CustomerCouponOffer {
+  code: string;
+  discountType: string;
+  discountValue: number;
+  minOrderValue: number | null;
+  maxDiscount: number | null;
+  expiresAt: string | null;
 }
 
 /**
@@ -685,6 +696,30 @@ export const getCustomerProfileServerFn = createServerFn({ method: "POST" })
           profile = p;
         }
 
+        let sizePreference: string | null = null;
+        try {
+          const customerUuidLookup =
+            auth.customerUuid &&
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+              auth.customerUuid,
+            )
+              ? auth.customerUuid
+              : null;
+          const [metaRow] = await sql<{ size_pref: string | null }[]>`
+            SELECT metadata->>'size_preference' AS size_pref
+            FROM public.customers c
+            WHERE (${customerUuidLookup ? sql`c.id = ${customerUuidLookup}::uuid` : sql`false`}
+               OR c.auth_provider_uid = ${auth.id}
+               OR (${cleanEmail ? sql`lower(c.email) = ${cleanEmail}` : sql`false`}))
+            LIMIT 1
+          `;
+          if (metaRow?.size_pref && isSupportedCatalogSize(metaRow.size_pref)) {
+            sizePreference = metaRow.size_pref.trim();
+          }
+        } catch {
+          /* non-fatal metadata read */
+        }
+
         if (profile) {
           const fn = (profile["full_name"] as string | null) ?? null;
           const mob =
@@ -705,6 +740,7 @@ export const getCustomerProfileServerFn = createServerFn({ method: "POST" })
             mobileNumber: cleanMob,
             avatarUrl: (profile["avatar_url"] as string | null) ?? null,
             profileCompleted: isDone,
+            sizePreference,
           };
         }
 
@@ -715,7 +751,7 @@ export const getCustomerProfileServerFn = createServerFn({ method: "POST" })
             : null;
 
         const [cust] = await sql`
-          SELECT c.id, c.full_name, c.email, c.phone, c.profile_image
+          SELECT c.id, c.full_name, c.email, c.phone, c.profile_image, c.metadata
           FROM public.customers c
           WHERE (${customerUuid ? sql`c.id = ${customerUuid}::uuid` : sql`false`}
              OR c.auth_provider_uid = ${auth.id}
@@ -729,6 +765,15 @@ export const getCustomerProfileServerFn = createServerFn({ method: "POST" })
           const isDone = Boolean(
             cfn && cfn.length >= 2 && cfn !== "Customer" && cleanCmob && cleanCmob.length === 10,
           );
+          const custMeta =
+            cust["metadata"] && typeof cust["metadata"] === "object"
+              ? (cust["metadata"] as Record<string, unknown>)
+              : null;
+          const metaSizePref =
+            typeof custMeta?.["size_preference"] === "string" &&
+            isSupportedCatalogSize(custMeta["size_preference"])
+              ? custMeta["size_preference"].trim()
+              : sizePreference;
 
           return {
             id: cust["id"] as string,
@@ -738,6 +783,7 @@ export const getCustomerProfileServerFn = createServerFn({ method: "POST" })
             mobileNumber: cleanCmob,
             avatarUrl: (cust["profile_image"] as string | null) ?? null,
             profileCompleted: isDone,
+            sizePreference: metaSizePref ?? null,
           };
         }
       } catch (dbErr) {
@@ -767,6 +813,7 @@ export const updateCustomerProfileServerFn = createServerFn({ method: "POST" })
       email?: string | undefined;
       phone?: string | undefined;
       mobileNumber?: string | undefined;
+      sizePreference?: string | null | undefined;
     }) => params,
   )
   .handler(async ({ data }) => {
@@ -783,6 +830,15 @@ export const updateCustomerProfileServerFn = createServerFn({ method: "POST" })
     const cleanName = data.fullName?.trim() || null;
     const rawPhone = data.mobileNumber || data.phone;
     const cleanPhone = rawPhone ? rawPhone.replace(/\D/g, "").slice(-10) : null;
+    const hasSizePrefUpdate = data.sizePreference !== undefined;
+    const cleanSizePreference =
+      typeof data.sizePreference === "string" && data.sizePreference.trim()
+        ? data.sizePreference.trim()
+        : null;
+
+    if (cleanSizePreference && !isSupportedCatalogSize(cleanSizePreference)) {
+      throw new Error("Please select a valid size preference.");
+    }
 
     if (cleanPhone && !/^[6-9]\d{9}$/.test(cleanPhone)) {
       throw new Error(
@@ -868,6 +924,12 @@ export const updateCustomerProfileServerFn = createServerFn({ method: "POST" })
           email = COALESCE(${cleanEmail}, email),
           full_name = COALESCE(${cleanName}, full_name),
           phone = COALESCE(${cleanPhone}, phone),
+          metadata = CASE
+            WHEN ${hasSizePrefUpdate} THEN (
+              CASE WHEN pg_catalog.jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END
+            ) || ${sql.json({ size_preference: cleanSizePreference })}
+            ELSE metadata
+          END,
           updated_at = now()
         WHERE (${customerUuid ? sql`id = ${customerUuid}::uuid` : sql`false`}
            OR auth_provider_uid = ${auth.id}
@@ -1066,4 +1128,67 @@ export const subscribeNewsletterServerFn = createServerFn({ method: "POST" })
       throw new Error("Couldn't subscribe right now. Please try again.");
     }
     return { success: true };
+  });
+
+/**
+ * Server Function: Read active customer promotional coupon codes from public.coupons.
+ */
+export const getActiveCustomerCouponsServerFn = createServerFn({ method: "POST" })
+  .validator((params?: { authToken?: string | undefined }) => params || {})
+  .handler(async ({ data }): Promise<CustomerCouponOffer[]> => {
+    const auth = await getAuthenticatedCustomerId(data?.authToken);
+    if (!auth) return [];
+
+    const mapCoupon = (row: Record<string, unknown>): CustomerCouponOffer => ({
+      code: String(row["code"] || "").toUpperCase(),
+      discountType: String(row["discount_type"] || "percentage"),
+      discountValue: Number(row["discount_value"]) || 0,
+      minOrderValue:
+        row["min_order_value"] !== null && row["min_order_value"] !== undefined
+          ? Number(row["min_order_value"])
+          : null,
+      maxDiscount:
+        row["max_discount"] !== null && row["max_discount"] !== undefined
+          ? Number(row["max_discount"])
+          : null,
+      expiresAt: typeof row["expires_at"] === "string" ? row["expires_at"] : null,
+    });
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const rows = await sql<Record<string, unknown>[]>`
+          SELECT code, discount_type, discount_value, min_order_value, max_discount, expires_at
+          FROM public.coupons
+          WHERE is_active = true
+            AND (expires_at IS NULL OR expires_at > now())
+          ORDER BY created_at DESC
+        `;
+        return Array.from(rows || [])
+          .map(mapCoupon)
+          .filter((c) => Boolean(c.code));
+      } catch (dbErr) {
+        console.warn("[getActiveCustomerCouponsServerFn] Direct DB fallback note:", dbErr);
+      }
+    }
+
+    try {
+      const { data: rows, error } = await supabaseAdmin
+        .from("coupons")
+        .select("code, discount_type, discount_value, min_order_value, max_discount, expires_at")
+        .eq("is_active", true);
+
+      if (error || !rows) return [];
+      const nowMs = Date.now();
+      return rows
+        .map((r) => mapCoupon(r as unknown as Record<string, unknown>))
+        .filter((c) => {
+          if (!c.code) return false;
+          if (!c.expiresAt) return true;
+          const exp = new Date(c.expiresAt).getTime();
+          return Number.isNaN(exp) || exp > nowMs;
+        });
+    } catch {
+      return [];
+    }
   });

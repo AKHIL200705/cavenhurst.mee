@@ -10,12 +10,13 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { ProductCard } from "@/components/site/ProductCard";
 import { ProductImageGallery } from "@/components/site/ProductImageGallery";
+import { ProductSizeSelector } from "@/components/site/ProductSizeSelector";
 import {
-  SIZES,
   getProductGalleryImages,
+  getProductSizeStock,
+  getProductSizes,
   imageFor,
   inStock,
   resolveProductAsset,
@@ -157,8 +158,9 @@ function ProductPageContent({
   }, []);
 
   const off = discountPercent(p.price, p.mrp);
-  const stock = size ? (p.stock[size] ?? 0) : 0;
-  const allOut = SIZES.every((s) => (p.stock[s] ?? 0) <= 0);
+  const productSizes = getProductSizes(p);
+  const stock = size ? getProductSizeStock(p, size, color) : 0;
+  const allOut = productSizes.every((s) => getProductSizeStock(p, s, color) <= 0);
   const isSelectedOut = allOut || (Boolean(size) && stock <= 0);
   const galleryImages = getProductGalleryImages(p, color);
   const main = galleryImages[0] || imageFor(p, color);
@@ -357,6 +359,15 @@ function ProductPageContent({
                   aria-label={c.name}
                   onClick={() => {
                     setColor(c.name);
+                    if (size) {
+                      const nextColorStock = getProductSizeStock(p, size, c.name);
+                      if (nextColorStock <= 0) {
+                        setSize(null);
+                        setQty(1);
+                      } else if (qty > nextColorStock) {
+                        setQty(nextColorStock);
+                      }
+                    }
                   }}
                   className={cn(
                     "h-9 w-9 rounded-full border border-border",
@@ -368,87 +379,28 @@ function ProductPageContent({
             </div>
           </div>
 
-          <div className="mt-6">
-            <div className="flex items-center justify-between text-xs uppercase font-bold tracking-wider">
-              <span>
-                Size{size && <span className="text-foreground font-extrabold">: {size}</span>}
-              </span>
-              <Dialog>
-                <DialogTrigger className="underline text-silver hover:text-foreground">
-                  Size guide
-                </DialogTrigger>
-                <DialogContent className="w-[calc(100vw-2rem)] max-w-md bg-background">
-                  <DialogTitle className="font-heading text-2xl font-bold uppercase tracking-tight">
-                    Size guide (inches)
-                  </DialogTitle>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead>
-                        <tr className="text-left text-silver">
-                          <th className="py-2">Size</th>
-                          <th>Chest</th>
-                          <th>Length</th>
-                          <th>Shoulder</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {SIZES.map((s, i) => (
-                          <tr key={s} className="border-t border-border">
-                            <td className="py-2">{s}</td>
-                            <td>{40 + i * 2}</td>
-                            <td>{28 + i}</td>
-                            <td>{19 + i}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </DialogContent>
-              </Dialog>
-            </div>
-            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {SIZES.map((s) => {
-                const out = (p.stock[s] ?? 0) <= 0;
-                return (
-                  <button
-                    key={s}
-                    type="button"
-                    disabled={out}
-                    aria-pressed={size === s}
-                    aria-label={out ? `Size ${s} out of stock` : undefined}
-                    title={out ? `${s} — Out of stock` : `Select size ${s}`}
-                    onClick={() => {
-                      setSize(s);
-                      setQty(1);
-                    }}
-                    className={cn(
-                      "rounded-md border border-border py-2.5 text-sm transition-all duration-150",
-                      size === s &&
-                        "border-foreground bg-primary font-bold text-primary-foreground shadow-sm",
-                      !out && size !== s && "hover:border-silver/70 hover:bg-card",
-                      out &&
-                        "cursor-not-allowed border-red-500/50 bg-red-500/10 text-red-400 line-through opacity-80",
-                    )}
-                  >
-                    {s}
-                  </button>
-                );
-              })}
-            </div>
-            {allOut && (
-              <p className="mt-2 inline-flex items-center rounded border border-red-500/75 bg-red-500/15 px-2.5 py-0.5 text-xs font-semibold text-red-400">
-                Out of Stock
-              </p>
-            )}
-            {size && stock > 0 && stock <= 5 && (
-              <p className="mt-2 text-xs text-silver">
-                Only {stock} left in {size}
-              </p>
-            )}
-            {size && stock > 5 && (
-              <p className="mt-2 text-xs text-muted-foreground">In stock — Ready to ship</p>
-            )}
-          </div>
+          <ProductSizeSelector
+            product={p}
+            selectedSize={size}
+            selectedColor={color}
+            onSelectSize={(nextSize) => {
+              setSize(nextSize);
+              setQty(1);
+            }}
+          />
+          {allOut && (
+            <p className="mt-2 inline-flex items-center rounded border border-red-500/75 bg-red-500/15 px-2.5 py-0.5 text-xs font-semibold text-red-400">
+              Out of Stock
+            </p>
+          )}
+          {size && stock > 0 && stock <= 5 && (
+            <p className="mt-2 text-xs text-silver">
+              Only {stock} left in {size}
+            </p>
+          )}
+          {size && stock > 5 && (
+            <p className="mt-2 text-xs text-muted-foreground">In stock — Ready to ship</p>
+          )}
 
           <div className="mt-6 flex items-center gap-3">
             <div className="flex items-center rounded-md border border-border">
