@@ -25,6 +25,7 @@ import {
 import { discountPercent, formatINR } from "@/lib/pricing";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
+import { toCustomerErrorMessage } from "@/lib/safe-error";
 import { breadcrumbJsonLd, buildSeoHead, productJsonLd } from "@/lib/seo";
 import {
   getProductBySlugServerFn,
@@ -135,7 +136,10 @@ function ProductPageContent({
   const [pinMsg, setPinMsg] = useState("");
   const [checkingPin, setCheckingPin] = useState(false);
   const [showReviewForm, setShowReviewForm] = useState(false);
-  const [reviewName, setReviewName] = useState(user?.user_metadata?.full_name || "");
+  const [reviewNameInput, setReviewNameInput] = useState<string | null>(null);
+  const reviewName =
+    reviewNameInput ?? (user?.user_metadata?.full_name || user?.user_metadata?.name || "").trim();
+  const setReviewName = (val: string) => setReviewNameInput(val);
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewTitle, setReviewTitle] = useState("");
   const [reviewText, setReviewText] = useState("");
@@ -143,6 +147,7 @@ function ProductPageContent({
 
   const [addedToBag, setAddedToBag] = useState(false);
   const [buyingNow, setBuyingNow] = useState(false);
+  const [wishPopping, setWishPopping] = useState(false);
   const addedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -185,7 +190,7 @@ function ProductPageContent({
       setReviewTitle("");
       setShowReviewForm(false);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to submit review");
+      toast.error(toCustomerErrorMessage(err, "generic", "Failed to submit review"));
     } finally {
       setSubmittingReview(false);
     }
@@ -266,11 +271,19 @@ function ProductPageContent({
       if (!res.serviceable) {
         if (res.providerStatus === "pending_credentials") {
           setPinMsg(
-            `PIN ${pin} format valid — live Shiprocket courier serviceability check is pending merchant credentials.`,
+            `PIN ${pin} format valid — live courier serviceability check is pending merchant credentials.`,
           );
           return;
         }
-        setPinMsg(res.message || `Delivery currently unavailable for PIN ${pin}.`);
+        setPinMsg(
+          res.message
+            ? toCustomerErrorMessage(
+                res.message,
+                "shipping",
+                `Delivery currently unavailable for PIN ${pin}.`,
+              )
+            : `Delivery currently unavailable for PIN ${pin}.`,
+        );
         return;
       }
       const etaDays = res.estimatedDays || 5;
@@ -282,7 +295,7 @@ function ProductPageContent({
         `Delivery to ${pin}${courier} in ~${etaDays} business days (est. ${d.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}). ${codInfo}`,
       );
     } catch (err) {
-      setPinMsg(err instanceof Error ? err.message : "Could not check delivery availability.");
+      setPinMsg(toCustomerErrorMessage(err, "shipping", "Could not check delivery availability."));
     } finally {
       setCheckingPin(false);
     }
@@ -457,9 +470,11 @@ function ProductPageContent({
             </div>
             <button
               type="button"
-              onClick={() =>
-                toast(toggleWish(p.slug) ? "Saved to wishlist" : "Removed from wishlist")
-              }
+              onClick={() => {
+                setWishPopping(true);
+                toast(toggleWish(p.slug) ? "Saved to wishlist" : "Removed from wishlist");
+                setTimeout(() => setWishPopping(false), 380);
+              }}
               className="rounded-md border border-border p-3 transition-transform duration-150 hover:border-foreground/50 active:scale-95"
               aria-label="Wishlist"
               aria-pressed={wishlist.includes(p.slug)}
@@ -467,6 +482,7 @@ function ProductPageContent({
               <Heart
                 className={cn(
                   "h-5 w-5 transition-colors",
+                  wishPopping && "heart-pop",
                   wishlist.includes(p.slug)
                     ? "fill-foreground text-foreground"
                     : "text-muted-foreground",

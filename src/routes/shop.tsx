@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { CollectionView } from "@/components/site/CollectionView";
 import type { Product } from "@/lib/products";
 import { breadcrumbJsonLd, buildSeoHead, collectionJsonLd } from "@/lib/seo";
@@ -9,12 +9,12 @@ const SHOP_DESCRIPTION =
   "Shop all CAVENHUSRT heavyweight oversized t-shirts, brushed fleece hoodies, graphic tees, and fan edition essentials in India.";
 
 export const Route = createFileRoute("/shop")({
-  loader: async (): Promise<{ products: Product[] }> => {
+  loader: async (): Promise<{ products: Product[]; error: boolean }> => {
     try {
       const catalog = await getStoreCatalogServerFn();
-      return { products: catalog || [] };
+      return { products: catalog || [], error: false };
     } catch {
-      return { products: [] };
+      return { products: [], error: true };
     }
   },
   head: ({ loaderData }) =>
@@ -40,12 +40,15 @@ export const Route = createFileRoute("/shop")({
 });
 
 function ShopPage() {
-  const { products } = Route.useLoaderData();
+  const router = useRouter();
+  const { products, error } = Route.useLoaderData();
   return (
     <CollectionView
       title="Shop All"
       tagline="Premium apparel for everyday movement."
       products={products}
+      loadError={error}
+      onRetry={() => void router.invalidate()}
     />
   );
 }

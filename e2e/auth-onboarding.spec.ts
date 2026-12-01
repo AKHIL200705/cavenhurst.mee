@@ -26,9 +26,11 @@ test.describe("Customer Registration, OTP Verification, Welcome & Profile Comple
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    // 1. Open /login and switch to SIGNUP
+    // 1. Open /login, wait for client hydration, and switch to SIGNUP
     await page.goto("/login");
+    await page.waitForLoadState("networkidle");
     await page.getByRole("button", { name: "SIGNUP", exact: true }).click();
+    await expect(page.getByPlaceholder("Full Legal Name")).toBeVisible({ timeout: 15_000 });
 
     await page.getByPlaceholder("Full Legal Name").fill(testName);
     await page.getByPlaceholder("10-Digit Mobile Number").fill(testPhone);

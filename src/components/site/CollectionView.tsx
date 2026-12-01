@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Slider } from "@/components/ui/slider";
 import { EmptyState } from "@/components/ui/empty-state";
+import { ErrorState } from "@/components/ui/error-state";
 import { SIZES, inStock, type Product } from "@/lib/products";
 import { formatINR } from "@/lib/pricing";
 import { ProductCard } from "./ProductCard";
@@ -25,11 +26,15 @@ export function CollectionView({
   tagline,
   products,
   current,
+  loadError = false,
+  onRetry,
 }: {
   title: string;
   tagline: string;
   products: Product[];
   current?: string;
+  loadError?: boolean;
+  onRetry?: () => void;
 }) {
   const [sort, setSort] = useState<SortKey>("newest");
   const [view, setView] = useState<"grid" | "list">("grid");
@@ -257,7 +262,14 @@ export function CollectionView({
           ))}
         </div>
 
-        {products.length === 0 ? (
+        {loadError ? (
+          <ErrorState
+            title="Unable to load collection"
+            description="We could not retrieve pieces for this collection right now. Please try again."
+            {...(onRetry ? { onRetry } : {})}
+            className="my-10"
+          />
+        ) : products.length === 0 ? (
           <EmptyState
             icon={PackageSearch}
             title="No Products Available"

@@ -1328,11 +1328,13 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
           action: "create_razorpay_order",
           targetId: orderNumber,
           actorEmail: customer.email.trim(),
-          error: rzpRes.error || "Razorpay initialization failed",
+          error: rzpRes.error || "Payment initialization failed",
           context: { orderId, totalPaise, checkoutMode },
         });
         await rollbackOnlineInit();
-        throw new Error(rzpRes.error || "Failed to initialize payment gateway checkout.");
+        throw new Error(
+          "Secure online payment is temporarily unavailable. Please try again or choose Cash on Delivery.",
+        );
       }
 
       // Record Razorpay order ID & initial pending payment ledger
@@ -1495,29 +1497,39 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
     }) => input,
   )
   .handler(async ({ data }) => {
-    // 1. Derive verified user from session
+    // 1. Derive verified user from session (always require authenticated owner)
     const authUser =
       (await getAuthenticatedCustomerId(data.authToken)) || (await getServerSessionUser());
     const verifiedUserId = authUser ? authUser.id : null;
+    const verifiedUserEmail = authUser?.email?.toLowerCase().trim() || null;
+    if (!verifiedUserId) {
+      throw new Error("Please sign in to complete payment verification.");
+    }
     const sql = getDb();
 
     let ownerCheckUserId: string | null = null;
+    let ownerCheckEmail: string | null = null;
     if (sql) {
-      const [row] = await sql<{ user_id: string | null }[]>`
-        SELECT user_id FROM public.orders WHERE id = ${data.orderId}::uuid LIMIT 1
+      const [row] = await sql<{ user_id: string | null; customer_email: string | null }[]>`
+        SELECT user_id, customer_email FROM public.orders WHERE id = ${data.orderId}::uuid LIMIT 1
       `.catch(() => []);
       ownerCheckUserId = row?.user_id || null;
+      ownerCheckEmail = row?.customer_email?.toLowerCase().trim() || null;
     } else {
       const { data: ownerCheckOrder } = await supabaseAdmin
         .from("orders")
-        .select("user_id")
+        .select("user_id, customer_email")
         .eq("id", data.orderId)
         .maybeSingle();
       ownerCheckUserId = ownerCheckOrder?.user_id || null;
+      ownerCheckEmail = ownerCheckOrder?.customer_email?.toLowerCase().trim() || null;
     }
 
-    if (ownerCheckUserId && (!verifiedUserId || ownerCheckUserId !== verifiedUserId)) {
+    if (ownerCheckUserId && ownerCheckUserId !== verifiedUserId) {
       throw new Error("Unauthorized: This order belongs to another account.");
+    }
+    if (!ownerCheckUserId && (!verifiedUserEmail || ownerCheckEmail !== verifiedUserEmail)) {
+      throw new Error("Unauthorized: Unable to verify order ownership.");
     }
 
     // 2. Verify Razorpay cryptographic signature, amount, currency, and mark order paid
@@ -1674,11 +1686,16 @@ export const abandonPendingOnlineOrderServerFn = createServerFn({ method: "POST"
     if (!data.orderId) return { released: false };
     const authUser =
       (await getAuthenticatedCustomerId(data.authToken)) || (await getServerSessionUser());
+    if (!authUser) {
+      throw new Error("Please sign in to manage this order.");
+    }
+    const callerEmail = authUser.email?.toLowerCase().trim() || null;
     const sql = getDb();
 
     type AbandonOrderRow = {
       id: string;
       user_id: string | null;
+      customer_email: string | null;
       status: string;
       payment_method: string | null;
       payment_status: string | null;
@@ -1687,7 +1704,7 @@ export const abandonPendingOnlineOrderServerFn = createServerFn({ method: "POST"
     let order: AbandonOrderRow | null = null;
     if (sql) {
       const [row] = await sql<AbandonOrderRow[]>`
-        SELECT id, user_id, status, payment_method, payment_status, razorpay_order_id
+        SELECT id, user_id, customer_email, status, payment_method, payment_status, razorpay_order_id
         FROM public.orders
         WHERE id = ${data.orderId}::uuid
         LIMIT 1
@@ -1696,22 +1713,30 @@ export const abandonPendingOnlineOrderServerFn = createServerFn({ method: "POST"
     } else {
       const { data: restOrder } = await supabaseAdmin
         .from("orders")
-        .select("id, user_id, status, payment_method, payment_status, razorpay_order_id")
+        .select(
+          "id, user_id, customer_email, status, payment_method, payment_status, razorpay_order_id",
+        )
         .eq("id", data.orderId)
         .maybeSingle();
       order = restOrder;
     }
 
     if (!order) return { released: false };
-    if (order.user_id && (!authUser || authUser.id !== order.user_id)) {
+    if (order.user_id && authUser.id !== order.user_id) {
       throw new Error("Unauthorized: This order belongs to another account.");
+    }
+    if (
+      !order.user_id &&
+      (!callerEmail || order.customer_email?.toLowerCase().trim() !== callerEmail)
+    ) {
+      throw new Error("Unauthorized: Unable to verify order ownership.");
     }
     if (
       data.razorpayOrderId &&
       order.razorpay_order_id &&
       order.razorpay_order_id !== data.razorpayOrderId
     ) {
-      throw new Error("Razorpay order reference mismatch.");
+      throw new Error("Payment reference mismatch.");
     }
     if (
       order.status !== "pending_payment" ||
@@ -1807,11 +1832,58 @@ export const abandonPendingOnlineOrderServerFn = createServerFn({ method: "POST"
 
 /**
  * Server Function: Track Order by Order Number or AWB
+ * Authenticated: verifies session and customer ownership (or admin role) to protect order PII.
  */
 export const trackOrderServerFn = createServerFn({ method: "POST" })
-  .validator((data: { query: string }) => data)
+  .validator((data: { query: string; authToken?: string | undefined }) => data)
   .handler(async ({ data }) => {
-    return await trackShiprocketShipment(data.query);
+    const authUser =
+      (await getAuthenticatedCustomerId(data.authToken)) || (await getServerSessionUser());
+    if (!authUser) {
+      throw new Error("Please sign in to view order and shipment tracking details.");
+    }
+    const cleanQuery = (data.query || "").trim();
+    if (!cleanQuery) {
+      throw new Error("Please enter a valid order number or tracking reference.");
+    }
+
+    const isAdmin = await resolveIsActiveAdmin(authUser.id, authUser.email);
+    if (!isAdmin) {
+      const sql = getDb();
+      let owned = false;
+      if (sql) {
+        const rows = await sql<{ id: string }[]>`
+          SELECT id FROM public.orders
+          WHERE (upper(order_number) = upper(${cleanQuery}) OR awb_number = ${cleanQuery} OR awb_code = ${cleanQuery})
+            AND (user_id = ${authUser.id}::uuid ${authUser.email ? sql`OR lower(customer_email) = lower(${authUser.email})` : sql``})
+          LIMIT 1
+        `.catch(() => []);
+        owned = Boolean(rows[0]);
+      } else {
+        const { data: match } = await supabaseAdmin
+          .from("orders")
+          .select("id, user_id, customer_email")
+          .eq("order_number", cleanQuery)
+          .maybeSingle();
+        owned = Boolean(
+          match &&
+          (match.user_id === authUser.id ||
+            (authUser.email &&
+              match.customer_email?.toLowerCase().trim() === authUser.email.toLowerCase().trim())),
+        );
+      }
+      if (!owned) {
+        return {
+          found: false,
+          providerStatus: "connected" as const,
+          message: "No matching order found under your account.",
+          events: [],
+          history: [],
+        };
+      }
+    }
+
+    return await trackShiprocketShipment(cleanQuery);
   });
 
 /**

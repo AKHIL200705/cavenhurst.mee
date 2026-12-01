@@ -20,6 +20,7 @@ import { StoreProvider } from "@/lib/store";
 import { AuthProvider } from "@/lib/auth";
 import { AnnouncementBar, Header } from "@/components/site/Header";
 import { BottomNav, Footer } from "@/components/site/Footer";
+import { Logo, WingMark } from "@/components/site/Logo";
 import { Button } from "@/components/ui/button";
 import { PageTransition } from "@/components/ui/page-transition";
 import {
@@ -52,19 +53,32 @@ export function resetWelcomeShown() {
 
 function NotFoundComponent() {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
-      <div className="max-w-md text-center">
-        <h1 className="text-7xl font-bold text-foreground">404</h1>
-        <h2 className="mt-4 text-xl font-semibold text-foreground">Page not found</h2>
-        <p className="mt-2 text-sm text-muted-foreground">
-          The page you're looking for doesn't exist or has been moved.
+    <div className="flex min-h-screen items-center justify-center bg-background px-4 py-16">
+      <div className="max-w-md rounded-2xl border border-border bg-card/70 p-8 text-center shadow-card">
+        <div className="mb-4 flex justify-center">
+          <WingMark className="h-8 w-auto opacity-85" />
+        </div>
+        <p className="font-mono text-xs font-bold uppercase tracking-[0.22em] text-silver">
+          Error 404
         </p>
-        <div className="mt-6">
+        <h1 className="mt-2 font-heading text-4xl font-bold uppercase tracking-tight text-foreground sm:text-5xl">
+          Page Not Found
+        </h1>
+        <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+          The page you&apos;re looking for may have moved or is no longer available.
+        </p>
+        <div className="mt-7 flex flex-wrap justify-center gap-3">
+          <Link
+            to="/shop"
+            className="store-motion inline-flex items-center justify-center rounded-md bg-primary px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-primary-foreground hover:bg-primary/90"
+          >
+            Explore Collection
+          </Link>
           <Link
             to="/"
-            className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+            className="store-motion inline-flex items-center justify-center rounded-md border border-border bg-background/60 px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-foreground hover:bg-secondary"
           >
-            Go home
+            Home
           </Link>
         </div>
       </div>
@@ -77,30 +91,38 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
-      <div className="max-w-md text-center">
-        <h1 className="text-xl font-semibold tracking-tight text-foreground">
-          This page didn't load
+    <div className="flex min-h-screen items-center justify-center bg-background px-4 py-16">
+      <div
+        role="alert"
+        className="max-w-md rounded-2xl border border-border bg-card/70 p-8 text-center shadow-card"
+      >
+        <div className="mb-4 flex justify-center">
+          <WingMark className="h-8 w-auto opacity-85" />
+        </div>
+        <h1 className="font-heading text-2xl font-bold uppercase tracking-tight text-foreground">
+          Unable to Load Page
         </h1>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Something went wrong on our end. You can try refreshing or head back home.
+        <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+          We&apos;re experiencing a temporary issue loading this view. Please try again or return to
+          the storefront.
         </p>
-        <div className="mt-6 flex flex-wrap justify-center gap-2">
+        <div className="mt-7 flex flex-wrap justify-center gap-3">
           <button
+            type="button"
             onClick={() => {
               router.invalidate();
               reset();
             }}
-            className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+            className="store-motion inline-flex items-center justify-center rounded-md bg-primary px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-primary-foreground hover:bg-primary/90"
           >
-            Try again
+            Try Again
           </button>
-          <a
-            href="/"
-            className="inline-flex items-center justify-center rounded-md border border-input bg-background px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent"
+          <Link
+            to="/contact"
+            className="store-motion inline-flex items-center justify-center rounded-md border border-border bg-background/60 px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-foreground hover:bg-secondary"
           >
-            Go home
-          </a>
+            Support
+          </Link>
         </div>
       </div>
     </div>
@@ -255,7 +277,7 @@ function RootComponent() {
 
   useEffect(() => {
     const enable = () => setToasterReady(true);
-    const id = setTimeout(enable, 1500);
+    const id = setTimeout(enable, 150);
     window.addEventListener("pointerdown", enable, { once: true, passive: true });
     window.addEventListener("keydown", enable, { once: true, passive: true });
     return () => {
@@ -370,30 +392,40 @@ function AuthGate() {
 
   if (!legal && ((!checked && !canRenderPublicSsr) || redirectNeeded)) {
     return (
-      <div className="flex min-h-svh items-center justify-center bg-background">
-        <div className="flex flex-col items-center gap-3">
-          <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+      <div
+        role="status"
+        aria-label="Verifying your session"
+        className="flex min-h-svh items-center justify-center bg-background"
+      >
+        <div className="flex flex-col items-center gap-4">
+          <Logo />
+          <div className="h-5 w-5 animate-spin motion-reduce:animate-none rounded-full border-2 border-silver border-t-transparent" />
         </div>
       </div>
     );
   }
   if (!legal && user && welcomeError)
     return (
-      <div className="flex min-h-svh flex-col items-center justify-center gap-5 px-6 text-center">
-        <p role="alert">We couldn’t open your account. Please try again.</p>
-        <Button onClick={retryWelcome}>Try again</Button>
-        <Button
-          variant="ghost"
-          onClick={() => {
-            void signOut().catch(() => {});
-          }}
-        >
-          Sign out
-        </Button>
+      <div className="flex min-h-svh flex-col items-center justify-center gap-5 bg-background px-6 text-center">
+        <Logo />
+        <p role="alert" className="text-sm text-silver">
+          We couldn&apos;t open your account right now. Please try again.
+        </p>
+        <div className="flex flex-wrap justify-center gap-3">
+          <Button onClick={retryWelcome}>Try again</Button>
+          <Button
+            variant="outline"
+            onClick={() => {
+              void signOut().catch(() => {});
+            }}
+          >
+            Sign out
+          </Button>
+        </div>
       </div>
     );
   if (path === "/welcome") return <Outlet />;
-  if (path === "/admin") {
+  if (path === "/admin" || path.startsWith("/admin/")) {
     return <Outlet />;
   }
   return (
@@ -403,8 +435,9 @@ function AuthGate() {
         aria-hidden="true"
         className="fixed inset-0 z-[90] items-center justify-center bg-background"
       >
-        <div className="flex flex-col items-center gap-3">
-          <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+        <div className="flex flex-col items-center gap-4">
+          <Logo />
+          <div className="h-5 w-5 animate-spin motion-reduce:animate-none rounded-full border-2 border-silver border-t-transparent" />
         </div>
       </div>
       <div data-storefront-shell="">

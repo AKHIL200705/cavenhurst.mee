@@ -1041,6 +1041,7 @@ export async function checkShiprocketServiceability(
         : `Serviceable via ${selected.courierName} (₹${shippingCharge})`,
     };
   } catch (error) {
+    console.error("[Shipping Serviceability Error]:", error);
     return {
       valid: true,
       serviceable: false,
@@ -1048,10 +1049,7 @@ export async function checkShiprocketServiceability(
       pickupPincode,
       deliveryPincode: cleanDelivery,
       couriers: [],
-      message:
-        error instanceof Error
-          ? `Shiprocket serviceability error: ${error.message}`
-          : "Failed to verify serviceability with Shiprocket.",
+      message: "Unable to verify delivery availability for this PIN code right now.",
     };
   }
 }
@@ -4525,10 +4523,11 @@ export async function handleCronSyncTrackingHttpRequest(request: Request): Promi
 
   const configuredSecret = cleanEnvValue(process.env["CRON_SECRET"]);
   if (!configuredSecret) {
-    return new Response(
-      JSON.stringify({ ok: false, error: "CRON_SECRET is not configured on this environment." }),
-      { status: 401, headers: jsonHeaders },
-    );
+    console.error("[Cron Sync] Scheduled sync rejected: cron authorization secret unset.");
+    return new Response(JSON.stringify({ ok: false, error: "Unauthorized." }), {
+      status: 401,
+      headers: jsonHeaders,
+    });
   }
 
   const authHeader = request.headers.get("authorization") || "";

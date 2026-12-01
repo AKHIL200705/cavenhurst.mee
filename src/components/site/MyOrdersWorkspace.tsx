@@ -6,9 +6,12 @@ import {
   ChevronRight,
   Package,
   RefreshCw,
+  Search,
   ShoppingBag,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
   CustomerOrderDetailsPanel,
   statusBadgeClasses,
@@ -25,9 +28,11 @@ import {
   type CustomerOrderSummaryDTO,
   type MyOrdersFilterKey,
 } from "@/lib/customer-orders";
+import { normalizeCustomerTrackingStage } from "@/lib/tracking";
 import { formatINR } from "@/lib/pricing";
+import { toCustomerErrorMessage } from "@/lib/safe-error";
 import { cn } from "@/lib/utils";
-import { getCustomerOrderDetailsServerFn } from "@/server/customers";
+import { cancelCustomerOrderServerFn, getCustomerOrderDetailsServerFn } from "@/server/customers";
 
 const ORDERS_PAGE_SIZE = 10;
 
@@ -37,7 +42,7 @@ export interface MyOrdersWorkspaceProps {
   error?: string | null | undefined;
   onRetry?: (() => void) | undefined;
   initialOrderId?: string | undefined;
-  /** Incrementing timestamp/signal from parent Supabase realtime listener */
+  /** Incrementing timestamp/signal from live listener */
   realtimeTick?: number | undefined;
   /** Optional custom fetcher override for component unit testing */
   fetchOrderDetail?:
@@ -47,9 +52,13 @@ export interface MyOrdersWorkspaceProps {
         forceSync?: boolean;
       }) => Promise<CustomerOrderDetailDTO>)
     | undefined;
+  /** Optional custom canceller override for component unit testing */
+  cancelOrder?:
+    ((params: { orderId: string; reason?: string }) => Promise<{ success: boolean }>) | undefined;
   /** Start desktop split-view auto-selected with first order when orders load */
   autoSelectFirstOnDesktop?: boolean | undefined;
   onOrderSynced?: ((detail: CustomerOrderDetailDTO) => void) | undefined;
+  onOrderCancelled?: ((orderId: string) => void) | undefined;
 }
 
 function getIsDesktopViewport(): boolean {
@@ -67,11 +76,16 @@ export function MyOrdersWorkspace({
   initialOrderId,
   realtimeTick = 0,
   fetchOrderDetail,
+  cancelOrder,
   autoSelectFirstOnDesktop = true,
   onOrderSynced,
+  onOrderCancelled,
 }: MyOrdersWorkspaceProps) {
   const [filter, setFilter] = useState<MyOrdersFilterKey>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
   const [page, setPage] = useState<number>(1);
+  const [isDesktop, setIsDesktop] = useState<boolean>(getIsDesktopViewport);
   const [prevInitialOrderId, setPrevInitialOrderId] = useState(initialOrderId);
   const [explicitSelectedId, setExplicitSelectedId] = useState<string | null>(null);
   const [dismissedSelection, setDismissedSelection] = useState(false);
@@ -83,16 +97,42 @@ export function MyOrdersWorkspace({
     setPage(1);
   }
 
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }
+    return undefined;
+  }, []);
+
   const [detailCache, setDetailCache] = useState<Record<string, CustomerOrderDetailDTO>>({});
   const [loadingOrderId, setLoadingOrderId] = useState<string | null>(null);
   const [refreshingOrderId, setRefreshingOrderId] = useState<string | null>(null);
   const lastFetchedAtRef = useRef<Record<string, number>>({});
   const inFlightOrderRef = useRef<string | null>(null);
 
-  const filteredOrders = useMemo(
-    () => (orders ? filterCustomerOrders(orders, filter) : []),
-    [orders, filter],
-  );
+  const filteredOrders = useMemo(() => {
+    if (!orders) return [];
+    const byStatus = filterCustomerOrders(orders, filter);
+    const cleanQ = searchQuery.trim().toLowerCase();
+    const byQuery = cleanQ
+      ? byStatus.filter((o) => {
+          const ref = (o.order_number || o.id).toLowerCase();
+          const itemNames = o.items.map((i) => i.name.toLowerCase()).join(" ");
+          const awb = (o.awb_code || o.awb_number || "").toLowerCase();
+          return ref.includes(cleanQ) || itemNames.includes(cleanQ) || awb.includes(cleanQ);
+        })
+      : byStatus;
+
+    return [...byQuery].sort((a, b) => {
+      const ta = new Date(a.created_at).getTime() || 0;
+      const tb = new Date(b.created_at).getTime() || 0;
+      return sortOrder === "newest" ? tb - ta : ta - tb;
+    });
+  }, [orders, filter, searchQuery, sortOrder]);
 
   const totalPages = Math.max(1, Math.ceil(filteredOrders.length / ORDERS_PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -106,6 +146,7 @@ export function MyOrdersWorkspace({
       all: orders?.length ?? 0,
       processing: 0,
       shipped: 0,
+      out_for_delivery: 0,
       delivered: 0,
       cancelled: 0,
       returned: 0,
@@ -114,6 +155,11 @@ export function MyOrdersWorkspace({
     for (const o of orders) {
       const cat = resolveOrderDisplayState(o).filterCategory;
       counts[cat] += 1;
+      if (
+        normalizeCustomerTrackingStage(o.status, o.shipment_status).stage === "out_for_delivery"
+      ) {
+        counts.out_for_delivery += 1;
+      }
     }
     return counts;
   }, [orders]);
@@ -131,7 +177,7 @@ export function MyOrdersWorkspace({
       if (matched) return matched.id;
     }
 
-    if (autoSelectFirstOnDesktop && getIsDesktopViewport()) {
+    if (autoSelectFirstOnDesktop && isDesktop) {
       return (pagedOrders[0] || filteredOrders[0] || orders[0])?.id || null;
     }
     return null;
@@ -141,6 +187,7 @@ export function MyOrdersWorkspace({
     dismissedSelection,
     initialOrderId,
     autoSelectFirstOnDesktop,
+    isDesktop,
     pagedOrders,
     filteredOrders,
   ]);
@@ -157,7 +204,10 @@ export function MyOrdersWorkspace({
   }, [orders, effectiveSelectedId]);
 
   const loadOrderDetail = useCallback(
-    async (orderId: string, opts: { forceSync?: boolean; background?: boolean } = {}) => {
+    async (
+      orderId: string,
+      opts: { forceSync?: boolean; background?: boolean; manual?: boolean } = {},
+    ) => {
       if (!orderId) return;
       if (inFlightOrderRef.current === orderId && !opts.forceSync) return;
 
@@ -196,8 +246,10 @@ export function MyOrdersWorkspace({
           [orderId]: res,
         }));
         onOrderSynced?.(res);
-      } catch {
-        // Order summary from loaded order list remains intact smoothly without blocking user
+      } catch (err) {
+        if (opts.manual) {
+          toast.error(toCustomerErrorMessage(err, "order"));
+        }
       } finally {
         if (inFlightOrderRef.current === orderId) {
           inFlightOrderRef.current = null;
@@ -223,7 +275,7 @@ export function MyOrdersWorkspace({
     };
   }, [selectedOrder?.id, loadOrderDetail]);
 
-  // Live refresh when Supabase realtime signals an update on orders/shipments/events
+  // Live refresh when realtime listener signals an update
   useEffect(() => {
     if (!realtimeTick || !selectedOrder?.id) return;
     let active = true;
@@ -237,7 +289,7 @@ export function MyOrdersWorkspace({
     };
   }, [realtimeTick, selectedOrder?.id, loadOrderDetail]);
 
-  // Safe background sync every 60s when viewing a non-terminal active shipment
+  // Safe background sync every 60s when viewing an active non-terminal order
   useEffect(() => {
     if (!selectedOrder) return;
     const state = resolveOrderDisplayState(selectedOrder);
@@ -258,6 +310,31 @@ export function MyOrdersWorkspace({
     setDismissedSelection(false);
   };
 
+  const handleCancelOrder = useCallback(
+    async (orderId: string, reason?: string) => {
+      try {
+        if (cancelOrder) {
+          await cancelOrder({ orderId, ...(reason ? { reason } : {}) });
+        } else {
+          await cancelCustomerOrderServerFn({
+            data: {
+              authToken: sessionToken || undefined,
+              orderId,
+              reason,
+            },
+          });
+        }
+        toast.success("Order cancelled cleanly.");
+        onOrderCancelled?.(orderId);
+        await loadOrderDetail(orderId, { forceSync: true, background: true });
+      } catch (err) {
+        toast.error(toCustomerErrorMessage(err, "order"));
+        throw err;
+      }
+    },
+    [cancelOrder, loadOrderDetail, onOrderCancelled, sessionToken],
+  );
+
   if (error) {
     return (
       <div
@@ -270,7 +347,9 @@ export function MyOrdersWorkspace({
           <h3 className="font-heading text-base font-bold uppercase tracking-wider text-foreground">
             Unable to load orders
           </h3>
-          <p className="mx-auto max-w-md text-xs text-amber-100/90">{error}</p>
+          <p className="mx-auto max-w-md text-xs text-amber-100/90">
+            {toCustomerErrorMessage(error, "order")}
+          </p>
         </div>
         {onRetry && (
           <button
@@ -317,7 +396,7 @@ export function MyOrdersWorkspace({
             No orders yet
           </h3>
           <p className="mx-auto max-w-md text-xs text-muted-foreground">
-            Once you place an order, you can view full pricing details and real-time Shiprocket
+            You haven&apos;t placed any orders yet. Discover your next favourite and follow live
             delivery milestones directly here.
           </p>
         </div>
@@ -337,7 +416,59 @@ export function MyOrdersWorkspace({
   const pageEnd = Math.min(safePage * ORDERS_PAGE_SIZE, filteredOrders.length);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
+      {/* Search + Sort Controls */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative flex-1 max-w-md">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Search by order # or garment..."
+            aria-label="Search orders by order number or garment"
+            className="w-full rounded-lg border border-border bg-card/70 py-2 pl-9 pr-8 text-xs text-foreground placeholder:text-muted-foreground outline-none focus:border-electric"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("");
+                setPage(1);
+              }}
+              aria-label="Clear order search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 text-xs">
+          <label htmlFor="orders-sort-select" className="text-muted-foreground font-medium">
+            Sort:
+          </label>
+          <select
+            id="orders-sort-select"
+            value={sortOrder}
+            onChange={(e) => {
+              setSortOrder(e.target.value === "oldest" ? "oldest" : "newest");
+              setPage(1);
+            }}
+            className="rounded-lg border border-border bg-card/80 px-2.5 py-1.5 font-ui text-xs text-silver outline-none focus:border-electric"
+          >
+            <option value="newest">Newest First</option>
+            <option value="oldest">Oldest First</option>
+          </select>
+        </div>
+      </div>
+
       {/* Status Filter Pills */}
       <div
         role="tablist"
@@ -356,7 +487,7 @@ export function MyOrdersWorkspace({
               onClick={() => {
                 setFilter(tab.key);
                 setPage(1);
-                if (getIsDesktopViewport()) {
+                if (isDesktop) {
                   const nextList = filterCustomerOrders(orders, tab.key);
                   const firstMatch = nextList[0];
                   if (
@@ -396,13 +527,24 @@ export function MyOrdersWorkspace({
         {/* Order Cards Column */}
         <div className={cn("space-y-3 lg:col-span-5", selectedOrder ? "hidden lg:block" : "block")}>
           {filteredOrders.length === 0 ? (
-            <div className="rounded-xl border border-border/70 bg-card/70 p-6 text-center text-xs text-muted-foreground">
-              No orders in this category.
+            <div className="rounded-xl border border-border/70 bg-card/70 p-6 text-center space-y-3 text-xs text-muted-foreground">
+              <p>No orders match the current filter.</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setFilter("all");
+                  setSearchQuery("");
+                  setPage(1);
+                }}
+                className="store-motion rounded-md border border-border px-3 py-1.5 text-[11px] font-semibold text-silver hover:text-foreground"
+              >
+                Show All Orders
+              </button>
             </div>
           ) : (
             <>
               <ul className="space-y-3" data-testid="orders-card-list">
-                {pagedOrders.map((order) => {
+                {pagedOrders.map((order, idx) => {
                   const detail = detailCache[order.id] ?? null;
                   const activeOrder = detail?.order ?? order;
                   const display = resolveOrderDisplayState(activeOrder);
@@ -423,16 +565,21 @@ export function MyOrdersWorkspace({
                     detail?.shipment?.estimated_delivery || activeOrder.estimated_delivery,
                   );
                   const isSelected = selectedOrder?.id === activeOrder.id;
+                  const isActiveOrder = !display.isDelivered && !display.isCancelled;
 
                   return (
-                    <li key={activeOrder.id}>
+                    <li
+                      key={activeOrder.id}
+                      style={{ "--stagger-index": idx } as React.CSSProperties}
+                      className="stagger-reveal"
+                    >
                       <button
                         type="button"
                         data-testid={`order-card-${orderRef}`}
                         aria-pressed={isSelected}
                         onClick={() => handleSelectOrder(order)}
                         className={cn(
-                          "store-motion group w-full rounded-2xl border p-4 text-left transition",
+                          "store-motion order-card-lift group w-full rounded-2xl border p-4 text-left transition",
                           isSelected
                             ? "border-electric bg-card shadow-card"
                             : "border-border/80 bg-card/70 hover:border-silver/45 hover:bg-card",
@@ -448,10 +595,16 @@ export function MyOrdersWorkspace({
                           </div>
                           <span
                             className={cn(
-                              "inline-flex items-center rounded-full border px-2.5 py-0.5 font-ui text-[10px] font-semibold uppercase tracking-wider",
+                              "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-ui text-[10px] font-semibold uppercase tracking-wider",
                               statusBadgeClasses(display.tone),
                             )}
                           >
+                            {isActiveOrder && (
+                              <span
+                                aria-hidden="true"
+                                className="tracking-beacon h-1.5 w-1.5 rounded-full bg-current"
+                              />
+                            )}
                             {display.badgeLabel}
                           </span>
                         </div>
@@ -462,7 +615,7 @@ export function MyOrdersWorkspace({
                             <img
                               src={firstItem.image}
                               alt={firstItem.name}
-                              className="h-16 w-14 shrink-0 rounded-lg border border-border/60 object-cover bg-background"
+                              className="h-16 w-14 shrink-0 rounded-lg border border-border/60 object-contain bg-paper"
                             />
                           ) : (
                             <div className="flex h-16 w-14 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-background text-muted-foreground">
@@ -605,7 +758,7 @@ export function MyOrdersWorkspace({
           )}
         </div>
 
-        {/* Instant Detail & Shiprocket Timeline Column */}
+        {/* Instant Detail & Live Shipment Timeline Column */}
         <div
           className={cn(
             "lg:col-span-7 lg:sticky lg:top-24 lg:self-start",
@@ -619,8 +772,13 @@ export function MyOrdersWorkspace({
               loadingDetail={loadingOrderId === selectedOrder.id}
               refreshing={refreshingOrderId === selectedOrder.id}
               onRefreshTracking={() =>
-                void loadOrderDetail(selectedOrder.id, { forceSync: true, background: true })
+                void loadOrderDetail(selectedOrder.id, {
+                  forceSync: true,
+                  background: true,
+                  manual: true,
+                })
               }
+              onCancelOrder={handleCancelOrder}
               onBack={() => {
                 setExplicitSelectedId(null);
                 setDismissedSelection(true);
@@ -634,7 +792,7 @@ export function MyOrdersWorkspace({
               </p>
               <p className="max-w-xs text-xs text-muted-foreground">
                 Click any order card on the left to inspect item pricing, delivery address, and the
-                complete Shiprocket shipment timeline.
+                complete live shipment timeline.
               </p>
             </div>
           )}

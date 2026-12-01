@@ -1,11 +1,13 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, Loader2, User } from "lucide-react";
+import { ArrowLeft, User } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { meta } from "@/components/site/InfoPage";
 import { MyOrdersWorkspace } from "@/components/site/MyOrdersWorkspace";
+import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
 import { useCustomerOrdersRealtime } from "@/hooks/useCustomerOrdersRealtime";
 import { useAuth } from "@/lib/auth";
 import type { CustomerOrderSummaryDTO } from "@/lib/customer-orders";
+import { toCustomerErrorMessage } from "@/lib/safe-error";
 import { getCustomerOrdersServerFn } from "@/server/customers";
 
 export const Route = createFileRoute("/account_/orders")({
@@ -13,14 +15,10 @@ export const Route = createFileRoute("/account_/orders")({
     order: typeof search["order"] === "string" ? search["order"] : undefined,
   }),
   head: () =>
-    meta(
-      "My Orders",
-      "View your CAVENHURST orders, receipts, and real-time Shiprocket delivery milestones.",
-      {
-        path: "/account/orders",
-        noIndex: true,
-      },
-    ),
+    meta("My Orders", "View your CAVENHUSRT orders, receipts, and real-time delivery milestones.", {
+      path: "/account/orders",
+      noIndex: true,
+    }),
   component: AccountOrdersPage,
 });
 
@@ -65,16 +63,15 @@ function AccountOrdersPage() {
       });
       setOrders((list || []) as CustomerOrderSummaryDTO[]);
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "Could not load your orders from the database.";
-      if (/authentication required|session/i.test(msg)) {
+      const rawMsg = err instanceof Error ? err.message : "";
+      if (/authentication required|session/i.test(rawMsg)) {
         setOrders(null);
         setOrdersError(null);
         await signOut();
         void navigate({ to: "/login", search: { returnTo: returnTarget }, replace: true });
         return;
       }
-      setOrdersError(msg);
+      setOrdersError(toCustomerErrorMessage(err, "order"));
     }
   }, [user, sessionToken, signOut, navigate, returnTarget]);
 
@@ -106,14 +103,7 @@ function AccountOrdersPage() {
   });
 
   if (!ready || !user) {
-    return (
-      <div className="mx-auto max-w-6xl px-6 py-24 text-center">
-        <Loader2 className="mx-auto mb-3 h-7 w-7 animate-spin text-electric" />
-        <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
-          Loading your orders...
-        </p>
-      </div>
-    );
+    return <RouteLoadingSkeleton variant="account" />;
   }
 
   return (
@@ -135,7 +125,7 @@ function AccountOrdersPage() {
           </h1>
           <p className="text-xs sm:text-sm text-muted-foreground">
             Select any order to immediately view your itemized receipt, delivery address, and live
-            Shiprocket journey.
+            delivery journey.
           </p>
         </div>
 
@@ -161,6 +151,12 @@ function AccountOrdersPage() {
               ? prev.map((existing) => (existing.id === detail.order.id ? detail.order : existing))
               : prev,
           );
+        }}
+        onOrderCancelled={(orderId) => {
+          setOrders((prev) =>
+            prev ? prev.map((o) => (o.id === orderId ? { ...o, status: "cancelled" } : o)) : prev,
+          );
+          void loadOrders();
         }}
       />
     </div>

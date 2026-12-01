@@ -457,6 +457,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
+export function useOptionalStore() {
+  return useContext(Ctx);
+}
+
 export function useStore() {
   const s = useContext(Ctx);
   if (!s) throw new Error("useStore outside StoreProvider");

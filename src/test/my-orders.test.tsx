@@ -169,8 +169,9 @@ describe("MyOrdersWorkspace UI & Instant Shipment Timeline (Scenarios 1–16)", 
 
     // Detail summary + timeline already open on desktop immediately
     const panel = screen.getByTestId("order-details-panel");
-    expect(panel).toHaveTextContent("Prepaid (Razorpay)");
-    expect(panel).toHaveTextContent("Paid · Razorpay Verified");
+    expect(panel).toHaveTextContent("Secure Online Payment");
+    expect(panel).toHaveTextContent("Paid · Verified");
+    expect(panel.textContent).not.toMatch(/razorpay|shiprocket/i);
     expect(panel).toHaveTextContent("Ref pay_RzpVerified999");
     expect(panel).toHaveTextContent("Rohan Sharma");
     expect(panel).toHaveTextContent("22 Heritage Enclave");

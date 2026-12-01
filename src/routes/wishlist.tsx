@@ -1,7 +1,8 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { ProductCard } from "@/components/site/ProductCard";
 import { meta } from "@/components/site/InfoPage";
 import { EmptyState } from "@/components/ui/empty-state";
+import { ErrorState } from "@/components/ui/error-state";
 import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
 import { Heart } from "lucide-react";
 import type { Product } from "@/lib/products";
@@ -9,12 +10,12 @@ import { getStoreCatalogServerFn } from "@/server/catalog";
 import { useStore } from "@/lib/store";
 
 export const Route = createFileRoute("/wishlist")({
-  loader: async (): Promise<{ products: Product[] }> => {
+  loader: async (): Promise<{ products: Product[]; error: boolean }> => {
     try {
       const catalog = await getStoreCatalogServerFn();
-      return { products: catalog || [] };
+      return { products: catalog || [], error: false };
     } catch {
-      return { products: [] };
+      return { products: [], error: true };
     }
   },
   head: () =>
@@ -27,7 +28,8 @@ export const Route = createFileRoute("/wishlist")({
 });
 
 function Wishlist() {
-  const { products } = Route.useLoaderData();
+  const router = useRouter();
+  const { products, error } = Route.useLoaderData();
   const { wishlist } = useStore();
   const items = products.filter((p) => wishlist.includes(p.slug));
   return (
@@ -35,7 +37,14 @@ function Wishlist() {
       <h1 className="font-heading text-4xl sm:text-6xl font-bold uppercase tracking-tight text-foreground leading-none">
         Wishlist
       </h1>
-      {items.length === 0 ? (
+      {error ? (
+        <ErrorState
+          title="Unable to load wishlist"
+          description="We could not retrieve saved catalog items right now. Please try again."
+          onRetry={() => void router.invalidate()}
+          className="mt-8"
+        />
+      ) : items.length === 0 ? (
         <EmptyState
           icon={Heart}
           title="Your wishlist is empty"

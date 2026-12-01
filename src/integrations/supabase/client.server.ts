@@ -54,9 +54,7 @@ function createSupabaseAdminClient() {
       process.env["SUPABASE_SECRET_KEY"] ||
       process.env["STORAGE_SUPABASE_SECRET_KEY"] ||
       process.env["SUPABASE_SERVICE_KEY"] ||
-      process.env["SUPABASE_SECRET"] ||
-      process.env["SUPABASE_ANON_KEY"] ||
-      process.env["STORAGE_SUPABASE_ANON_KEY"],
+      process.env["SUPABASE_SECRET"],
   );
 
   if (!SUPABASE_URL) {

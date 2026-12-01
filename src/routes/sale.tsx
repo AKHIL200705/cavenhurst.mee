@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { CollectionView } from "@/components/site/CollectionView";
 import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
 import type { Product } from "@/lib/products";
@@ -9,12 +9,12 @@ const SALE_DESCRIPTION =
   "Shop CAVENHUSRT sale collection with special pricing on heavyweight cotton oversized tees, hoodies, and graphic streetwear across India.";
 
 export const Route = createFileRoute("/sale")({
-  loader: async (): Promise<{ products: Product[] }> => {
+  loader: async (): Promise<{ products: Product[]; error: boolean }> => {
     try {
       const catalog = await getStoreCatalogServerFn();
-      return { products: (catalog || []).filter((p) => p.mrp > p.price) };
+      return { products: (catalog || []).filter((p) => p.mrp > p.price), error: false };
     } catch {
-      return { products: [] };
+      return { products: [], error: true };
     }
   },
   head: ({ loaderData }) =>
@@ -40,12 +40,15 @@ export const Route = createFileRoute("/sale")({
 });
 
 function SalePage() {
-  const { products } = Route.useLoaderData();
+  const router = useRouter();
+  const { products, error } = Route.useLoaderData();
   return (
     <CollectionView
       title="Sale"
       tagline="Limited value drops on heavyweight streetwear essentials."
       products={products}
+      loadError={error}
+      onRetry={() => void router.invalidate()}
     />
   );
 }

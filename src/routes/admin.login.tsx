@@ -7,6 +7,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
 import { verifyGoogleAuthServerFn } from "@/server/auth";
 import { adminLoginServerFn } from "@/server/admin";
+import { toCustomerErrorMessage } from "@/lib/safe-error";
 
 export const Route = createFileRoute("/admin/login")({
   head: () =>
@@ -52,7 +53,7 @@ function AdminLogin() {
         toast.success(`Welcome back, ${result.user.user_metadata?.full_name || "Admin"}!`);
         void navigate({ to: "/admin", replace: true });
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Google authentication failed");
+        toast.error(toCustomerErrorMessage(err, "auth", "Google authentication failed"));
       } finally {
         setGoogleLoading(false);
       }
@@ -150,7 +151,7 @@ function AdminLogin() {
       toast.success(`Welcome to CAVENHUSRT Admin Portal, ${verification.user.name}!`);
       void navigate({ to: "/admin", replace: true });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Admin login failed");
+      toast.error(toCustomerErrorMessage(err, "auth", "Admin login failed"));
     } finally {
       setBusy(false);
     }

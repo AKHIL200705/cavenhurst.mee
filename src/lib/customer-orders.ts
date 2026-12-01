@@ -12,7 +12,7 @@ import type {
 } from "@/server/shiprocket";
 
 export type MyOrdersFilterKey =
-  "all" | "processing" | "shipped" | "delivered" | "cancelled" | "returned";
+  "all" | "processing" | "shipped" | "out_for_delivery" | "delivered" | "cancelled" | "returned";
 
 export interface OrderLineItemDTO {
   productSlug: string | null;
@@ -121,6 +121,7 @@ export const MY_ORDERS_FILTERS: ReadonlyArray<{ key: MyOrdersFilterKey; label: s
   { key: "all", label: "All" },
   { key: "processing", label: "Processing" },
   { key: "shipped", label: "Shipped" },
+  { key: "out_for_delivery", label: "Out for Delivery" },
   { key: "delivered", label: "Delivered" },
   { key: "cancelled", label: "Cancelled" },
   { key: "returned", label: "Returned" },
@@ -332,7 +333,7 @@ export function resolveOrderDisplayState(
       badgeLabel: "Payment pending",
       tone: "exception",
       detailSubtitle:
-        "Checkout payment has not been verified yet. Confirm Razorpay payment or place a fresh order.",
+        "Checkout payment has not been verified yet. Confirm your online payment or place a fresh order.",
       hasHandoverToCourier: false,
       isCancelled: false,
       isReturnedOrRto: false,
@@ -423,7 +424,7 @@ export function resolveOrderDisplayState(
     tone: "processing",
     detailSubtitle:
       preHandoverLabel === "Pickup scheduled" || preHandoverLabel === "Ready for dispatch"
-        ? "Packed and scheduled for courier pickup via Shiprocket."
+        ? "Packed and scheduled for courier pickup."
         : "Order confirmed and being prepared at our dispatch studio.",
     hasHandoverToCourier: false,
     isCancelled: false,
@@ -479,6 +480,13 @@ export function filterCustomerOrders(
   filter: MyOrdersFilterKey,
 ): CustomerOrderSummaryDTO[] {
   if (filter === "all") return [...orders];
+  if (filter === "out_for_delivery") {
+    return orders.filter(
+      (order) =>
+        normalizeCustomerTrackingStage(order.status, order.shipment_status).stage ===
+        "out_for_delivery",
+    );
+  }
   return orders.filter((order) => resolveOrderDisplayState(order).filterCategory === filter);
 }
 
@@ -511,9 +519,9 @@ export function formatPaymentPresentation(
   const cleanRef = asNonEmptyString(razorpayPaymentId);
 
   return {
-    methodLabel: method === "razorpay" || cleanRef ? "Prepaid (Razorpay)" : "Prepaid Online",
+    methodLabel: "Secure Online Payment",
     statusLabel: isPaid
-      ? "Paid · Razorpay Verified"
+      ? "Paid · Verified"
       : isRefunded
         ? "Refunded"
         : isFailed

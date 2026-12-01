@@ -199,11 +199,12 @@ test.describe("Product Selection -> Cart -> Checkout -> Razorpay Webhook", () =>
     await expect(page.getByText(/added to bag/i)).toBeVisible({ timeout: 10_000 });
     await addSyncPromise;
 
-    // 2. Navigate via SPA link to /cart, reload to verify quantity stays 1 (no double-merge), then proceed to /checkout
+    // 2. Open sliding CartDrawer from header bag trigger, navigate via View Full Bag to /cart, reload to verify persistence, then proceed to /checkout
     await page
-      .getByRole("link", { name: /Shopping bag/i })
+      .getByRole("button", { name: /Shopping bag/i })
       .first()
       .click();
+    await page.getByRole("link", { name: /View Full Bag/i }).click();
     await page.waitForURL(/\/cart/, { timeout: 15_000 });
     await page.reload();
     await page.waitForLoadState("networkidle");
@@ -211,7 +212,7 @@ test.describe("Product Selection -> Cart -> Checkout -> Razorpay Webhook", () =>
       timeout: 15_000,
     });
     await expect(page.getByText("Signature Oversized Tee")).toBeVisible();
-    await expect(page.getByRole("link", { name: /Shopping bag/i }).first()).toContainText("1");
+    await expect(page.getByRole("button", { name: /Shopping bag/i }).first()).toContainText("1");
     await page.getByRole("link", { name: /Proceed to Checkout/i }).click();
 
     await page.waitForURL(/\/checkout/, { timeout: 20_000 });
@@ -239,7 +240,7 @@ test.describe("Product Selection -> Cart -> Checkout -> Razorpay Webhook", () =>
       }),
     );
 
-    await page.getByRole("button", { name: /Pay .*Online via Razorpay/i }).click();
+    await page.getByRole("button", { name: /Pay .*Securely/i }).click();
 
     // Wait for server-created order row in PostgreSQL
     const sql = getE2eSql();

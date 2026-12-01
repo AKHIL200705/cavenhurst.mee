@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { CollectionView } from "@/components/site/CollectionView";
 import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
 import type { Product } from "@/lib/products";
@@ -9,12 +9,12 @@ const NEW_ARRIVALS_DESCRIPTION =
   "Shop the latest CAVENHUSRT new arrivals in India — heavyweight oversized tees, brushed fleece hoodies, and limited streetwear drops.";
 
 export const Route = createFileRoute("/new-arrivals")({
-  loader: async (): Promise<{ products: Product[] }> => {
+  loader: async (): Promise<{ products: Product[]; error: boolean }> => {
     try {
       const catalog = await getStoreCatalogServerFn();
-      return { products: (catalog || []).filter((p) => p.isNew) };
+      return { products: (catalog || []).filter((p) => p.isNew), error: false };
     } catch {
-      return { products: [] };
+      return { products: [], error: true };
     }
   },
   head: ({ loaderData }) =>
@@ -40,12 +40,15 @@ export const Route = createFileRoute("/new-arrivals")({
 });
 
 function NewArrivalsPage() {
-  const { products } = Route.useLoaderData();
+  const router = useRouter();
+  const { products, error } = Route.useLoaderData();
   return (
     <CollectionView
       title="New Arrivals"
       tagline="Fresh heavyweight silhouettes built for everyday movement."
       products={products}
+      loadError={error}
+      onRetry={() => void router.invalidate()}
     />
   );
 }

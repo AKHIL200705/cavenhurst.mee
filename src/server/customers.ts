@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
 import { getAuthenticatedCustomerId, resolveIsActiveAdmin } from "./auth-helpers";
 import {
+  cancelAuthenticatedCustomerOrder,
   fetchAuthenticatedCustomerOrderDetails,
   listAuthenticatedCustomerOrders,
 } from "./customer-orders";
@@ -94,6 +95,22 @@ export const getCustomerOrderDetailsServerFn = createServerFn({ method: "POST" }
       orderId: data.orderId,
       syncTracking: data.syncTracking,
       forceSync: data.forceSync,
+    });
+  });
+
+/**
+ * Server Function: Customer-initiated cancellation for eligible pre-dispatch orders.
+ */
+export const cancelCustomerOrderServerFn = createServerFn({ method: "POST" })
+  .validator(
+    (params: { authToken?: string | undefined; orderId: string; reason?: string | undefined }) =>
+      params,
+  )
+  .handler(async ({ data }) => {
+    const auth = await getAuthenticatedCustomerId(data?.authToken);
+    return cancelAuthenticatedCustomerOrder(auth, {
+      orderId: data.orderId,
+      reason: data.reason,
     });
   });
 
@@ -263,7 +280,10 @@ export const saveCustomerAddressServerFn = createServerFn({ method: "POST" })
             : `customer_auth_uid.eq.${postgrestLiteral(auth.id)}`,
         );
 
-      if (error) throw new Error(error.message);
+      if (error) {
+        console.error("[Customer Address] Update error:", error);
+        throw new Error("Unable to update your saved address right now.");
+      }
       return { success: true, id: data.id };
     } else {
       // Insert new address
@@ -286,7 +306,10 @@ export const saveCustomerAddressServerFn = createServerFn({ method: "POST" })
         .select("id")
         .single();
 
-      if (error) throw new Error(error.message);
+      if (error) {
+        console.error("[Customer Address] Insert error:", error);
+        throw new Error("Unable to save your address right now.");
+      }
       return { success: true, id: inserted.id };
     }
   });
@@ -329,7 +352,10 @@ export const deleteCustomerAddressServerFn = createServerFn({ method: "POST" })
           : `customer_auth_uid.eq.${postgrestLiteral(auth.id)}`,
       );
 
-    if (error) throw new Error(error.message);
+    if (error) {
+      console.error("[Customer Address] Delete error:", error);
+      throw new Error("Unable to remove this address right now.");
+    }
     return { success: true };
   });
 
@@ -748,11 +774,12 @@ export const updateCustomerProfileServerFn = createServerFn({ method: "POST" })
     if (!auth) throw new Error("Authentication required.");
 
     const sql = getDb();
-    if (!sql) throw new Error("Database connection unavailable.");
+    if (!sql) throw new Error("Unable to access your account details right now.");
 
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(auth.id);
     const authUuid = isUuid ? auth.id : null;
-    const cleanEmail = data.email?.toLowerCase().trim() || auth.email?.toLowerCase().trim() || null;
+    const requestedEmail = data.email?.toLowerCase().trim() || null;
+    const cleanEmail = requestedEmail || auth.email?.toLowerCase().trim() || null;
     const cleanName = data.fullName?.trim() || null;
     const rawPhone = data.mobileNumber || data.phone;
     const cleanPhone = rawPhone ? rawPhone.replace(/\D/g, "").slice(-10) : null;
@@ -761,6 +788,25 @@ export const updateCustomerProfileServerFn = createServerFn({ method: "POST" })
       throw new Error(
         "Please enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.",
       );
+    }
+
+    if (requestedEmail && !/^\S+@\S+\.\S+$/.test(requestedEmail)) {
+      throw new Error("Please enter a valid email address.");
+    }
+
+    // Prevent binding an email that already belongs to another customer account
+    if (requestedEmail && requestedEmail !== auth.email?.toLowerCase().trim()) {
+      const dupEmail = await sql<{ id: string }[]>`
+        SELECT id FROM public.profiles
+        WHERE lower(email) = ${requestedEmail}
+          AND (${authUuid ? sql`id != ${authUuid}::uuid` : sql`true`})
+        LIMIT 1
+      `;
+      if (dupEmail && dupEmail.length > 0) {
+        throw new Error(
+          "This email address is already associated with another CAVENHURST account.",
+        );
+      }
     }
 
     // Check duplicate mobile if changing phone

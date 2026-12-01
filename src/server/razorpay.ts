@@ -92,12 +92,13 @@ export async function createRazorpayOrder(input: CreateRazorpayOrderInput) {
   const rzp = getRazorpayClient();
 
   if (!rzp) {
+    console.error("[Razorpay Config Error] Gateway credentials are missing on the server.");
     return {
       success: false,
       configured: false,
       statusCode: 401,
       error:
-        "Razorpay credentials are not configured on the server. Please set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET.",
+        "Secure online payment is temporarily unavailable. Please select Cash on Delivery or try again shortly.",
     };
   }
 
@@ -132,16 +133,13 @@ export async function createRazorpayOrder(input: CreateRazorpayOrderInput) {
       },
     };
   } catch (error) {
-    const parsed = extractRazorpayError(error, "Failed to communicate with Razorpay API.");
+    const parsed = extractRazorpayError(error, "Failed to communicate with payment provider.");
     console.error("[Razorpay] Order creation failed:", parsed.statusCode, parsed.message);
     return {
       success: false,
       configured: true,
       statusCode: parsed.statusCode === 401 ? 401 : 500,
-      error:
-        parsed.statusCode === 401
-          ? `Razorpay authentication failed: ${parsed.message}`
-          : `Razorpay rejected order creation (${parsed.statusCode}): ${parsed.message}`,
+      error: "Secure online payment could not be initialized. Please try again.",
     };
   }
 }

@@ -1,13 +1,17 @@
-import { Link } from "@tanstack/react-router";
-import { Heart, Home, Layers, LayoutGrid, User, Instagram, Youtube, Facebook } from "lucide-react";
+import { Link, useRouterState } from "@tanstack/react-router";
+import { Heart, Home, Layers, LayoutGrid, User } from "lucide-react";
 import { useState } from "react";
 import { Logo } from "./Logo";
 import { useAuth } from "@/lib/auth";
 import { subscribeNewsletterServerFn } from "@/server/customers";
+import { LoadingButton } from "@/components/ui/loading-button";
+import { toCustomerErrorMessage } from "@/lib/safe-error";
 
 export function Footer() {
   const [email, setEmail] = useState("");
+  const [subscribing, setSubscribing] = useState(false);
   const { user, sessionToken } = useAuth();
+
   return (
     <footer className="cv-auto border-t border-border bg-navy-deep pb-24 lg:pb-0">
       <div className="mx-auto grid max-w-7xl grid-cols-2 gap-10 px-4 py-14 md:grid-cols-3 lg:grid-cols-6">
@@ -24,40 +28,48 @@ export function Footer() {
               const { toast } = await import("sonner");
               const v = email.trim().toLowerCase();
               if (!/^\S+@\S+\.\S+$/.test(v) || v.length > 255) {
-                toast.error("Enter a valid email");
+                toast.error("Please enter a valid email address.");
                 return;
               }
               if (!user) {
-                toast.error("Please sign in to subscribe");
+                toast.error("Please sign in to join our private release list.");
                 return;
               }
+              setSubscribing(true);
               try {
                 await subscribeNewsletterServerFn({
                   data: { authToken: sessionToken ?? undefined, email: v },
                 });
-                toast.success("Thanks! You're on the list.");
+                toast.success("Subscribed. Welcome to private CAVENHUSRT releases.");
                 setEmail("");
-              } catch {
-                toast.error("Couldn't subscribe right now. Please try again.");
+              } catch (err) {
+                toast.error(
+                  toCustomerErrorMessage(err, "Couldn't subscribe right now. Please try again."),
+                );
+              } finally {
+                setSubscribing(false);
               }
             }}
           >
             <input
+              type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="Your email"
+              aria-label="Newsletter email address"
               className="w-full min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 py-2 text-sm outline-none focus:border-electric"
             />
-            <button className="shrink-0 rounded-md bg-primary px-3 text-sm font-bold text-primary-foreground sm:px-4">
+            <LoadingButton
+              type="submit"
+              loading={subscribing}
+              loadingText="Saving..."
+              className="store-motion shrink-0 rounded-md bg-primary px-3 text-xs font-bold uppercase tracking-wider text-primary-foreground hover:bg-primary/90 sm:px-4"
+            >
               Subscribe
-            </button>
+            </LoadingButton>
           </form>
-          <div className="mt-6 flex gap-4 text-silver">
-            <Instagram className="h-5 w-5" aria-hidden="true" />
-            <Facebook className="h-5 w-5" aria-hidden="true" />
-            <Youtube className="h-5 w-5" aria-hidden="true" />
-          </div>
         </div>
+
         <FooterCol
           title="Shop"
           links={[
@@ -72,6 +84,7 @@ export function Footer() {
             ["/collections/fan-edition", "Fan Edition"],
           ]}
         />
+
         <FooterCol
           title="My Orders"
           links={[
@@ -79,6 +92,7 @@ export function Footer() {
             ["/account", "My Account"],
           ]}
         />
+
         <FooterCol
           title="Support"
           links={[
@@ -87,6 +101,7 @@ export function Footer() {
             ["/contact", "Contact Us"],
           ]}
         />
+
         <FooterCol
           title="Company"
           links={[
@@ -96,6 +111,7 @@ export function Footer() {
           ]}
         />
       </div>
+
       <div className="border-t border-border">
         <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 px-4 py-5 text-xs text-muted-foreground sm:flex-row">
           <span>© {new Date().getFullYear()} CAVENHUSRT. All rights reserved.</span>
@@ -132,23 +148,51 @@ function FooterCol({ title, links }: { title: string; links: string[][] }) {
 }
 
 export function BottomNav() {
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+
   const items = [
-    { to: "/", label: "Home", Icon: Home },
-    { to: "/shop", label: "Shop", Icon: LayoutGrid },
-    { to: "/collections/oversized", label: "Collections", Icon: Layers },
-    { to: "/wishlist", label: "Wishlist", Icon: Heart },
-    { to: "/account", label: "Account", Icon: User },
+    { to: "/", label: "Home", Icon: Home, isActive: pathname === "/" },
+    {
+      to: "/shop",
+      label: "Shop",
+      Icon: LayoutGrid,
+      isActive:
+        pathname === "/shop" ||
+        pathname.startsWith("/product/") ||
+        pathname === "/new-arrivals" ||
+        pathname === "/sale" ||
+        pathname === "/mens",
+    },
+    {
+      to: "/collections/oversized",
+      label: "Collections",
+      Icon: Layers,
+      isActive: pathname.startsWith("/collections/"),
+    },
+    { to: "/wishlist", label: "Wishlist", Icon: Heart, isActive: pathname === "/wishlist" },
+    {
+      to: "/account",
+      label: "Account",
+      Icon: User,
+      isActive: pathname === "/account" || pathname.startsWith("/account/"),
+    },
   ] as const;
+
   return (
-    <nav className="glass-navigation navigation-motion fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border pb-[env(safe-area-inset-bottom)] lg:hidden font-sans">
-      {items.map(({ to, label, Icon }) => (
+    <nav
+      aria-label="Mobile navigation"
+      className="glass-navigation navigation-motion fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border pb-[env(safe-area-inset-bottom)] lg:hidden font-sans"
+    >
+      {items.map(({ to, label, Icon, isActive }) => (
         <Link
           key={to}
           to={to as "/"}
-          activeOptions={{ exact: true }}
-          className="flex min-w-0 flex-col items-center gap-1 px-0.5 py-2 text-[8px] font-bold uppercase tracking-tight text-muted-foreground data-[status=active]:text-foreground sm:text-[10px] sm:tracking-wider"
+          data-status={isActive ? "active" : undefined}
+          className={`flex min-w-0 flex-col items-center gap-1 px-0.5 py-2 text-[8px] font-bold uppercase tracking-tight transition-colors sm:text-[10px] sm:tracking-wider ${
+            isActive ? "text-foreground" : "text-muted-foreground hover:text-silver"
+          }`}
         >
-          <Icon className="h-5 w-5 shrink-0" />
+          <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
           <span className="max-w-full truncate">{label}</span>
         </Link>
       ))}

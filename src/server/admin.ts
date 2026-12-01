@@ -3439,7 +3439,7 @@ export const deleteAdminCustomerServerFn = createServerFn({ method: "POST" })
     (params: { authToken?: string | undefined; authUid: string; reason?: string }) => params,
   )
   .handler(async ({ data }) => {
-    await verifyAdminSession(data.authToken);
+    const admin = await verifyAdminSession(data.authToken);
 
     const { authUid } = data;
     if (!authUid) throw new Error("authUid is required to delete a customer");
@@ -3470,6 +3470,10 @@ export const deleteAdminCustomerServerFn = createServerFn({ method: "POST" })
         supabaseAdmin.from("customers").delete().eq("auth_provider_uid", authUid),
       ]);
     }
+
+    await recordAdminAuditLog(admin, "customer_deleted", "customer", authUid, {
+      reason: data.reason || null,
+    });
 
     return { success: true };
   });

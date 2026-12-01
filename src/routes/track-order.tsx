@@ -8,7 +8,7 @@ export const Route = createFileRoute("/track-order")({
     order: typeof search["order"] === "string" ? search["order"] : undefined,
   }),
   head: () =>
-    meta("My Orders", "View your orders and live Shiprocket shipment tracking inside My Orders.", {
+    meta("My Orders", "View your orders and live shipment tracking inside My Orders.", {
       path: "/track-order",
       noIndex: true,
     }),
@@ -29,7 +29,7 @@ function TrackOrderRedirect() {
 
   return (
     <div className="mx-auto max-w-4xl px-6 py-24 text-center">
-      <Loader2 className="mx-auto mb-3 h-7 w-7 animate-spin text-electric" />
+      <Loader2 className="mx-auto mb-3 h-7 w-7 animate-spin motion-reduce:animate-none text-electric" />
       <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
         Redirecting to My Orders...
       </p>

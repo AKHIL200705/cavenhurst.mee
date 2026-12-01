@@ -25,6 +25,20 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
   let initialCartProdStock: Record<string, number> | null = null;
   let initialBuyNowProdStock: Record<string, number> | null = null;
   let initialCouponTimesUsed: number | null = null;
+  let activeCouponCode = "CAVEN10";
+  let activeCouponRule: {
+    code: string;
+    discountType: "percentage" | "fixed";
+    discountValue: number;
+    minOrderValue: number | null;
+    maxDiscount: number | null;
+  } = {
+    code: "CAVEN10",
+    discountType: "percentage",
+    discountValue: 10,
+    minOrderValue: 1500,
+    maxDiscount: null,
+  };
   const createdOrderIds: string[] = [];
   const createdOrderNumbers: string[] = [];
   const webhookEventIds: string[] = [];
@@ -76,10 +90,44 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
     buyNowUnitPrice = buyNowMeta.price;
     initialBuyNowProdStock = buyNowMeta.stock;
 
-    const [caven10] = await sql<{ times_used: number | null }[]>`
-      SELECT times_used FROM public.coupons WHERE code = 'CAVEN10' LIMIT 1
+    const [selectedCoupon] = await sql<
+      {
+        code: string;
+        discount_type: "percentage" | "fixed";
+        discount_value: number;
+        min_order_value: number | null;
+        max_discount: number | null;
+        times_used: number | null;
+      }[]
+    >`
+      SELECT code, discount_type, discount_value, min_order_value, max_discount, times_used
+      FROM public.coupons
+      WHERE is_active = true
+        AND (
+          (discount_type = 'percentage' AND discount_value > 0 AND discount_value < 90)
+          OR (discount_type = 'fixed' AND discount_value > 0 AND discount_value <= 500)
+        )
+      ORDER BY CASE WHEN code = 'CAVEN10' THEN 0 ELSE 1 END, created_at ASC
+      LIMIT 1
     `;
-    initialCouponTimesUsed = caven10?.times_used ?? null;
+    if (selectedCoupon) {
+      activeCouponCode = selectedCoupon.code;
+      activeCouponRule = {
+        code: selectedCoupon.code,
+        discountType: selectedCoupon.discount_type,
+        discountValue: Number(selectedCoupon.discount_value),
+        minOrderValue:
+          selectedCoupon.min_order_value != null ? Number(selectedCoupon.min_order_value) : null,
+        maxDiscount:
+          selectedCoupon.max_discount != null ? Number(selectedCoupon.max_discount) : null,
+      };
+      initialCouponTimesUsed = selectedCoupon.times_used ?? null;
+    } else {
+      const [caven10] = await sql<{ times_used: number | null }[]>`
+        SELECT times_used FROM public.coupons WHERE code = 'CAVEN10' LIMIT 1
+      `;
+      initialCouponTimesUsed = caven10?.times_used ?? null;
+    }
 
     await sql`
       INSERT INTO auth.users (
@@ -158,7 +206,7 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
     }
     if (typeof initialCouponTimesUsed === "number") {
       await sql`
-        UPDATE public.coupons SET times_used = ${initialCouponTimesUsed} WHERE code = 'CAVEN10'
+        UPDATE public.coupons SET times_used = ${initialCouponTimesUsed} WHERE code = ${activeCouponCode}
       `.catch(() => {});
     }
     await cleanupE2eUser(customerEmail);
@@ -242,7 +290,7 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
     await page.getByRole("button", { name: "Add to Cart", exact: true }).click();
     await expect(page.getByText(/Added to bag/i)).toBeVisible({ timeout: 10_000 });
     await syncAdd;
-    await expect(page.getByRole("link", { name: /Shopping bag/i }).first()).toContainText("2");
+    await expect(page.getByRole("button", { name: /Shopping bag/i }).first()).toContainText("2");
 
     // TEST A.2: Open Signature Oversized Tee, select Size L, and click BUY NOW
     await page.goto(`/product/${buyNowSlug}`);
@@ -259,12 +307,12 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
     await expect(orderSummaryAside).not.toContainText("Relaxed Essential Tee");
 
     // Cart badge MUST still show 2 (Buy Now never touches cart)
-    await expect(page.getByRole("link", { name: /Shopping bag/i }).first()).toContainText("2");
+    await expect(page.getByRole("button", { name: /Shopping bag/i }).first()).toContainText("2");
 
     const directExpected = calculateOrderPricingPaise({
       items: [{ price: buyNowUnitPrice, qty: 1 }],
     });
-    const payOnlineBtn = page.getByRole("button", { name: /Pay .*Online via Razorpay/i });
+    const payOnlineBtn = page.getByRole("button", { name: /Pay .*Securely/i });
     await expect(payOnlineBtn).toContainText(formatINR(directExpected.total));
 
     // TEST A.3: Refresh checkout -> mode=direct MUST persist and remain isolated
@@ -383,21 +431,18 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
     const plusBtn = page.getByRole("button", { name: "Increase", exact: true }).first();
     await plusBtn.click();
     await plusBtn.click();
-    await expect(page.getByRole("link", { name: /Shopping bag/i }).first()).toContainText("4");
+    await expect(page.getByRole("button", { name: /Shopping bag/i }).first()).toContainText("4");
 
-    await page.getByPlaceholder(/Coupon code/i).fill("CAVEN10");
+    await page.getByPlaceholder(/Coupon code/i).fill(activeCouponCode);
     await page.getByRole("button", { name: "Apply", exact: true }).click();
-    await expect(page.getByText(/CAVEN10 applied/i)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(new RegExp(`${activeCouponCode} applied`, "i"))).toBeVisible({
+      timeout: 10_000,
+    });
 
     const cartExpected = calculateOrderPricingPaise({
       items: [{ price: cartUnitPrice, qty: 4 }],
-      couponCode: "CAVEN10",
-      couponRule: {
-        code: "CAVEN10",
-        discountType: "percentage",
-        discountValue: 10,
-        minOrderValue: 1500,
-      },
+      couponCode: activeCouponCode,
+      couponRule: activeCouponRule,
     });
 
     await page.getByRole("link", { name: /Proceed to Checkout/i }).click();
@@ -405,7 +450,7 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
     await expect(page.getByText("Bag", { exact: true })).toBeVisible();
     await expect(page.locator("aside")).toContainText("Relaxed Essential Tee");
     await expect(page.locator("aside")).not.toContainText("Signature Oversized Tee");
-    await expect(page.getByRole("button", { name: /Pay .*Online via Razorpay/i })).toContainText(
+    await expect(page.getByRole("button", { name: /Pay .*Securely/i })).toContainText(
       formatINR(cartExpected.total),
     );
 
@@ -420,7 +465,7 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
       timeout: 15_000,
     });
 
-    await page.getByRole("button", { name: /Pay .*Online via Razorpay/i }).click();
+    await page.getByRole("button", { name: /Pay .*Securely/i }).click();
     await expect
       .poll(async () => {
         const rows = await sql<{ id: string; razorpay_order_id: string | null }[]>`

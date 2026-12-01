@@ -6,7 +6,9 @@ import {
   Lock,
   Minus,
   Plus,
+  RefreshCw,
   ShieldCheck,
+  ShoppingBag,
   Trash2,
   Truck,
 } from "lucide-react";
@@ -14,12 +16,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { meta } from "@/components/site/InfoPage";
 import { Summary } from "@/components/site/Summary";
+import { EmptyState } from "@/components/ui/empty-state";
+import { LoadingButton } from "@/components/ui/loading-button";
 import { useStore } from "@/lib/store";
 import { getProduct, imageFor, resolveProductAsset } from "@/lib/products";
 import { calculateOrderPricingPaise, formatINR } from "@/lib/pricing";
+import { toCustomerErrorMessage } from "@/lib/safe-error";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/auth";
 import {
+  abandonPendingOnlineOrderServerFn,
   placeOrderServerFn,
   verifyPaymentServerFn,
   checkPincodeServiceabilityFn,
@@ -94,8 +100,8 @@ const STATES = [
 ];
 
 const METHODS = [
-  { id: "online", label: "Pay Online", sub: "UPI, Cards, NetBanking (via Razorpay)" },
-  { id: "cod", label: "Cash on Delivery", sub: "Pay cash upon delivery (Shiprocket)" },
+  { id: "online", label: "Secure Online Payment", sub: "UPI, Cards, NetBanking & Wallets" },
+  { id: "cod", label: "Cash on Delivery", sub: "Pay in cash upon parcel delivery" },
 ] as const;
 
 function loadRazorpayScript(): Promise<boolean> {
@@ -199,6 +205,16 @@ function Checkout() {
 
   const [paymentMode, setPaymentMode] = useState<"online" | "cod">("online");
   const [busy, setBusy] = useState(false);
+  const [verifyingPayment, setVerifyingPayment] = useState(false);
+  const [releasingPending, setReleasingPending] = useState(false);
+  const [pendingPaymentSession, setPendingPaymentSession] = useState<{
+    orderId: string;
+    orderNumber: string;
+    razorpayOrderId: string;
+    amountInPaise: number;
+    currency: string;
+    keyId: string;
+  } | null>(null);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [orderSuccess, setOrderSuccess] = useState<{
     orderNumber: string;
@@ -317,14 +333,18 @@ function Checkout() {
         checking: false,
         serviceable: false,
         providerStatus: "connected",
-        message:
-          err instanceof Error ? err.message : "Could not verify serviceability with Shiprocket.",
+        message: toCustomerErrorMessage(
+          err,
+          "shipping",
+          "Could not verify delivery serviceability right now.",
+        ),
       });
     }
   };
 
   const clearCompletedOrderSource = () => {
     attemptKeyRef.current = null;
+    setPendingPaymentSession(null);
     if (isDirectBuy) {
       clearDirectBuy();
     } else {
@@ -336,32 +356,35 @@ function Checkout() {
 
   if (checkoutItems.length === 0 && !orderSuccess) {
     return (
-      <div className="mx-auto max-w-xl px-4 py-28 text-center font-sans">
-        <h1 className="font-heading text-4xl sm:text-5xl font-bold uppercase tracking-tight text-foreground">
-          {isDirectBuy ? "No direct checkout item" : "Your bag is empty"}
-        </h1>
-        <p className="mt-3 text-sm text-muted-foreground">
-          {isDirectBuy
-            ? "Your Buy Now item is no longer active. Select a product or continue with your shopping bag."
-            : "Add pieces from the collection to proceed with checkout."}
-        </p>
-        <div className="mt-6 flex flex-wrap justify-center gap-3">
-          <Link
-            to="/shop"
-            className="inline-block rounded-md bg-primary px-8 py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.16em] text-primary-foreground shadow-lg hover:opacity-90"
-          >
-            Shop now
-          </Link>
-          {isDirectBuy && cart.length > 0 && (
-            <Link
-              to="/checkout"
-              search={{ mode: "cart" }}
-              className="inline-block rounded-md border border-border px-6 py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.14em] text-foreground hover:bg-accent"
-            >
-              Checkout Bag ({cart.reduce((sum, item) => sum + item.qty, 0)})
-            </Link>
-          )}
-        </div>
+      <div className="mx-auto max-w-xl px-4 py-20 font-sans">
+        <EmptyState
+          icon={ShoppingBag}
+          title={isDirectBuy ? "No direct checkout item" : "Your bag is empty"}
+          description={
+            isDirectBuy
+              ? "Your Buy Now item is no longer active. Select a product or continue with your shopping bag."
+              : "Add pieces from the collection to proceed with checkout."
+          }
+          action={
+            <div className="flex flex-wrap justify-center gap-3">
+              <Link
+                to="/shop"
+                className="inline-block rounded-md bg-primary px-8 py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.16em] text-primary-foreground shadow-lg transition-opacity hover:opacity-90"
+              >
+                Shop now
+              </Link>
+              {isDirectBuy && cart.length > 0 && (
+                <Link
+                  to="/checkout"
+                  search={{ mode: "cart" }}
+                  className="inline-block rounded-md border border-border px-6 py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.14em] text-foreground transition-colors hover:bg-accent"
+                >
+                  Checkout Bag ({cart.reduce((sum, item) => sum + item.qty, 0)})
+                </Link>
+              )}
+            </div>
+          }
+        />
       </div>
     );
   }
@@ -394,7 +417,7 @@ function Checkout() {
             )}
             {orderSuccess.awbNumber && (
               <span>
-                <span className="text-muted-foreground">Shiprocket AWB: </span>
+                <span className="text-muted-foreground">AWB Reference: </span>
                 <span className="font-mono font-bold text-foreground">
                   {orderSuccess.awbNumber}
                 </span>
@@ -421,6 +444,144 @@ function Checkout() {
       </div>
     );
   }
+
+  const openRazorpaySession = async (session: {
+    orderId: string;
+    orderNumber: string;
+    razorpayOrderId: string;
+    amountInPaise: number;
+    currency: string;
+    keyId: string;
+  }) => {
+    const loaded = await loadRazorpayScript();
+    if (!loaded || !window.Razorpay) {
+      const msg = "Could not load secure payment window. Please check your internet connection.";
+      setPaymentError(msg);
+      toast.error(msg);
+      setBusy(false);
+      return;
+    }
+
+    const options = {
+      key: session.keyId,
+      amount: session.amountInPaise,
+      currency: session.currency || "INR",
+      name: "CAVENHUSRT",
+      description: `Order #${session.orderNumber}`,
+      order_id: session.razorpayOrderId,
+      prefill: {
+        name: f.name,
+        email: f.email,
+        contact: f.phone,
+      },
+      theme: {
+        color: "#0A1F3C", // CAVENHUSRT Midnight Navy
+      },
+      modal: {
+        ondismiss: () => {
+          setBusy(false);
+          const dismissMsg = isDirectBuy
+            ? "Payment cancelled. Your Buy Now item remains reserved briefly — retry payment or release it below."
+            : "Payment cancelled. Your items remain in your cart — retry payment or switch to Cash on Delivery.";
+          setPaymentError(dismissMsg);
+          toast.info(dismissMsg);
+        },
+      },
+      handler: async (response: {
+        razorpay_payment_id: string;
+        razorpay_order_id: string;
+        razorpay_signature: string;
+      }) => {
+        setVerifyingPayment(true);
+        try {
+          toast.loading("Verifying payment security...", { id: "pay-verify" });
+
+          const verifyRes = await verifyPaymentServerFn({
+            data: {
+              authToken: sessionToken || undefined,
+              orderId: session.orderId,
+              razorpayOrderId: response.razorpay_order_id,
+              razorpayPaymentId: response.razorpay_payment_id,
+              razorpaySignature: response.razorpay_signature,
+            },
+          });
+
+          toast.dismiss("pay-verify");
+
+          if (verifyRes.success) {
+            setPaymentError(null);
+            clearCompletedOrderSource();
+            setOrderSuccess({
+              orderNumber: verifyRes.orderNumber,
+              isCod: false,
+              awbNumber: verifyRes.awbNumber,
+              courierPartner: verifyRes.courierPartner,
+            });
+            toast.success(`Payment verified! Order #${verifyRes.orderNumber} confirmed.`);
+          } else {
+            const msg = "Payment verification failed. Please retry or contact support.";
+            setPaymentError(msg);
+            toast.error(msg);
+          }
+        } catch (err) {
+          toast.dismiss("pay-verify");
+          const msg = toCustomerErrorMessage(
+            err,
+            "payment",
+            "Payment verification failed. Please retry.",
+          );
+          setPaymentError(msg);
+          toast.error(msg);
+        } finally {
+          setVerifyingPayment(false);
+          setBusy(false);
+        }
+      },
+    };
+
+    const rzp = new window.Razorpay(options);
+    if (typeof rzp.on === "function") {
+      rzp.on("payment.failed", (failedResp: unknown) => {
+        setBusy(false);
+        const errObj = failedResp as { error?: { description?: string } };
+        const msg = toCustomerErrorMessage(
+          errObj?.error?.description,
+          "payment",
+          "Payment could not be completed. You can retry safely without duplicate charges.",
+        );
+        setPaymentError(msg);
+        toast.error(msg);
+      });
+    }
+    rzp.open();
+  };
+
+  const releasePendingOrder = async (showToast = true) => {
+    if (!pendingPaymentSession) return;
+    const target = pendingPaymentSession;
+    setReleasingPending(true);
+    try {
+      await abandonPendingOnlineOrderServerFn({
+        data: {
+          authToken: sessionToken || undefined,
+          orderId: target.orderId,
+          razorpayOrderId: target.razorpayOrderId,
+        },
+      });
+      setPendingPaymentSession(null);
+      attemptKeyRef.current = null;
+      setPaymentError(null);
+      if (showToast) {
+        toast.info("Pending online payment released. You can retry or pay via Cash on Delivery.");
+      }
+    } catch (err) {
+      if (showToast) {
+        toast.error(toCustomerErrorMessage(err, "order", "Could not release pending payment."));
+      }
+    } finally {
+      setReleasingPending(false);
+    }
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -453,6 +614,15 @@ function Checkout() {
       const attemptFingerprint = `${checkoutMode}|${JSON.stringify(
         checkoutItems.map((item) => [item.slug, item.size, item.color, item.qty]),
       )}|${activeCoupon || ""}|${paymentMode}|${f.pin.trim()}|${shippingInfo.courierCompanyId || ""}`;
+
+      if (
+        paymentMode === "online" &&
+        pendingPaymentSession &&
+        attemptKeyRef.current?.fingerprint === attemptFingerprint
+      ) {
+        await openRazorpaySession(pendingPaymentSession);
+        return;
+      }
 
       if (!attemptKeyRef.current || attemptKeyRef.current.fingerprint !== attemptFingerprint) {
         const key =
@@ -490,120 +660,33 @@ function Checkout() {
         return;
       }
 
-      // Handle Online Payment (Razorpay)
+      // Handle Online Payment
       if (paymentMode === "online") {
         const checkoutKeyId = (orderRes.keyId || import.meta.env["VITE_RAZORPAY_KEY_ID"] || "")
           .trim()
           .replace(/^["']|["']$/g, "");
         if (!orderRes.razorpayOrderId || !checkoutKeyId) {
           const msg =
-            "Online payment gateway is temporarily unavailable. Please choose Cash on Delivery.";
+            "Secure online payment is temporarily unavailable. Please choose Cash on Delivery.";
           setPaymentError(msg);
           toast.error(msg);
           setBusy(false);
           return;
         }
 
-        // Load Razorpay Checkout SDK
-        const loaded = await loadRazorpayScript();
-        if (!loaded || !window.Razorpay) {
-          const msg =
-            "Could not load Razorpay payment window. Please check your internet connection.";
-          setPaymentError(msg);
-          toast.error(msg);
-          setBusy(false);
-          return;
-        }
-
-        const options = {
-          key: checkoutKeyId,
-          amount: orderRes.amountInPaise,
+        const session = {
+          orderId: orderRes.orderId,
+          orderNumber: orderRes.orderNumber,
+          razorpayOrderId: orderRes.razorpayOrderId,
+          amountInPaise: orderRes.amountInPaise,
           currency: orderRes.currency || "INR",
-          name: "CAVENHUSRT",
-          description: `Order #${orderRes.orderNumber}`,
-          order_id: orderRes.razorpayOrderId,
-          prefill: {
-            name: f.name,
-            email: f.email,
-            contact: f.phone,
-          },
-          theme: {
-            color: "#0A1F3C", // CAVENHUSRT Midnight Navy
-          },
-          modal: {
-            ondismiss: () => {
-              setBusy(false);
-              const dismissMsg = isDirectBuy
-                ? "Payment cancelled. Your Buy Now item remains ready."
-                : "Payment cancelled. Your items remain in your cart.";
-              setPaymentError(dismissMsg);
-              toast.info(dismissMsg);
-            },
-          },
-          handler: async (response: {
-            razorpay_payment_id: string;
-            razorpay_order_id: string;
-            razorpay_signature: string;
-          }) => {
-            try {
-              toast.loading("Verifying payment security...", { id: "pay-verify" });
-
-              // Server-side cryptographic signature & monetary verification
-              const verifyRes = await verifyPaymentServerFn({
-                data: {
-                  authToken: sessionToken || undefined,
-                  orderId: orderRes.orderId,
-                  razorpayOrderId: response.razorpay_order_id,
-                  razorpayPaymentId: response.razorpay_payment_id,
-                  razorpaySignature: response.razorpay_signature,
-                },
-              });
-
-              toast.dismiss("pay-verify");
-
-              if (verifyRes.success) {
-                setPaymentError(null);
-                clearCompletedOrderSource();
-                setOrderSuccess({
-                  orderNumber: verifyRes.orderNumber,
-                  isCod: false,
-                  awbNumber: verifyRes.awbNumber,
-                  courierPartner: verifyRes.courierPartner,
-                });
-                toast.success(`Payment verified! Order #${verifyRes.orderNumber} confirmed.`);
-              } else {
-                const msg = "Payment verification failed. Please contact support.";
-                setPaymentError(msg);
-                toast.error(msg);
-              }
-            } catch (err) {
-              toast.dismiss("pay-verify");
-              const msg = err instanceof Error ? err.message : "Payment verification failed.";
-              setPaymentError(msg);
-              toast.error(msg);
-            } finally {
-              setBusy(false);
-            }
-          },
+          keyId: checkoutKeyId,
         };
-
-        const rzp = new window.Razorpay(options);
-        if (typeof rzp.on === "function") {
-          rzp.on("payment.failed", (failedResp: unknown) => {
-            setBusy(false);
-            const errObj = failedResp as { error?: { description?: string } };
-            const msg =
-              errObj?.error?.description ||
-              "Payment could not be completed. You can retry safely without duplicate charges.";
-            setPaymentError(msg);
-            toast.error(msg);
-          });
-        }
-        rzp.open();
+        setPendingPaymentSession(session);
+        await openRazorpaySession(session);
       }
     } catch (err) {
-      console.error("[Checkout] Order submission error:", err);
-      const msg = err instanceof Error ? err.message : "Failed to place order. Please try again.";
+      const msg = toCustomerErrorMessage(err, "order", "Failed to place order. Please try again.");
       setPaymentError(msg);
       toast.error(msg);
       setBusy(false);
@@ -614,533 +697,596 @@ function Checkout() {
     "w-full rounded-md border border-input bg-transparent px-3 py-3 text-sm outline-none transition focus:border-electric";
 
   return (
-    <form
-      onSubmit={submit}
-      className="mx-auto grid max-w-7xl gap-10 px-4 py-12 lg:grid-cols-[1fr_400px]"
-    >
-      <div className="min-w-0 space-y-8">
-        <div>
-          <h1 className="font-heading text-4xl sm:text-6xl font-bold uppercase tracking-tight text-foreground leading-none">
-            Checkout
-          </h1>
-          <p className="mt-2 text-xs sm:text-sm text-silver font-medium">
-            Official CAVENHUSRT store · Dispatched via Shiprocket from Andhra Pradesh Hub (521212)
-          </p>
-        </div>
-
-        {/* Contact Information */}
-        <section>
-          <h2 className="mb-4 font-heading text-sm sm:text-base font-bold uppercase tracking-wider text-foreground">
-            1. CONTACT INFORMATION
-          </h2>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <input
-              required
-              className={inputClass}
-              placeholder="Full name *"
-              value={f.name}
-              onChange={setField("name")}
-            />
-            <input
-              required
-              type="tel"
-              className={inputClass}
-              placeholder="Mobile number (10 digits) *"
-              value={f.phone}
-              onChange={setField("phone")}
-            />
-            <input
-              required
-              type="email"
-              className={cn(inputClass, "sm:col-span-2")}
-              placeholder="Email address for order receipt *"
-              value={f.email}
-              onChange={setField("email")}
-            />
-          </div>
-        </section>
-
-        {/* Shipping Address */}
-        <section>
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="font-heading text-sm sm:text-base font-bold uppercase tracking-wider text-foreground">
-              2. DELIVERY ADDRESS
+    <>
+      {verifyingPayment && (
+        <div
+          role="status"
+          aria-live="assertive"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-background/85 backdrop-blur-md px-4"
+        >
+          <div className="glass-panel max-w-sm w-full rounded-2xl border border-border p-8 text-center shadow-2xl">
+            <Loader2 className="mx-auto mb-4 h-9 w-9 animate-spin motion-reduce:animate-none text-electric" />
+            <h2 className="font-heading text-xl font-bold uppercase tracking-tight text-foreground">
+              Confirming Payment
             </h2>
-            <span className="flex items-center gap-1 text-xs text-silver">
-              <Truck className="h-3.5 w-3.5" /> India-wide delivery
-            </span>
+            <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
+              We&apos;re verifying your transaction and preparing your dispatch. Please keep this
+              window open.
+            </p>
+          </div>
+        </div>
+      )}
+      <form
+        onSubmit={submit}
+        className="mx-auto grid max-w-7xl gap-10 px-4 py-12 lg:grid-cols-[1fr_400px]"
+      >
+        <div className="min-w-0 space-y-8">
+          <div>
+            <h1 className="font-heading text-4xl sm:text-6xl font-bold uppercase tracking-tight text-foreground leading-none">
+              Checkout
+            </h1>
+            <p className="mt-2 text-xs sm:text-sm text-silver font-medium">
+              Official CAVENHUSRT boutique · Dispatched from our Andhra Pradesh Hub (521212)
+            </p>
           </div>
 
-          {savedAddresses.length > 0 && (
-            <div className="mb-4">
-              <p className="text-xs font-semibold text-silver uppercase tracking-wider mb-2">
-                Saved Address Book
-              </p>
-              <div className="grid gap-2 sm:grid-cols-2 mb-4">
-                {savedAddresses.map((a) => {
-                  const isSel = selectedAddressId === a.id;
-                  return (
-                    <button
-                      key={a.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedAddressId(a.id);
-                        applyAddress(a);
-                      }}
-                      className={cn(
-                        "text-left p-3 rounded-lg border text-xs transition",
-                        isSel
-                          ? "border-primary bg-primary/10 text-foreground ring-1 ring-primary"
-                          : "border-border bg-card text-muted-foreground hover:border-silver/40",
-                      )}
-                    >
-                      <div className="flex items-center justify-between font-semibold text-foreground">
-                        <span>{a.full_name}</span>
-                        {a.is_default && (
-                          <span className="text-[10px] bg-primary/20 text-primary px-1.5 py-0.5 rounded font-mono">
-                            DEFAULT
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-1 line-clamp-1">{a.address_line1}</p>
-                      <p>
-                        {a.city}, {a.state} - {a.postal_code}
-                      </p>
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedAddressId("new");
-                  }}
-                  className={cn(
-                    "text-left p-3 rounded-lg border text-xs flex items-center justify-center font-semibold transition py-4",
-                    selectedAddressId === "new"
-                      ? "border-primary bg-primary/10 text-foreground ring-1 ring-primary"
-                      : "border-dashed border-border text-muted-foreground hover:border-silver/40",
-                  )}
-                >
-                  + Deliver to a different address
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <input
-              required
-              className={cn(inputClass, "sm:col-span-2")}
-              placeholder="House / Flat / Building / Street *"
-              value={f.address}
-              onChange={setField("address")}
-            />
-            <input
-              required
-              className={inputClass}
-              placeholder="City / District *"
-              value={f.city}
-              onChange={setField("city")}
-            />
-            <select
-              required
-              className={cn(inputClass, "bg-background")}
-              value={f.state}
-              onChange={setField("state")}
-            >
-              <option value="">Select State *</option>
-              {STATES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-            <div className="sm:col-span-2">
+          {/* Contact Information */}
+          <section>
+            <h2 className="mb-4 font-heading text-sm sm:text-base font-bold uppercase tracking-wider text-foreground">
+              1. CONTACT INFORMATION
+            </h2>
+            <div className="grid gap-3 sm:grid-cols-2">
               <input
                 required
-                maxLength={6}
                 className={inputClass}
-                placeholder="PIN Code (6 digits) *"
-                value={f.pin}
-                onChange={setField("pin")}
+                placeholder="Full name *"
+                value={f.name}
+                onChange={setField("name")}
               />
-              {shippingInfo.checking && (
-                <p className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Verifying Shiprocket
-                  serviceability...
-                </p>
-              )}
-              {shippingInfo.serviceable === true && shippingInfo.providerStatus === "connected" && (
-                <div className="mt-2 space-y-2">
-                  <p className="flex flex-wrap items-center gap-2 text-xs font-semibold text-emerald-500">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>
-                      Serviceable via {shippingInfo.courier || "Shiprocket"}
-                      {shippingInfo.estimatedDelivery
-                        ? ` · Est. delivery ${shippingInfo.estimatedDelivery}`
-                        : shippingInfo.estimatedDays
-                          ? ` · Est. delivery in ${shippingInfo.estimatedDays} days`
-                          : ""}
-                      {" · Free Shipping"}
-                    </span>
-                  </p>
-                  {shippingInfo.couriers && shippingInfo.couriers.length > 1 && (
-                    <select
-                      aria-label="Select Shiprocket courier partner"
-                      value={shippingInfo.courierCompanyId || ""}
-                      onChange={(e) => {
-                        const cid = Number(e.target.value);
-                        const match = shippingInfo.couriers?.find(
-                          (c) => c.courierCompanyId === cid,
-                        );
-                        if (match) {
-                          setShippingInfo((prev) => ({
-                            ...prev,
-                            courier: match.courierName,
-                            courierCompanyId: match.courierCompanyId,
-                            shippingCharge: Math.round(match.rate),
-                            estimatedDays: match.estimatedDeliveryDays ?? undefined,
-                            estimatedDelivery: match.etd || undefined,
-                          }));
-                        }
-                      }}
-                      className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs outline-none focus:border-electric"
-                    >
-                      {shippingInfo.couriers.map((c) => (
-                        <option key={c.courierCompanyId} value={c.courierCompanyId}>
-                          {c.courierName}
-                          {c.etd ? ` (${c.etd})` : ""} — Free
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-              )}
-              {shippingInfo.providerStatus === "pending_credentials" && (
-                <p className="mt-2 flex items-center gap-2 text-xs font-semibold text-emerald-500">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Valid 6-digit Indian PIN code · Live courier rates &amp; delivery date will show
-                  once Shiprocket credentials are active
-                </p>
-              )}
-              {shippingInfo.serviceable === false &&
-                shippingInfo.providerStatus !== "pending_credentials" && (
-                  <p className="mt-2 text-xs font-semibold text-amber-300">
-                    {shippingInfo.message ||
-                      "This delivery pincode is not serviceable by Shiprocket couriers."}
-                  </p>
-                )}
+              <input
+                required
+                type="tel"
+                className={inputClass}
+                placeholder="Mobile number (10 digits) *"
+                value={f.phone}
+                onChange={setField("phone")}
+              />
+              <input
+                required
+                type="email"
+                className={cn(inputClass, "sm:col-span-2")}
+                placeholder="Email address for order receipt *"
+                value={f.email}
+                onChange={setField("email")}
+              />
             </div>
-          </div>
-        </section>
+          </section>
 
-        {/* Payment Method */}
-        <section>
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="font-heading text-sm sm:text-base font-bold uppercase tracking-wider text-foreground">
-              3. PAYMENT OPTION
-            </h2>
-            <span className="flex items-center gap-1 text-xs text-silver">
-              <ShieldCheck className="h-3.5 w-3.5" /> 256-bit SSL encrypted
-            </span>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            {METHODS.map(({ id, label, sub }) => (
-              <label
-                key={id}
-                className={cn(
-                  "flex cursor-pointer flex-col gap-1 rounded-lg border border-border p-4 transition",
-                  paymentMode === id && "border-electric bg-secondary font-bold shadow-sm",
-                )}
-              >
-                <div className="flex items-center gap-3">
-                  <input
-                    type="radio"
-                    name="paymentMode"
-                    checked={paymentMode === id}
-                    onChange={() => {
-                      setPaymentMode(id);
-                      setPaymentError(null);
-                      if (/^[1-9]\d{5}$/.test(f.pin)) {
-                        void checkPincode(f.pin, id === "cod" ? "cod" : "prepaid");
-                      }
-                    }}
-                  />
-                  <span className="text-sm font-semibold">{label}</span>
-                </div>
-                <span className="ml-6 text-xs text-muted-foreground">{sub}</span>
-              </label>
-            ))}
-          </div>
-
-          <div className="mt-4 flex items-center gap-2 text-xs text-muted-foreground">
-            <Lock className="h-3.5 w-3.5 shrink-0" />
-            <span>
-              {paymentMode === "online"
-                ? "Online payments are processed securely via Razorpay (UPI, Credit/Debit Cards, NetBanking)."
-                : "Pay in cash to the Shiprocket courier executive upon parcel arrival."}
-            </span>
-          </div>
-        </section>
-      </div>
-
-      {/* Order Summary Aside */}
-      <aside className="h-fit rounded-xl border border-border bg-card p-6 lg:sticky lg:top-24">
-        <div className="mb-4 flex items-center justify-between gap-2">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-bold tracking-brand">YOUR ORDER</h2>
-              <span
-                className={cn(
-                  "rounded px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider",
-                  isDirectBuy
-                    ? "bg-electric/20 text-electric border border-electric/30"
-                    : "bg-secondary text-silver",
-                )}
-              >
-                {isDirectBuy ? "Buy Now" : "Bag"}
+          {/* Shipping Address */}
+          <section>
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="font-heading text-sm sm:text-base font-bold uppercase tracking-wider text-foreground">
+                2. DELIVERY ADDRESS
+              </h2>
+              <span className="flex items-center gap-1 text-xs text-silver">
+                <Truck className="h-3.5 w-3.5" /> India-wide delivery
               </span>
             </div>
-          </div>
-          {isDirectBuy && checkoutItems[0] ? (
-            <Link
-              to="/product/$slug"
-              params={{ slug: checkoutItems[0].slug }}
-              className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-            >
-              <ArrowLeft className="h-3 w-3" /> Back to item
-            </Link>
-          ) : (
-            <Link
-              to="/cart"
-              className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-            >
-              <ArrowLeft className="h-3 w-3" /> Edit bag
-            </Link>
-          )}
-        </div>
 
-        <ul className="mb-5 space-y-3">
-          {checkoutItems.map((c, idx) => {
-            const p = getProduct(c.slug);
-            const itemName = c.name || p?.name;
-            if (!itemName) return null;
-            const itemPrice = c.price ?? p?.price ?? 0;
-            const itemImage = resolveProductAsset(c.image) || (p ? imageFor(p, c.color) : "");
-            const maxStock = c.maxStock ?? p?.stock?.[c.size] ?? 10;
-            return (
-              <li
-                key={`${c.slug}-${c.size}-${c.color}`}
-                className="flex gap-3 rounded-lg border border-border/60 bg-background/40 p-2.5 text-sm"
+            {savedAddresses.length > 0 && (
+              <div className="mb-4">
+                <p className="text-xs font-semibold text-silver uppercase tracking-wider mb-2">
+                  Saved Address Book
+                </p>
+                <div className="grid gap-2 sm:grid-cols-2 mb-4">
+                  {savedAddresses.map((a) => {
+                    const isSel = selectedAddressId === a.id;
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedAddressId(a.id);
+                          applyAddress(a);
+                        }}
+                        className={cn(
+                          "text-left p-3 rounded-lg border text-xs transition",
+                          isSel
+                            ? "border-primary bg-primary/10 text-foreground ring-1 ring-primary"
+                            : "border-border bg-card text-muted-foreground hover:border-silver/40",
+                        )}
+                      >
+                        <div className="flex items-center justify-between font-semibold text-foreground">
+                          <span>{a.full_name}</span>
+                          {a.is_default && (
+                            <span className="text-[10px] bg-primary/20 text-primary px-1.5 py-0.5 rounded font-mono">
+                              DEFAULT
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 line-clamp-1">{a.address_line1}</p>
+                        <p>
+                          {a.city}, {a.state} - {a.postal_code}
+                        </p>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedAddressId("new");
+                    }}
+                    className={cn(
+                      "text-left p-3 rounded-lg border text-xs flex items-center justify-center font-semibold transition py-4",
+                      selectedAddressId === "new"
+                        ? "border-primary bg-primary/10 text-foreground ring-1 ring-primary"
+                        : "border-dashed border-border text-muted-foreground hover:border-silver/40",
+                    )}
+                  >
+                    + Deliver to a different address
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <input
+                required
+                className={cn(inputClass, "sm:col-span-2")}
+                placeholder="House / Flat / Building / Street *"
+                value={f.address}
+                onChange={setField("address")}
+              />
+              <input
+                required
+                className={inputClass}
+                placeholder="City / District *"
+                value={f.city}
+                onChange={setField("city")}
+              />
+              <select
+                required
+                className={cn(inputClass, "bg-background")}
+                value={f.state}
+                onChange={setField("state")}
               >
-                {itemImage ? (
-                  <img
-                    src={itemImage}
-                    alt={itemName}
-                    width={64}
-                    height={80}
-                    decoding="async"
-                    className="h-20 w-16 rounded object-cover"
-                  />
-                ) : (
-                  <div className="h-20 w-16 rounded bg-muted flex items-center justify-center text-[10px] text-muted-foreground">
-                    CAV
-                  </div>
+                <option value="">Select State *</option>
+                {STATES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+              <div className="sm:col-span-2">
+                <input
+                  required
+                  maxLength={6}
+                  className={inputClass}
+                  placeholder="PIN Code (6 digits) *"
+                  value={f.pin}
+                  onChange={setField("pin")}
+                />
+                {shippingInfo.checking && (
+                  <p className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />{" "}
+                    Verifying delivery availability...
+                  </p>
                 )}
-                <div className="flex flex-1 flex-col">
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="font-semibold leading-snug">{itemName}</p>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${itemName}`}
-                      onClick={() => {
-                        if (isDirectBuy) {
-                          clearDirectBuy();
-                        } else {
-                          remove(idx);
+                {shippingInfo.serviceable === true &&
+                  shippingInfo.providerStatus === "connected" && (
+                    <div className="mt-2 space-y-2">
+                      <p className="flex flex-wrap items-center gap-2 text-xs font-semibold text-emerald-500">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>
+                          Serviceable via {shippingInfo.courier || "Express Courier"}
+                          {shippingInfo.estimatedDelivery
+                            ? ` · Est. delivery ${shippingInfo.estimatedDelivery}`
+                            : shippingInfo.estimatedDays
+                              ? ` · Est. delivery in ${shippingInfo.estimatedDays} days`
+                              : ""}
+                          {" · Free Shipping"}
+                        </span>
+                      </p>
+                      {shippingInfo.couriers && shippingInfo.couriers.length > 1 && (
+                        <select
+                          aria-label="Select courier partner"
+                          value={shippingInfo.courierCompanyId || ""}
+                          onChange={(e) => {
+                            const cid = Number(e.target.value);
+                            const match = shippingInfo.couriers?.find(
+                              (c) => c.courierCompanyId === cid,
+                            );
+                            if (match) {
+                              setShippingInfo((prev) => ({
+                                ...prev,
+                                courier: match.courierName,
+                                courierCompanyId: match.courierCompanyId,
+                                shippingCharge: Math.round(match.rate),
+                                estimatedDays: match.estimatedDeliveryDays ?? undefined,
+                                estimatedDelivery: match.etd || undefined,
+                              }));
+                            }
+                          }}
+                          className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs outline-none focus:border-electric"
+                        >
+                          {shippingInfo.couriers.map((c) => (
+                            <option key={c.courierCompanyId} value={c.courierCompanyId}>
+                              {c.courierName}
+                              {c.etd ? ` (${c.etd})` : ""} — Free
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  )}
+                {shippingInfo.providerStatus === "pending_credentials" && (
+                  <p className="mt-2 flex items-center gap-2 text-xs font-semibold text-emerald-500">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Valid 6-digit Indian PIN code · Live courier rates &amp; delivery estimate will
+                    update once dispatch scheduling is active
+                  </p>
+                )}
+                {shippingInfo.serviceable === false &&
+                  shippingInfo.providerStatus !== "pending_credentials" && (
+                    <p className="mt-2 text-xs font-semibold text-amber-300">
+                      {toCustomerErrorMessage(
+                        shippingInfo.message,
+                        "shipping",
+                        "This delivery pincode is currently unavailable for courier service.",
+                      )}
+                    </p>
+                  )}
+              </div>
+            </div>
+          </section>
+
+          {/* Payment Method */}
+          <section>
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="font-heading text-sm sm:text-base font-bold uppercase tracking-wider text-foreground">
+                3. PAYMENT OPTION
+              </h2>
+              <span className="flex items-center gap-1 text-xs text-silver">
+                <ShieldCheck className="h-3.5 w-3.5" /> 256-bit SSL encrypted
+              </span>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              {METHODS.map(({ id, label, sub }) => (
+                <label
+                  key={id}
+                  className={cn(
+                    "flex cursor-pointer flex-col gap-1 rounded-lg border border-border p-4 transition",
+                    paymentMode === id && "border-electric bg-secondary font-bold shadow-sm",
+                  )}
+                >
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="radio"
+                      name="paymentMode"
+                      checked={paymentMode === id}
+                      onChange={() => {
+                        setPaymentMode(id);
+                        setPaymentError(null);
+                        if (id === "cod" && pendingPaymentSession) {
+                          void releasePendingOrder(true);
+                        }
+                        if (/^[1-9]\d{5}$/.test(f.pin)) {
+                          void checkPincode(f.pin, id === "cod" ? "cod" : "prepaid");
                         }
                       }}
-                      className="text-muted-foreground transition hover:text-foreground"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    />
+                    <span className="text-sm font-semibold">{label}</span>
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    {c.color} · Size {c.size}
-                  </p>
-                  <div className="mt-auto flex items-center justify-between pt-2">
-                    <div className="flex items-center rounded border border-border">
-                      <button
-                        type="button"
-                        aria-label="Decrease quantity"
-                        disabled={c.qty <= 1}
-                        onClick={() => {
-                          if (isDirectBuy) setDirectBuyQty(c.qty - 1);
-                          else setQty(idx, c.qty - 1);
-                        }}
-                        className="px-2 py-1 text-muted-foreground hover:text-foreground disabled:opacity-40"
-                      >
-                        <Minus className="h-3 w-3" />
-                      </button>
-                      <span className="w-6 text-center text-xs font-semibold">{c.qty}</span>
-                      <button
-                        type="button"
-                        aria-label="Increase quantity"
-                        disabled={c.qty >= maxStock}
-                        onClick={() => {
-                          if (c.qty >= maxStock) {
-                            toast.error(`Only ${maxStock} left in ${c.size}`);
-                            return;
-                          }
-                          if (isDirectBuy) setDirectBuyQty(c.qty + 1);
-                          else setQty(idx, c.qty + 1);
-                        }}
-                        className="px-2 py-1 text-muted-foreground hover:text-foreground disabled:opacity-40"
-                      >
-                        <Plus className="h-3 w-3" />
-                      </button>
-                    </div>
-                    <p className="font-bold">{formatINR(itemPrice * c.qty)}</p>
-                  </div>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+                  <span className="ml-6 text-xs text-muted-foreground">{sub}</span>
+                </label>
+              ))}
+            </div>
 
-        <div className="mb-4 flex gap-2">
-          <input
-            value={couponInput}
-            onChange={(e) => setCouponInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void (async () => {
-                  const k = couponInput.trim().toUpperCase();
-                  if (!k) return;
-                  setApplyingCoupon(true);
-                  try {
-                    const res = await validateCouponServerFn({
-                      data: { code: k, subtotalRupees: checkoutPricing.subtotal },
-                    });
-                    if (res.valid && res.rule) {
-                      setActiveCoupon(res.rule.code, res.rule);
-                      setCouponInput("");
-                      toast.success(res.message);
-                    } else {
-                      toast.error(res.message || "Invalid coupon code");
-                    }
-                  } catch (err) {
-                    toast.error(err instanceof Error ? err.message : "Could not verify coupon");
-                  } finally {
-                    setApplyingCoupon(false);
-                  }
-                })();
-              }
-            }}
-            placeholder="Promo code (e.g. CAVEN10)"
-            disabled={applyingCoupon}
-            className="min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 py-2 text-xs uppercase font-bold tracking-wider outline-none focus:border-electric disabled:opacity-60"
-          />
-          <button
-            type="button"
-            disabled={applyingCoupon}
-            onClick={async () => {
-              const k = couponInput.trim().toUpperCase();
-              if (!k) {
-                toast.error("Enter a coupon code");
-                return;
-              }
-              setApplyingCoupon(true);
-              try {
-                const res = await validateCouponServerFn({
-                  data: { code: k, subtotalRupees: checkoutPricing.subtotal },
-                });
-                if (res.valid && res.rule) {
-                  setActiveCoupon(res.rule.code, res.rule);
-                  setCouponInput("");
-                  toast.success(res.message);
-                } else {
-                  toast.error(res.message || "Invalid coupon code");
-                }
-              } catch (err) {
-                toast.error(err instanceof Error ? err.message : "Could not verify coupon");
-              } finally {
-                setApplyingCoupon(false);
-              }
-            }}
-            className="rounded-md bg-secondary px-3.5 text-xs font-bold uppercase tracking-wider hover:bg-secondary/80 disabled:opacity-60"
-          >
-            {applyingCoupon ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Apply"}
-          </button>
+            <div className="mt-4 flex items-center gap-2 text-xs text-muted-foreground">
+              <Lock className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {paymentMode === "online"
+                  ? "Online payments are encrypted and processed securely (UPI, Credit/Debit Cards, NetBanking)."
+                  : "Pay in cash to the courier executive upon parcel arrival."}
+              </span>
+            </div>
+          </section>
         </div>
 
-        {activeCoupon && (
-          <div className="mb-3 flex items-center justify-between text-xs text-muted-foreground">
-            <span>Coupon applied: {activeCoupon}</span>
-            <button
+        {/* Order Summary Aside */}
+        <aside className="h-fit rounded-xl border border-border bg-card p-6 lg:sticky lg:top-24">
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-bold tracking-brand">YOUR ORDER</h2>
+                <span
+                  className={cn(
+                    "rounded px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider",
+                    isDirectBuy
+                      ? "bg-electric/20 text-electric border border-electric/30"
+                      : "bg-secondary text-silver",
+                  )}
+                >
+                  {isDirectBuy ? "Buy Now" : "Bag"}
+                </span>
+              </div>
+            </div>
+            {isDirectBuy && checkoutItems[0] ? (
+              <Link
+                to="/product/$slug"
+                params={{ slug: checkoutItems[0].slug }}
+                className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+              >
+                <ArrowLeft className="h-3 w-3" /> Back to item
+              </Link>
+            ) : (
+              <Link
+                to="/cart"
+                className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+              >
+                <ArrowLeft className="h-3 w-3" /> Edit bag
+              </Link>
+            )}
+          </div>
+
+          <ul className="mb-5 space-y-3">
+            {checkoutItems.map((c, idx) => {
+              const p = getProduct(c.slug);
+              const itemName = c.name || p?.name;
+              if (!itemName) return null;
+              const itemPrice = c.price ?? p?.price ?? 0;
+              const itemImage = resolveProductAsset(c.image) || (p ? imageFor(p, c.color) : "");
+              const maxStock = c.maxStock ?? p?.stock?.[c.size] ?? 10;
+              return (
+                <li
+                  key={`${c.slug}-${c.size}-${c.color}`}
+                  className="flex gap-3 rounded-lg border border-border/60 bg-background/40 p-2.5 text-sm"
+                >
+                  {itemImage ? (
+                    <img
+                      src={itemImage}
+                      alt={itemName}
+                      width={64}
+                      height={80}
+                      decoding="async"
+                      className="h-20 w-16 rounded object-cover"
+                    />
+                  ) : (
+                    <div className="h-20 w-16 rounded bg-muted flex items-center justify-center text-[10px] text-muted-foreground">
+                      CAV
+                    </div>
+                  )}
+                  <div className="flex flex-1 flex-col">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-semibold leading-snug">{itemName}</p>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${itemName}`}
+                        onClick={() => {
+                          if (isDirectBuy) {
+                            clearDirectBuy();
+                          } else {
+                            remove(idx);
+                          }
+                        }}
+                        className="text-muted-foreground transition hover:text-foreground"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {c.color} · Size {c.size}
+                    </p>
+                    <div className="mt-auto flex items-center justify-between pt-2">
+                      <div className="flex items-center rounded border border-border">
+                        <button
+                          type="button"
+                          aria-label="Decrease quantity"
+                          disabled={c.qty <= 1}
+                          onClick={() => {
+                            if (isDirectBuy) setDirectBuyQty(c.qty - 1);
+                            else setQty(idx, c.qty - 1);
+                          }}
+                          className="px-2 py-1 text-muted-foreground hover:text-foreground disabled:opacity-40"
+                        >
+                          <Minus className="h-3 w-3" />
+                        </button>
+                        <span className="w-6 text-center text-xs font-semibold">{c.qty}</span>
+                        <button
+                          type="button"
+                          aria-label="Increase quantity"
+                          disabled={c.qty >= maxStock}
+                          onClick={() => {
+                            if (c.qty >= maxStock) {
+                              toast.error(`Only ${maxStock} left in ${c.size}`);
+                              return;
+                            }
+                            if (isDirectBuy) setDirectBuyQty(c.qty + 1);
+                            else setQty(idx, c.qty + 1);
+                          }}
+                          className="px-2 py-1 text-muted-foreground hover:text-foreground disabled:opacity-40"
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                      </div>
+                      <p className="font-bold">{formatINR(itemPrice * c.qty)}</p>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+
+          <div className="mb-4 flex gap-2">
+            <input
+              value={couponInput}
+              onChange={(e) => setCouponInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void (async () => {
+                    const k = couponInput.trim().toUpperCase();
+                    if (!k) return;
+                    setApplyingCoupon(true);
+                    try {
+                      const res = await validateCouponServerFn({
+                        data: { code: k, subtotalRupees: checkoutPricing.subtotal },
+                      });
+                      if (res.valid && res.rule) {
+                        setActiveCoupon(res.rule.code, res.rule);
+                        setCouponInput("");
+                        toast.success(res.message);
+                      } else {
+                        toast.error(res.message || "Invalid coupon code");
+                      }
+                    } catch (err) {
+                      toast.error(toCustomerErrorMessage(err, "order", "Could not verify coupon"));
+                    } finally {
+                      setApplyingCoupon(false);
+                    }
+                  })();
+                }
+              }}
+              placeholder="Promo code (e.g. CAVEN10)"
+              disabled={applyingCoupon}
+              className="min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 py-2 text-xs uppercase font-bold tracking-wider outline-none focus:border-electric disabled:opacity-60"
+            />
+            <LoadingButton
               type="button"
-              onClick={() => setActiveCoupon(null, null)}
-              className="underline hover:text-foreground"
+              variant="secondary"
+              size="sm"
+              loading={applyingCoupon}
+              loadingText="Applying"
+              onClick={async () => {
+                const k = couponInput.trim().toUpperCase();
+                if (!k) {
+                  toast.error("Enter a coupon code");
+                  return;
+                }
+                setApplyingCoupon(true);
+                try {
+                  const res = await validateCouponServerFn({
+                    data: { code: k, subtotalRupees: checkoutPricing.subtotal },
+                  });
+                  if (res.valid && res.rule) {
+                    setActiveCoupon(res.rule.code, res.rule);
+                    setCouponInput("");
+                    toast.success(res.message);
+                  } else {
+                    toast.error(res.message || "Invalid coupon code");
+                  }
+                } catch (err) {
+                  toast.error(toCustomerErrorMessage(err, "order", "Could not verify coupon"));
+                } finally {
+                  setApplyingCoupon(false);
+                }
+              }}
+              className="px-3.5 text-xs font-bold uppercase tracking-wider"
             >
-              Remove
-            </button>
+              Apply
+            </LoadingButton>
           </div>
-        )}
 
-        <Summary
-          items={checkoutPricedItems}
-          couponCodeOverride={activeCoupon}
-          couponRuleOverride={activeCouponRule}
-          shippingFeeRupeesOverride={0}
-          courierLabel={
-            shippingInfo.providerStatus === "connected" && shippingInfo.courier
-              ? shippingInfo.courier
-              : undefined
-          }
-        />
-
-        {paymentError && (
-          <div
-            role="alert"
-            className="mt-4 rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs font-medium text-destructive"
-          >
-            {paymentError}
-          </div>
-        )}
-
-        <button
-          type="submit"
-          disabled={
-            busy ||
-            (shippingInfo.providerStatus === "connected" && shippingInfo.serviceable === false)
-          }
-          className="mt-6 flex w-full items-center justify-center gap-2 rounded-md bg-primary py-3.5 font-bold text-primary-foreground transition hover:opacity-90 disabled:opacity-60"
-        >
-          {busy ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" /> Processing order...
-            </>
-          ) : paymentMode === "online" ? (
-            `Pay ${formatINR(checkoutPricing.total)} Online via Razorpay`
-          ) : (
-            `Confirm COD Order (${formatINR(checkoutPricing.total)})`
+          {activeCoupon && (
+            <div className="mb-3 flex items-center justify-between text-xs text-muted-foreground">
+              <span>Coupon applied: {activeCoupon}</span>
+              <button
+                type="button"
+                onClick={() => setActiveCoupon(null, null)}
+                className="underline hover:text-foreground"
+              >
+                Remove
+              </button>
+            </div>
           )}
-        </button>
 
-        <p className="mt-4 text-center text-xs text-muted-foreground">
-          By placing your order, you agree to our{" "}
-          <Link to="/terms" className="underline hover:text-foreground">
-            Terms
-          </Link>{" "}
-          and{" "}
-          <Link to="/privacy" className="underline hover:text-foreground">
-            Privacy Policy
-          </Link>
-          .
-        </p>
-      </aside>
-    </form>
+          <Summary
+            items={checkoutPricedItems}
+            couponCodeOverride={activeCoupon}
+            couponRuleOverride={activeCouponRule}
+            shippingFeeRupeesOverride={0}
+            courierLabel={
+              shippingInfo.providerStatus === "connected" && shippingInfo.courier
+                ? shippingInfo.courier
+                : undefined
+            }
+          />
+
+          {paymentError && (
+            <div
+              role="alert"
+              className="mt-4 space-y-3 rounded-lg border border-amber-400/35 bg-amber-500/10 px-3.5 py-3 text-xs font-medium text-amber-100"
+            >
+              <p>{paymentError}</p>
+              {pendingPaymentSession && (
+                <div className="flex flex-wrap gap-2">
+                  <LoadingButton
+                    type="button"
+                    size="sm"
+                    loading={busy}
+                    loadingText="Opening…"
+                    onClick={() => {
+                      setBusy(true);
+                      void openRazorpaySession(pendingPaymentSession);
+                    }}
+                    className="gap-1.5 text-[11px] font-bold uppercase tracking-wider"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Retry Secure Payment
+                  </LoadingButton>
+                  <LoadingButton
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    loading={releasingPending}
+                    loadingText="Switching…"
+                    onClick={async () => {
+                      await releasePendingOrder(false);
+                      setPaymentMode("cod");
+                      if (/^[1-9]\d{5}$/.test(f.pin)) {
+                        void checkPincode(f.pin, "cod");
+                      }
+                      toast.info("Switched to Cash on Delivery. Your previous hold was released.");
+                    }}
+                    className="text-[11px] font-semibold"
+                  >
+                    Switch to Cash on Delivery
+                  </LoadingButton>
+                </div>
+              )}
+            </div>
+          )}
+
+          <LoadingButton
+            type="submit"
+            loading={busy}
+            loadingText="Processing order…"
+            disabled={
+              busy ||
+              verifyingPayment ||
+              (shippingInfo.providerStatus === "connected" && shippingInfo.serviceable === false)
+            }
+            className="mt-6 w-full py-6 text-xs sm:text-sm font-bold uppercase tracking-[0.14em]"
+          >
+            {paymentMode === "online"
+              ? `Pay ${formatINR(checkoutPricing.total)} Securely`
+              : `Confirm COD Order (${formatINR(checkoutPricing.total)})`}
+          </LoadingButton>
+
+          <p className="mt-4 text-center text-xs text-muted-foreground">
+            By placing your order, you agree to our{" "}
+            <Link to="/terms" className="underline hover:text-foreground">
+              Terms
+            </Link>{" "}
+            and{" "}
+            <Link to="/privacy" className="underline hover:text-foreground">
+              Privacy Policy
+            </Link>
+            .
+          </p>
+        </aside>
+      </form>
+    </>
   );
 }

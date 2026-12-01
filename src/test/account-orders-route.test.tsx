@@ -28,6 +28,7 @@ vi.mock("@/lib/auth", () => ({
 vi.mock("@/server/customers", () => ({
   getCustomerOrdersServerFn: (args: unknown) => getCustomerOrdersMock(args),
   getCustomerOrderDetailsServerFn: vi.fn(),
+  cancelCustomerOrderServerFn: vi.fn(),
 }));
 
 vi.mock("@/hooks/useCustomerOrdersRealtime", () => ({

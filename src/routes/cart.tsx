@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { meta } from "@/components/site/InfoPage";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingButton } from "@/components/ui/loading-button";
+import { toCustomerErrorMessage } from "@/lib/safe-error";
 import {
   SIZES,
   getProduct,
@@ -57,19 +58,19 @@ function Cart() {
     couponCode: coupon,
     couponRule,
   });
-  const remaining = Math.max(0, FREE_SHIPPING_THRESHOLD - pricing.subtotal + pricing.discount);
+  const complimentaryShippingNotice =
+    pricing.shipping === 0
+      ? "Complimentary express shipping across India included on every order."
+      : `Add ${formatINR(Math.max(0, FREE_SHIPPING_THRESHOLD - pricing.subtotal + pricing.discount))} more for complimentary shipping.`;
   return (
     <div className="mx-auto grid max-w-7xl gap-10 px-4 py-12 lg:grid-cols-[1fr_380px] font-sans">
       <div>
         <h1 className="font-heading text-4xl sm:text-6xl font-bold uppercase tracking-tight leading-none text-foreground">
           Shopping Bag
         </h1>
-        {remaining > 0 && (
-          <p className="mt-3 text-xs sm:text-sm text-silver font-medium">
-            Add <span className="font-bold text-foreground">{formatINR(remaining)}</span> more for
-            free shipping.
-          </p>
-        )}
+        <p className="mt-3 text-xs sm:text-sm text-silver font-medium">
+          {complimentaryShippingNotice}
+        </p>
         <ul className="mt-8 divide-y divide-border">
           {cart.map((c, i) => {
             const p = getProduct(c.slug);
@@ -216,7 +217,7 @@ function Cart() {
                 toast.error(res.message || "Invalid coupon code");
               }
             } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Could not verify coupon");
+              toast.error(toCustomerErrorMessage(err, "order", "Could not verify coupon"));
             } finally {
               setApplyingCoupon(false);
             }

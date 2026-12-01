@@ -1,6 +1,29 @@
+import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeft, CheckCircle2, CreditCard, MapPin, Package, ShieldCheck, X } from "lucide-react";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  CreditCard,
+  Download,
+  LifeBuoy,
+  MapPin,
+  Package,
+  ShieldCheck,
+  Truck,
+  X,
+  XCircle,
+} from "lucide-react";
 import { CustomerShipmentTimeline } from "@/components/site/CustomerShipmentTimeline";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   formatOrderDateTime,
   formatPaymentPresentation,
@@ -9,6 +32,7 @@ import {
   type CustomerOrderSummaryDTO,
   type OrderStatusTone,
 } from "@/lib/customer-orders";
+import { downloadOrderInvoice } from "@/lib/invoice";
 import { formatINR } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
 
@@ -19,6 +43,7 @@ export interface CustomerOrderDetailsPanelProps {
   refreshing: boolean;
   onRefreshTracking?: (() => void) | undefined;
   onBack?: (() => void) | undefined;
+  onCancelOrder?: ((orderId: string, reason?: string) => Promise<void>) | undefined;
 }
 
 export function statusBadgeClasses(tone: OrderStatusTone): string {
@@ -37,6 +62,28 @@ export function statusBadgeClasses(tone: OrderStatusTone): string {
   }
 }
 
+const PRE_DISPATCH_STATUSES = new Set(["pending", "pending_payment", "confirmed", "processing"]);
+
+const DISPATCHED_SHIPMENT_STATUSES = new Set([
+  "shipped",
+  "picked_up",
+  "in_transit",
+  "reached_destination_hub",
+  "out_for_delivery",
+  "delivered",
+  "rto",
+  "rto_initiated",
+  "rto_in_transit",
+  "rto_delivered",
+  "cancelled",
+]);
+
+export function isCustomerOrderCancellable(order: CustomerOrderSummaryDTO): boolean {
+  const s = (order.status || "").trim().toLowerCase();
+  const sh = (order.shipment_status || "").trim().toLowerCase();
+  return PRE_DISPATCH_STATUSES.has(s) && (!sh || !DISPATCHED_SHIPMENT_STATUSES.has(sh));
+}
+
 export function CustomerOrderDetailsPanel({
   order,
   detail,
@@ -44,6 +91,7 @@ export function CustomerOrderDetailsPanel({
   refreshing,
   onRefreshTracking,
   onBack,
+  onCancelOrder,
 }: CustomerOrderDetailsPanelProps) {
   const activeOrder = detail?.order ?? order;
   const display = resolveOrderDisplayState(activeOrder);
@@ -55,6 +103,30 @@ export function CustomerOrderDetailsPanel({
   const orderRef = activeOrder.order_number || activeOrder.id.slice(0, 8).toUpperCase();
   const placedText = formatOrderDateTime(activeOrder.created_at) || activeOrder.created_at;
   const addr = activeOrder.delivery_address;
+
+  const canCancel = Boolean(onCancelOrder && isCustomerOrderCancellable(activeOrder));
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelling, setCancelling] = useState(false);
+
+  const handleJumpToTimeline = () => {
+    const el = document.getElementById("order-shipment-timeline");
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!onCancelOrder || cancelling) return;
+    setCancelling(true);
+    try {
+      await onCancelOrder(activeOrder.id, cancelReason.trim() || undefined);
+      setCancelDialogOpen(false);
+      setCancelReason("");
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   return (
     <article
@@ -108,6 +180,47 @@ export function CustomerOrderDetailsPanel({
           {display.badgeLabel}
         </span>
       </header>
+
+      {/* Customer Functional Actions */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => downloadOrderInvoice(activeOrder)}
+          className="store-motion inline-flex items-center gap-1.5 rounded-lg border border-border bg-background/50 px-3 py-1.5 font-ui text-xs font-semibold text-silver hover:border-foreground/60 hover:text-foreground cursor-pointer"
+        >
+          <Download className="h-3.5 w-3.5 text-electric" aria-hidden="true" />
+          <span>Download Invoice</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleJumpToTimeline}
+          className="store-motion inline-flex items-center gap-1.5 rounded-lg border border-border bg-background/50 px-3 py-1.5 font-ui text-xs font-semibold text-silver hover:border-foreground/60 hover:text-foreground cursor-pointer"
+        >
+          <Truck className="h-3.5 w-3.5 text-electric" aria-hidden="true" />
+          <span>View Shipment Progress</span>
+        </button>
+
+        <Link
+          to="/contact"
+          search={{ order: orderRef } as Record<string, string>}
+          className="store-motion inline-flex items-center gap-1.5 rounded-lg border border-border bg-background/50 px-3 py-1.5 font-ui text-xs font-semibold text-silver hover:border-foreground/60 hover:text-foreground"
+        >
+          <LifeBuoy className="h-3.5 w-3.5 text-electric" aria-hidden="true" />
+          <span>Contact Support</span>
+        </Link>
+
+        {canCancel && (
+          <button
+            type="button"
+            onClick={() => setCancelDialogOpen(true)}
+            className="store-motion ml-auto inline-flex items-center gap-1.5 rounded-lg border border-red-400/35 bg-red-500/10 px-3 py-1.5 font-ui text-xs font-semibold text-red-200 hover:bg-red-500/20 cursor-pointer"
+          >
+            <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Cancel Order</span>
+          </button>
+        )}
+      </div>
 
       {/* Payment Verification Summary */}
       <div className="grid gap-3 sm:grid-cols-2">
@@ -174,7 +287,7 @@ export function CustomerOrderDetailsPanel({
                 <img
                   src={item.image}
                   alt={item.name}
-                  className="h-20 w-16 shrink-0 rounded-lg border border-border/60 object-cover bg-card"
+                  className="h-20 w-16 shrink-0 rounded-lg border border-border/60 object-contain bg-paper"
                 />
               ) : (
                 <div className="flex h-20 w-16 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-card text-muted-foreground">
@@ -296,7 +409,7 @@ export function CustomerOrderDetailsPanel({
         </section>
       </div>
 
-      {/* Complete Shiprocket Shipment Timeline rendered directly below summary */}
+      {/* Complete Shipment Timeline rendered directly below summary */}
       <CustomerShipmentTimeline
         order={activeOrder}
         detail={detail}
@@ -304,6 +417,51 @@ export function CustomerOrderDetailsPanel({
         refreshing={refreshing}
         onRefreshTracking={onRefreshTracking}
       />
+
+      {/* Pre-Dispatch Order Cancellation Confirmation */}
+      <AlertDialog open={cancelDialogOpen} onOpenChange={setCancelDialogOpen}>
+        <AlertDialogContent className="glass-panel border-border">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-heading text-xl uppercase tracking-wide">
+              Cancel Order #{orderRef}?
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-xs text-muted-foreground leading-relaxed">
+              Your reserved items will be released immediately. Prepaid amounts are refunded back to
+              your original payment method within 5–7 business days.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+
+          <div className="py-1">
+            <label
+              htmlFor={`cancel-reason-${activeOrder.id}`}
+              className="block text-[11px] font-semibold text-silver"
+            >
+              Reason (optional)
+            </label>
+            <input
+              id={`cancel-reason-${activeOrder.id}`}
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+              placeholder="e.g. Ordered incorrect size"
+              className="mt-1.5 w-full rounded-md border border-input bg-background/70 px-3 py-2 text-xs text-foreground outline-none focus:border-electric"
+            />
+          </div>
+
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={cancelling}>Keep Order</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={cancelling}
+              onClick={(e) => {
+                e.preventDefault();
+                void handleConfirmCancel();
+              }}
+              className="bg-red-600 text-white hover:bg-red-700"
+            >
+              {cancelling ? "Cancelling..." : "Confirm Cancellation"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </article>
   );
 }

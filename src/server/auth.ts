@@ -539,20 +539,6 @@ export const loginWithPhoneEmailServerFn = createServerFn({ method: "POST" })
             "The mobile number and email address do not match our registered records.",
           );
         }
-
-        // If user had no registered phone yet (e.g. legacy account), link it now
-        if (!registeredMobile) {
-          try {
-            await sql`
-              UPDATE public.profiles SET phone = ${cleanMobile}, mobile_number = ${cleanMobile} WHERE id = ${authUser.id}
-            `;
-            await sql`
-              UPDATE public.customers SET phone = ${cleanMobile} WHERE id = ${authUser.id}::uuid OR email = ${cleanEmail}
-            `;
-          } catch {
-            /* ignore */
-          }
-        }
       }
     }
 
@@ -595,6 +581,28 @@ export const loginWithPhoneEmailServerFn = createServerFn({ method: "POST" })
 
     if (!authenticated || !authUserId) {
       throw new Error("Invalid email or password. Please verify your credentials.");
+    }
+
+    // Only link a missing phone number AFTER password authentication succeeds (and verify uniqueness)
+    if (sql && authUser?.id && !registeredMobile) {
+      try {
+        const existingPhoneRows = await sql<{ id: string }[]>`
+          SELECT id FROM public.profiles
+          WHERE (mobile_number = ${cleanMobile} OR phone = ${cleanMobile})
+            AND id != ${authUser.id}::uuid
+          LIMIT 1
+        `;
+        if (!existingPhoneRows || existingPhoneRows.length === 0) {
+          await sql`
+            UPDATE public.profiles SET phone = ${cleanMobile}, mobile_number = ${cleanMobile} WHERE id = ${authUser.id}
+          `;
+          await sql`
+            UPDATE public.customers SET phone = ${cleanMobile} WHERE id = ${authUser.id}::uuid OR email = ${cleanEmail}
+          `;
+        }
+      } catch {
+        /* ignore non-critical legacy phone backfill errors */
+      }
     }
 
     const userId = authUserId;
@@ -796,7 +804,7 @@ export const resetPasswordWithOtpServerFn = createServerFn({ method: "POST" })
     }
 
     if (!updated) {
-      throw new Error("Failed to update password. Database connection unavailable.");
+      throw new Error("Unable to update your password right now. Please try again shortly.");
     }
 
     return {

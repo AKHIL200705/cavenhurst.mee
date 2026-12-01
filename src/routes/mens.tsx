@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { CollectionView } from "@/components/site/CollectionView";
 import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
 import type { Product } from "@/lib/products";
@@ -9,12 +9,12 @@ const MENS_DESCRIPTION =
   "Shop CAVENHUSRT men's & unisex streetwear collection — heavyweight boxy tees, brushed fleece hoodies, and everyday essentials across India.";
 
 export const Route = createFileRoute("/mens")({
-  loader: async (): Promise<{ products: Product[] }> => {
+  loader: async (): Promise<{ products: Product[]; error: boolean }> => {
     try {
       const catalog = await getStoreCatalogServerFn();
-      return { products: catalog || [] };
+      return { products: catalog || [], error: false };
     } catch {
-      return { products: [] };
+      return { products: [], error: true };
     }
   },
   head: ({ loaderData }) =>
@@ -40,12 +40,15 @@ export const Route = createFileRoute("/mens")({
 });
 
 function MensCollectionPage() {
-  const { products } = Route.useLoaderData();
+  const router = useRouter();
+  const { products, error } = Route.useLoaderData();
   return (
     <CollectionView
       title="Men's Collection"
       tagline="Unisex boxy cuts and heavyweight cotton staples tailored for everyday wear."
       products={products}
+      loadError={error}
+      onRetry={() => void router.invalidate()}
     />
   );
 }

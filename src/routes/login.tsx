@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { WingMark } from "@/components/site/Logo";
 import { meta } from "@/components/site/InfoPage";
 import { cn } from "@/lib/utils";
+import { toCustomerErrorMessage } from "@/lib/safe-error";
 import { parseReturnToTarget, sanitizeReturnTo } from "@/lib/welcome";
 import { useAuth } from "@/lib/auth";
 import {
@@ -116,6 +117,7 @@ function Login() {
   const [forgotNewPassword, setForgotNewPassword] = useState("");
   const [forgotConfirmPassword, setForgotConfirmPassword] = useState("");
   const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
+  const [showForgotConfirmPassword, setShowForgotConfirmPassword] = useState(false);
   const [forgotStep, setForgotStep] = useState<"request" | "reset">("request");
 
   // General UI States
@@ -513,11 +515,13 @@ function Login() {
         setTimeout(() => otpInputRefs.current[0]?.focus(), 100);
       }
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : "We couldn't send your verification code. Please try again.";
-      toast.error(msg);
+      toast.error(
+        toCustomerErrorMessage(
+          err,
+          "auth",
+          "We couldn't send your verification code. Please try again.",
+        ),
+      );
     } finally {
       setBusy(false);
     }
@@ -571,9 +575,9 @@ function Login() {
         await handlePostLoginRedirect(Boolean(res.isAdmin));
       }
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "Verification failed. Please check your code.";
-      toast.error(msg);
+      toast.error(
+        toCustomerErrorMessage(err, "auth", "Verification failed. Please check your code."),
+      );
     } finally {
       setBusy(false);
     }
@@ -617,11 +621,13 @@ function Login() {
         otpInputRefs.current[0]?.focus();
       }
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : "We couldn't send your verification code. Please try again.";
-      toast.error(msg);
+      toast.error(
+        toCustomerErrorMessage(
+          err,
+          "auth",
+          "We couldn't send your verification code. Please try again.",
+        ),
+      );
     } finally {
       setBusy(false);
     }
@@ -670,9 +676,9 @@ function Login() {
         await handlePostLoginRedirect(Boolean(res.isAdmin));
       }
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "Sign in failed. Please verify your details.";
-      toast.error(msg);
+      toast.error(
+        toCustomerErrorMessage(err, "auth", "Sign in failed. Please verify your details."),
+      );
     } finally {
       setBusy(false);
     }
@@ -708,7 +714,7 @@ function Login() {
         toast.success(`Password reset code sent to ${cleanEmail}`);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not send reset code.");
+      toast.error(toCustomerErrorMessage(err, "auth", "Could not send reset code."));
     } finally {
       setBusy(false);
     }
@@ -754,7 +760,7 @@ function Login() {
         setForgotStep("request");
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to reset password.");
+      toast.error(toCustomerErrorMessage(err, "auth", "Failed to reset password."));
     } finally {
       setBusy(false);
     }
@@ -1003,7 +1009,7 @@ function Login() {
                   <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3">
                     <Lock className="mr-3 h-4 w-4 text-muted-foreground" />
                     <input
-                      type="password"
+                      type={showForgotConfirmPassword ? "text" : "password"}
                       required
                       minLength={6}
                       value={forgotConfirmPassword}
@@ -1011,6 +1017,22 @@ function Login() {
                       placeholder="Confirm New Password"
                       className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowForgotConfirmPassword(!showForgotConfirmPassword)}
+                      aria-label={
+                        showForgotConfirmPassword
+                          ? "Hide confirm password"
+                          : "Show confirm password"
+                      }
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      {showForgotConfirmPassword ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
                   </div>
 
                   <button

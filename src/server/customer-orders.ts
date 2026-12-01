@@ -6,10 +6,14 @@ import {
   type CustomerOrderDetailDTO,
   type CustomerOrderSummaryDTO,
 } from "@/lib/customer-orders";
+import { sanitizeCustomerHistoryActor, sanitizeCustomerHistoryComment } from "@/lib/safe-error";
 import { classifyCourierScanMilestone, normalizeCustomerTrackingStage } from "@/lib/tracking";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
+import { releaseOrderInventoryReservations, restockOrderInventory } from "@/server/inventory";
+import { notifyOrderShippingMilestone } from "@/server/notifications";
 import {
+  cancelShiprocketShipment,
   isShiprocketConfigured,
   mapShiprocketStatus,
   trackShiprocketShipment,
@@ -790,14 +794,18 @@ export async function fetchAuthenticatedCustomerOrderDetails(
       id,
       order_id: String(row["order_id"] || orderId),
       status: String(row["status"] || "confirmed"),
-      comment: asNullableString(row["comment"]),
-      changed_by: asNullableString(row["changed_by"]),
+      comment: sanitizeCustomerHistoryComment(asNullableString(row["comment"])),
+      changed_by: sanitizeCustomerHistoryActor(asNullableString(row["changed_by"])),
       created_at: toIsoOrNull(row["created_at"]),
     });
   }
   for (const h of syncedTracking?.history || []) {
     if (!historyMap.has(h.id)) {
-      historyMap.set(h.id, h);
+      historyMap.set(h.id, {
+        ...h,
+        comment: sanitizeCustomerHistoryComment(h.comment),
+        changed_by: sanitizeCustomerHistoryActor(h.changed_by),
+      });
     }
   }
   const mergedHistory = Array.from(historyMap.values()).sort((a, b) => {
@@ -853,4 +861,261 @@ export async function fetchAuthenticatedCustomerOrderDetails(
     events: mergedEvents,
     history: mergedHistory,
   };
+}
+
+const CANCELLABLE_ORDER_STATUSES = new Set([
+  "pending",
+  "pending_payment",
+  "confirmed",
+  "processing",
+]);
+
+const NON_CANCELLABLE_SHIPMENT_STATUSES = new Set([
+  "shipped",
+  "picked_up",
+  "in_transit",
+  "reached_destination_hub",
+  "out_for_delivery",
+  "delivered",
+  "rto",
+  "rto_initiated",
+  "rto_in_transit",
+  "rto_delivered",
+  "cancelled",
+]);
+
+/**
+ * Cancels an eligible customer-owned order prior to courier dispatch,
+ * restores stock & coupon redemptions, records audit history, and sends an update notification.
+ */
+export async function cancelAuthenticatedCustomerOrder(
+  auth: AuthenticatedCustomerIdentity | null,
+  params: { orderId: string; reason?: string | undefined },
+): Promise<{ success: boolean; status: "cancelled" }> {
+  if (!auth) {
+    throw new Error("Please sign in to manage your order.");
+  }
+  const orderId = (params.orderId || "").trim();
+  if (!UUID_PATTERN.test(orderId)) {
+    throw new Error("Invalid order reference.");
+  }
+
+  const sql = getDb();
+  const dbAdmin = supabaseAdmin;
+
+  type CancelOrderRow = {
+    id: string;
+    order_number: string | null;
+    user_id: string | null;
+    customer_id: string | null;
+    customer_email: string | null;
+    customer_name: string | null;
+    status: string;
+    shipment_status: string | null;
+    payment_method: string | null;
+    payment_status: string | null;
+    items: unknown;
+  };
+
+  let order: CancelOrderRow | null;
+  if (sql) {
+    const rows = await sql<CancelOrderRow[]>`
+      SELECT id, order_number, user_id, customer_id, customer_email, customer_name,
+             status, shipment_status, payment_method, payment_status, items
+      FROM public.orders
+      WHERE id = ${orderId}::uuid
+      LIMIT 1
+    `;
+    order = rows[0] || null;
+  } else {
+    const { data, error } = await dbAdmin
+      .from("orders")
+      .select(
+        "id, order_number, user_id, customer_id, customer_email, customer_name, status, shipment_status, payment_method, payment_status, items",
+      )
+      .eq("id", orderId)
+      .maybeSingle();
+    if (error) {
+      console.error("[Customer Order Cancel] Read error:", error);
+      throw new Error("Unable to locate your order right now. Please try again.");
+    }
+    order = (data as CancelOrderRow | null) || null;
+  }
+
+  if (!order) {
+    throw new Error("Order not found.");
+  }
+
+  const callerEmail = auth.email?.toLowerCase().trim() || null;
+  const isOwner =
+    (order.user_id && order.user_id === auth.id) ||
+    (auth.customerUuid && order.customer_id && order.customer_id === auth.customerUuid) ||
+    (callerEmail && order.customer_email?.toLowerCase().trim() === callerEmail);
+
+  if (!isOwner) {
+    throw new Error("Unauthorized: This order belongs to another account.");
+  }
+
+  const cleanStatus = (order.status || "").trim().toLowerCase();
+  const cleanShipStatus = (order.shipment_status || "").trim().toLowerCase();
+
+  if (cleanStatus === "cancelled") {
+    throw new Error("This order is already cancelled.");
+  }
+  if (
+    !CANCELLABLE_ORDER_STATUSES.has(cleanStatus) ||
+    (cleanShipStatus && NON_CANCELLABLE_SHIPMENT_STATUSES.has(cleanShipStatus))
+  ) {
+    throw new Error(
+      "Orders that have already left our studio cannot be cancelled online. Please contact our support concierge.",
+    );
+  }
+
+  // Also check latest shipment row state before allowing cancellation
+  if (sql) {
+    const [latestShip] = await sql<{ shipment_status: string | null; status: string | null }[]>`
+      SELECT shipment_status, status FROM public.shipments
+      WHERE order_id = ${order.id}::uuid
+      ORDER BY created_at DESC LIMIT 1
+    `.catch(() => []);
+    const s1 = (latestShip?.shipment_status || latestShip?.status || "").trim().toLowerCase();
+    if (s1 && NON_CANCELLABLE_SHIPMENT_STATUSES.has(s1)) {
+      throw new Error(
+        "This shipment is already with our courier partner and can no longer be cancelled online.",
+      );
+    }
+  } else {
+    const { data: latestShip } = await dbAdmin
+      .from("shipments")
+      .select("shipment_status, status")
+      .eq("order_id", order.id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const s1 = ((latestShip?.shipment_status || latestShip?.status || "") as string)
+      .trim()
+      .toLowerCase();
+    if (s1 && NON_CANCELLABLE_SHIPMENT_STATUSES.has(s1)) {
+      throw new Error(
+        "This shipment is already with our courier partner and can no longer be cancelled online.",
+      );
+    }
+  }
+
+  // 1. Restore inventory reservation or committed stock cleanly
+  if (cleanStatus === "pending_payment") {
+    await releaseOrderInventoryReservations(order.id);
+  } else {
+    await restockOrderInventory(order, auth.id, "customer_order_cancelled");
+  }
+
+  // 2. Cancel pre-dispatch courier order if one was staged (non-blocking if local/uncreated)
+  await cancelShiprocketShipment({
+    orderId: order.id,
+    reason: params.reason?.trim() || "Cancelled by customer before dispatch",
+  }).catch((shipErr) => {
+    console.warn("[Customer Cancel] Pre-dispatch courier cleanup notice:", shipErr);
+  });
+
+  // 3. Release coupon redemption if applicable and update order status + history
+  const cleanReason =
+    params.reason?.trim().slice(0, 300) || "Cancelled by customer prior to dispatch.";
+  const isPaidOnline =
+    (order.payment_method || "").toLowerCase() === "online" &&
+    (order.payment_status || "").toLowerCase() === "paid";
+
+  if (sql) {
+    const [redemption] = await sql<{ id: string; coupon_id: string }[]>`
+      SELECT id, coupon_id FROM public.coupon_redemptions WHERE order_id = ${order.id}::uuid LIMIT 1
+    `.catch(() => []);
+    if (redemption) {
+      await sql`
+        UPDATE public.coupons SET times_used = GREATEST(0, COALESCE(times_used, 0) - 1)
+        WHERE id = ${redemption.coupon_id}::uuid
+      `.catch(() => {});
+      await sql`
+        DELETE FROM public.coupon_redemptions WHERE id = ${redemption.id}::uuid
+      `.catch(() => {});
+    }
+
+    await sql`
+      UPDATE public.orders
+      SET status = 'cancelled',
+          shipment_status = CASE
+            WHEN shipment_status IS NOT NULL AND shipment_status <> '' THEN 'cancelled'
+            ELSE shipment_status
+          END,
+          payment_status = CASE
+            WHEN payment_status = 'pending' AND payment_method = 'online' THEN 'failed'
+            WHEN payment_status = 'cod_pending' THEN 'cancelled'
+            ELSE payment_status
+          END,
+          updated_at = now()
+      WHERE id = ${order.id}::uuid
+    `;
+
+    await sql`
+      INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
+      VALUES (${order.id}::uuid, 'cancelled', ${cleanReason}, 'customer')
+    `.catch(() => {});
+  } else {
+    const { data: redemption } = await dbAdmin
+      .from("coupon_redemptions")
+      .select("id, coupon_id")
+      .eq("order_id", order.id)
+      .maybeSingle();
+    if (redemption) {
+      const { data: cp } = await dbAdmin
+        .from("coupons")
+        .select("id, times_used")
+        .eq("id", redemption.coupon_id)
+        .maybeSingle();
+      if (cp) {
+        await dbAdmin
+          .from("coupons")
+          .update({ times_used: Math.max(0, (cp.times_used || 0) - 1) })
+          .eq("id", cp.id);
+      }
+      await dbAdmin.from("coupon_redemptions").delete().eq("id", redemption.id);
+    }
+
+    const { error: updErr } = await dbAdmin
+      .from("orders")
+      .update({
+        status: "cancelled",
+        ...(order.shipment_status ? { shipment_status: "cancelled" } : {}),
+        ...(order.payment_status === "cod_pending" ? { payment_status: "cancelled" } : {}),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", order.id);
+
+    if (updErr) {
+      console.error("[Customer Order Cancel] Update failed:", updErr);
+      throw new Error("Unable to cancel this order right now. Please try again.");
+    }
+
+    await dbAdmin.from("order_status_history").insert({
+      order_id: order.id,
+      status: "cancelled",
+      comment: cleanReason,
+      changed_by: "customer",
+    });
+  }
+
+  // 4. Send idempotent customer cancellation notification
+  await notifyOrderShippingMilestone({
+    orderId: order.id,
+    eventKey: "cancelled",
+    title: `Order ${order.order_number || ""} Cancelled`.trim(),
+    message: isPaidOnline
+      ? "Your order has been cancelled before dispatch. Any prepaid refund is processed automatically to your original payment method."
+      : "Your order has been cancelled prior to studio dispatch.",
+    orderNumber: order.order_number,
+    customerEmail: order.customer_email,
+    customerName: order.customer_name,
+    customerAuthUid: order.user_id,
+    customerId: order.customer_id,
+  }).catch(() => {});
+
+  return { success: true, status: "cancelled" };
 }

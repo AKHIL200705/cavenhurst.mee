@@ -1,7 +1,8 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { ArrowRight, Gem, RefreshCw, ShieldCheck, Truck } from "lucide-react";
 import { ProductCard } from "@/components/site/ProductCard";
 import { WingMark } from "@/components/site/Logo";
+import { ErrorState } from "@/components/ui/error-state";
 import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
 import { resolveProductSrcSet, type Product } from "@/lib/products";
 import { buildSeoHead, websiteJsonLd } from "@/lib/seo";
@@ -17,13 +18,13 @@ import fabric from "@/assets/fabric-navy.webp";
 import fabricSm from "@/assets/fabric-navy-sm.webp";
 
 export const Route = createFileRoute("/")({
-  loader: async (): Promise<{ products: Product[] }> => {
+  loader: async (): Promise<{ products: Product[]; error: boolean }> => {
     try {
       const catalog = await getStoreCatalogServerFn();
-      return { products: catalog || [] };
+      return { products: catalog || [], error: false };
     } catch (err) {
-      console.error("[Home] Error loading store catalog from database:", err);
-      return { products: [] };
+      console.error("[Home] Error loading store catalog:", err);
+      return { products: [], error: true };
     }
   },
   head: () =>
@@ -48,7 +49,8 @@ const collections = [
 ];
 
 function Home() {
-  const { products } = Route.useLoaderData();
+  const router = useRouter();
+  const { products, error } = Route.useLoaderData();
   const arrivals = products.filter((p) => p.isNew);
   return (
     <>
@@ -130,7 +132,7 @@ function Home() {
                 height={1008}
                 loading="lazy"
                 decoding="async"
-                className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-110"
+                className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-110 motion-reduce:transition-none motion-reduce:group-hover:scale-100"
               />
               <div className="absolute inset-0 bg-fade-gradient" />
               <span className="absolute bottom-3 left-3 right-3 flex items-center gap-1.5 font-heading text-base font-bold uppercase tracking-wide sm:bottom-4 sm:left-4 sm:right-4 sm:gap-2 sm:text-xl">
@@ -154,13 +156,22 @@ function Home() {
             View All <ArrowRight className="h-4 w-4" />
           </Link>
         </div>
-        <div className="mt-6 flex snap-x gap-4 overflow-x-auto pb-4">
-          {arrivals.map((p) => (
-            <div key={p.slug} className="w-56 shrink-0 snap-start sm:w-64">
-              <ProductCard p={p} />
-            </div>
-          ))}
-        </div>
+        {error ? (
+          <ErrorState
+            title="Unable to load new arrivals"
+            description="We could not retrieve the latest pieces right now. Please try again."
+            onRetry={() => void router.invalidate()}
+            className="mt-6"
+          />
+        ) : (
+          <div className="mt-6 flex snap-x gap-4 overflow-x-auto pb-4">
+            {arrivals.map((p) => (
+              <div key={p.slug} className="w-56 shrink-0 snap-start sm:w-64">
+                <ProductCard p={p} />
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="cv-auto relative overflow-hidden border-y border-border">

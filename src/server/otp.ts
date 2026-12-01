@@ -242,9 +242,9 @@ export async function sendEmailJsOtp(params: {
   const purpose = params.purpose || "registration";
 
   if (!serviceId || !templateId || !publicKey) {
-    const errorMsg =
+    const internalMsg =
       "Email delivery service is not configured. Missing EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, or EMAILJS_PUBLIC_KEY in environment.";
-    console.error("[EmailJS Config Error]:", errorMsg);
+    console.error("[EmailJS Config Error]:", internalMsg);
 
     await logEmailDiagnostic({
       recipient: params.toEmail,
@@ -253,12 +253,12 @@ export async function sendEmailJsOtp(params: {
       backendStatus: "FAILED",
       emailjsStatus: "FAILED",
       errorCategory: "MISSING_ENV_VARS",
-      diagnosticMessage: errorMsg,
+      diagnosticMessage: internalMsg,
     });
 
     return {
       success: false,
-      error: errorMsg,
+      error: "Verification email service is temporarily unavailable. Please try again shortly.",
       errorCategory: "MISSING_ENV_VARS",
     };
   }
@@ -324,27 +324,21 @@ export async function sendEmailJsOtp(params: {
       console.error("[EmailJS Error]:", res.status, errText);
 
       let category = "API_ERROR";
-      let userFriendlyError = `Failed to deliver verification email (${res.status}): ${errText || res.statusText}`;
+      const userFriendlyError =
+        res.status === 403 || res.status === 429
+          ? "Verification emails are temporarily rate-limited. Please wait a few minutes and try again."
+          : "Unable to deliver the verification code right now. Please try again in a moment.";
 
       if (errText.includes("Invalid grant")) {
         category = "GMAIL_AUTH_EXPIRED";
-        userFriendlyError =
-          "Email service authorization expired. Please reconnect your Gmail account in the EmailJS dashboard.";
       } else if (errText.includes("API access from non-browser environments")) {
         category = "NON_BROWSER_BLOCKED";
-        userFriendlyError =
-          "Server email access is disabled. Please enable 'Allow EmailJS API for non-browser applications' in EmailJS Account Security.";
       } else if (errText.includes("recipients address is empty")) {
         category = "RECIPIENT_EMPTY";
-        userFriendlyError =
-          "EmailJS template recipient mapping error: Ensure your template's 'To Email' field uses {{email}} or {{to_email}}.";
       } else if (res.status === 400 || res.status === 404) {
         category = "INVALID_CONFIG";
-        userFriendlyError = `Invalid EmailJS configuration: ${errText || "Service ID or Template ID not found."}`;
       } else if (res.status === 403 || res.status === 429) {
         category = "RATE_LIMIT";
-        userFriendlyError =
-          "Email sending limit or quota reached in EmailJS. Please verify your EmailJS dashboard quota.";
       }
 
       await logEmailDiagnostic({
@@ -514,7 +508,10 @@ export async function createOrUpdateOtpRecord(params: {
   // 2. Direct PostgreSQL Storage Engine Fallback
   const sql = getDb();
   if (!sql) {
-    return { success: false, error: "Database and cache services are currently unreachable." };
+    return {
+      success: false,
+      error: "Verification service is temporarily unavailable. Please try again shortly.",
+    };
   }
 
   try {
@@ -575,7 +572,10 @@ export async function createOrUpdateOtpRecord(params: {
     return { success: true };
   } catch (err) {
     console.error("[OTP Store Error]:", err);
-    return { success: false, error: "Database error recording verification code." };
+    return {
+      success: false,
+      error: "Unable to process your verification code right now. Please try again.",
+    };
   }
 }
 
@@ -882,7 +882,10 @@ export async function createOrUpdateRegistrationSession(params: {
   // Postgres Fallback
   const sql = getDb();
   if (!sql) {
-    return { success: false, error: "Database and cache services are currently unreachable." };
+    return {
+      success: false,
+      error: "Verification service is temporarily unavailable. Please try again shortly.",
+    };
   }
 
   try {

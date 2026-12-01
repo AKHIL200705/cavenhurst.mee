@@ -18,6 +18,14 @@ import {
   processVerifyOtpApi,
   processResendOtpApi,
 } from "./server/auth-api.server";
+import {
+  ADMIN_SESSION_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+  getAuthenticatedCustomerId,
+  setSessionCookie,
+  setSessionHintCookie,
+} from "./server/auth-helpers";
+import { toCustomerErrorMessage } from "./lib/safe-error";
 import { generateRobotsTxt, generateSitemapXml } from "./server/seo";
 
 // h3 swallows in-handler throws into a normal 500 Response with body
@@ -127,7 +135,7 @@ async function handleAuthApiRoute(request: Request, url: URL): Promise<Response 
         headers: { "Content-Type": "application/json" },
       });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to send verification code";
+      const msg = toCustomerErrorMessage(err, "auth", "Failed to send verification code.");
       return new Response(JSON.stringify({ success: false, error: msg }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
@@ -139,15 +147,20 @@ async function handleAuthApiRoute(request: Request, url: URL): Promise<Response 
     try {
       const body = await request.json().catch(() => ({}));
       const result = await processVerifyOtpApi(body);
+      if (result.sessionToken) {
+        setSessionCookie(SESSION_COOKIE_NAME, result.sessionToken);
+        setSessionHintCookie();
+      }
       return new Response(JSON.stringify(result), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : "Invalid registration key. Please request a new verification code.";
+      const msg = toCustomerErrorMessage(
+        err,
+        "auth",
+        "Invalid registration key. Please request a new verification code.",
+      );
       return new Response(JSON.stringify({ success: false, error: msg }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
@@ -164,7 +177,7 @@ async function handleAuthApiRoute(request: Request, url: URL): Promise<Response 
         headers: { "Content-Type": "application/json" },
       });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to resend verification code";
+      const msg = toCustomerErrorMessage(err, "auth", "Failed to resend verification code.");
       return new Response(JSON.stringify({ success: false, error: msg }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
@@ -176,14 +189,42 @@ async function handleAuthApiRoute(request: Request, url: URL): Promise<Response 
 }
 
 /**
- * Handles REST API Razorpay checkout endpoints (/api/create-order, /api/verify-payment).
+ * Handles REST API checkout payment endpoints (/api/create-order, /api/verify-payment).
+ * Requires an authenticated customer session so external callers cannot abuse merchant keys.
  */
+function extractRequestAuthToken(request: Request): string | undefined {
+  const authHeader = request.headers.get("authorization");
+  if (authHeader && /^Bearer\s+/i.test(authHeader)) {
+    const bearer = authHeader.replace(/^Bearer\s+/i, "").trim();
+    if (bearer) return bearer;
+  }
+  const cookieHeader = request.headers.get("cookie") || "";
+  if (!cookieHeader) return undefined;
+  for (const cookieName of [SESSION_COOKIE_NAME, ADMIN_SESSION_COOKIE_NAME]) {
+    const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${cookieName}=([^;]+)`));
+    if (match?.[1]) {
+      const decoded = decodeURIComponent(match[1]).trim();
+      if (decoded) return decoded;
+    }
+  }
+  return undefined;
+}
+
 async function handleRazorpayApiRoute(request: Request, url: URL): Promise<Response | null> {
   if (request.method !== "POST") return null;
   const pathname = url.pathname.replace(/\/+$/, "");
 
   if (pathname !== "/api/create-order" && pathname !== "/api/verify-payment") {
     return null;
+  }
+
+  const passedToken = extractRequestAuthToken(request);
+  const authUser = await getAuthenticatedCustomerId(passedToken);
+  if (!authUser) {
+    return new Response(JSON.stringify({ error: "Please sign in to continue with payment." }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
   }
 
   let body: unknown;

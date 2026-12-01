@@ -170,7 +170,11 @@ export function CustomerShipmentTimeline({
   };
 
   return (
-    <section aria-label="Shipment Timeline" className="space-y-5 border-t border-border/80 pt-6">
+    <section
+      id="order-shipment-timeline"
+      aria-label="Shipment Timeline"
+      className="space-y-5 border-t border-border/80 pt-6"
+    >
       {/* Header Row */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
@@ -239,7 +243,7 @@ export function CustomerShipmentTimeline({
               </span>
               <span className="mt-1 inline-flex items-center gap-1.5 font-semibold text-foreground">
                 <Truck className="h-3.5 w-3.5 text-electric" />
-                {courierName || "Assigned via Shiprocket"}
+                {courierName || "Assigned Courier Partner"}
               </span>
             </div>
 
@@ -308,7 +312,7 @@ export function CustomerShipmentTimeline({
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-border/50 pt-2.5 text-[11px]">
               {shiprocketOrderId && (
                 <span className="text-muted-foreground">
-                  Shiprocket Order ID:{" "}
+                  Dispatch Reference:{" "}
                   <strong className="font-mono text-silver">#{shiprocketOrderId}</strong>
                 </span>
               )}
@@ -402,7 +406,11 @@ export function CustomerShipmentTimeline({
               const scanDetails = buildCourierScanCaption(ev);
               const scanTime = formatOrderDateTime(ev.event_time || ev.created_at);
               return (
-                <li key={ev.id || `${ev.awb_number}-${ev.status}-${index}`} className="relative">
+                <li
+                  key={ev.id || `${ev.awb_number}-${ev.status}-${index}`}
+                  style={{ "--stagger-index": index } as React.CSSProperties}
+                  className="stagger-reveal relative"
+                >
                   <span
                     aria-hidden="true"
                     className={cn(
@@ -410,7 +418,7 @@ export function CustomerShipmentTimeline({
                       isEx
                         ? "border-amber-300 bg-amber-400"
                         : isLatest
-                          ? "border-foreground bg-electric"
+                          ? "tracking-beacon border-foreground bg-electric"
                           : "border-silver/50 bg-background",
                     )}
                   />
@@ -461,13 +469,13 @@ export function CustomerShipmentTimeline({
                 {displayState.isCancelled
                   ? "Shipment cancelled before courier scan"
                   : loadingDetail
-                    ? "Checking Shiprocket for courier scans..."
+                    ? "Checking live courier scans..."
                     : "Awaiting courier handover"}
               </p>
               <p className="text-muted-foreground leading-relaxed">
                 {displayState.isCancelled
                   ? "No courier transit scans were recorded after cancellation."
-                  : "Real-time courier hub scans from Shiprocket will appear here as soon as the parcel is scanned by the carrier."}
+                  : "Real-time courier hub scans will appear here as soon as the parcel is scanned by the carrier."}
               </p>
             </div>
           </div>
