@@ -135,45 +135,48 @@ describe("ProductSizeSelector redesign", () => {
   });
 });
 
-describe("CustomerDashboardOverview redesigned Account cards", () => {
-  it("renders profile header, preferences card, shopping activity, real payments/services, and coupons card without fake entries", () => {
+describe("CustomerDashboardOverview consolidated mobile-first Account UI", () => {
+  it("renders exactly one instance of each Account destination and removes duplicate dashboard clutter", () => {
     const onNavigate = vi.fn();
+    const onSignOut = vi.fn();
     render(
       <CustomerDashboardOverview
         customerName="Akhil Kumar"
         customerEmail="akhil@example.com"
         customerPhone="9876543210"
         sizePreference="L"
-        orders={[]}
-        savedBagCount={2}
+        ordersCount={4}
         wishlistCount={3}
         addressesCount={1}
         couponsCount={2}
-        onSelectOrder={vi.fn()}
         onNavigateSection={onNavigate}
-        onEditProfile={vi.fn()}
+        onSignOut={onSignOut}
       />,
     );
 
+    expect(screen.getByRole("heading", { name: /^My Profile$/i })).toBeInTheDocument();
     expect(screen.getByText("Akhil Kumar")).toBeInTheDocument();
-    expect(screen.getByText(/Size Fit: L/)).toBeInTheDocument();
-    expect(screen.getByText(/Akhil's Preferences/i)).toBeInTheDocument();
-    expect(
-      screen.getByText(/Personal Details, Saved Addresses, Size Preferences/i),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /My Orders/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Wishlist/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Coupons/i })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /My Orders/i })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /Wishlist/i })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /Personal Details/i })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /Saved Addresses/i })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /Rewards & Coupons/i })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /Sign Out/i })).toHaveLength(1);
 
-    // Ensure no unimplemented/fake financial or third-party cards leaked
+    // Ensure duplicate dashboard / fake financial / admin elements do not exist
     expect(
-      screen.queryByText(/Credit Card|Pay Later|Personal Loan|Gift Cards|MynCash/i),
+      screen.queryByText(
+        /Private Client Dashboard|Atelier Account|Total Orders|Active Orders|Total Spent|Recent Orders|Saved Bag|Admin Console|Credit Card|Pay Later|Personal Loan|Gift Cards|MynCash/i,
+      ),
     ).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /Akhil's Preferences/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Personal Details/i }));
     expect(onNavigate).toHaveBeenCalledWith("profile");
 
-    fireEvent.click(screen.getByRole("button", { name: /Coupons/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Rewards & Coupons/i }));
     expect(onNavigate).toHaveBeenCalledWith("coupons");
+
+    fireEvent.click(screen.getByRole("button", { name: /Sign Out/i }));
+    expect(onSignOut).toHaveBeenCalledTimes(1);
   });
 });

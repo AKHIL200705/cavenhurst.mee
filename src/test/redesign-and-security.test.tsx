@@ -60,7 +60,6 @@ import {
   type CustomerOrderSummaryDTO,
 } from "@/lib/customer-orders";
 import { OrderCard3D } from "@/components/account/OrderCard3D";
-import { AccountSidebar } from "@/components/account/AccountSidebar";
 import { CustomerDashboardOverview } from "@/components/account/CustomerDashboardOverview";
 import { cancelAuthenticatedCustomerOrder } from "@/server/customer-orders";
 
@@ -231,46 +230,43 @@ describe("Luxury customer order UI, invoice, and Out for Delivery filter", () =>
     expect(onInspect).toHaveBeenCalledTimes(1);
   });
 
-  it("renders CustomerDashboardOverview statistics and AccountSidebar controls cleanly", () => {
+  it("renders clean single-instance Account navigation menu without dashboard statistics or sidebars", () => {
     const onSelectSection = vi.fn();
     const onSignOut = vi.fn();
-    const orders = [
-      buildSampleOrder({ status: "delivered", shipment_status: "delivered", total: 2000 }),
-      buildSampleOrder({
-        id: "33333333-3333-4333-8333-333333333333",
-        order_number: "CVH-2026-0090",
-        status: "cancelled",
-        shipment_status: "cancelled",
-        total: 1500,
-      }),
-    ];
 
     render(
-      <div>
-        <AccountSidebar
-          activeSection="overview"
-          onSelectSection={onSelectSection}
-          ordersCount={orders.length}
-          wishlistCount={3}
-          onSignOut={onSignOut}
-        />
-        <CustomerDashboardOverview
-          customerName="Rhea Kapoor"
-          orders={orders}
-          savedBagCount={1}
-          wishlistCount={3}
-          addressesCount={2}
-          onSelectOrder={vi.fn()}
-          onNavigateSection={onSelectSection}
-        />
-      </div>,
+      <CustomerDashboardOverview
+        customerName="Rhea Kapoor"
+        customerEmail="rhea@example.com"
+        ordersCount={2}
+        wishlistCount={3}
+        addressesCount={2}
+        couponsCount={1}
+        onNavigateSection={onSelectSection}
+        onSignOut={onSignOut}
+      />,
     );
 
-    expect(screen.getAllByText(/Rhea/).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("Total Orders")).toBeInTheDocument();
-    expect(screen.getAllByText("Delivered").length).toBeGreaterThanOrEqual(1);
-    fireEvent.click(screen.getAllByRole("button", { name: /My Orders/i })[0]!);
+    expect(screen.getByText("Rhea Kapoor")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /^My Profile$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /My Orders/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Wishlist/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Personal Details/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Saved Addresses/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Rewards & Coupons/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Sign Out/i })).toBeInTheDocument();
+
+    // Ensure removed Private Client Dashboard elements do not render
+    expect(screen.queryByText(/Private Client Dashboard/i)).toBeNull();
+    expect(screen.queryByText(/Total Orders/i)).toBeNull();
+    expect(screen.queryByText(/Saved Bag/i)).toBeNull();
+    expect(screen.queryByText(/Admin Console/i)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /My Orders/i }));
     expect(onSelectSection).toHaveBeenCalledWith("orders");
+
+    fireEvent.click(screen.getByRole("button", { name: /Sign Out/i }));
+    expect(onSignOut).toHaveBeenCalledTimes(1);
   });
 });
 

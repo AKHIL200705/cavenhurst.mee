@@ -301,10 +301,17 @@ test.describe("Authenticated Account Redesign & Account-Only Footer Rule", () =>
       await page.goto("/account");
       await page.waitForLoadState("networkidle");
       await expect(page.getByText("Aarav Mehta")).toBeVisible({ timeout: 15_000 });
-      await expect(page.getByText(/Aarav's Preferences/i)).toBeVisible();
-      await expect(page.getByRole("button", { name: /My Orders/i }).first()).toBeVisible();
-      await expect(page.getByRole("button", { name: /Wishlist/i }).first()).toBeVisible();
-      await expect(page.getByRole("button", { name: /Coupons/i }).first()).toBeVisible();
+      await expect(page.getByRole("heading", { name: /^My Profile$/i })).toBeVisible();
+      await expect(page.getByRole("button", { name: /My Orders/i })).toHaveCount(1);
+      await expect(page.getByRole("button", { name: /Wishlist/i })).toHaveCount(1);
+      await expect(page.getByRole("button", { name: /Personal Details/i })).toHaveCount(1);
+      await expect(page.getByRole("button", { name: /Saved Addresses/i })).toHaveCount(1);
+      await expect(page.getByRole("button", { name: /Rewards & Coupons/i })).toHaveCount(1);
+      await expect(page.getByRole("button", { name: /Sign Out/i })).toHaveCount(1);
+      await expect(page.getByText(/Private Client Dashboard/i)).toHaveCount(0);
+      await expect(page.getByText(/Saved Bag/i)).toHaveCount(0);
+      await expect(page.getByText(/Total Orders/i)).toHaveCount(0);
+      await expect(page.getByText(/Admin Console/i)).toHaveCount(0);
       await expect(page.locator("footer")).toBeVisible();
 
       const overflow = await page.evaluate(() => ({
