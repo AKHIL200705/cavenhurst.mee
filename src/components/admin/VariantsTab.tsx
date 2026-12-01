@@ -3,6 +3,7 @@ import { formatINR } from "@/lib/pricing";
 import { Plus, Edit2, Trash2, RefreshCw, Layers, X, Loader2, Search } from "lucide-react";
 import { toast } from "sonner";
 import { TableSkeletonRows } from "@/components/ui/skeletons";
+import { SIZES } from "@/lib/products";
 import { saveAdminVariantServerFn, deleteAdminVariantServerFn } from "@/server/admin";
 
 export interface AdminVariantItem {
@@ -342,7 +343,7 @@ export function VariantsTab({
                   value={form.size}
                   onChange={(e) => setForm({ ...form, size: e.target.value })}
                 >
-                  {["XS", "S", "M", "L", "XL", "XXL"].map((s) => (
+                  {SIZES.map((s) => (
                     <option key={s} value={s}>
                       {s}
                     </option>

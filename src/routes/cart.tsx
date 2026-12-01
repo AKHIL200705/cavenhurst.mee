@@ -5,7 +5,14 @@ import { toast } from "sonner";
 import { meta } from "@/components/site/InfoPage";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingButton } from "@/components/ui/loading-button";
-import { SIZES, getProduct, imageFor, resolveProductAsset, type Size } from "@/lib/products";
+import {
+  SIZES,
+  getProduct,
+  imageFor,
+  isAllowedSize,
+  resolveProductAsset,
+  type Size,
+} from "@/lib/products";
 import { calculateOrderPricingPaise, FREE_SHIPPING_THRESHOLD, formatINR } from "@/lib/pricing";
 import { Summary } from "@/components/site/Summary";
 import { useStore } from "@/lib/store";
@@ -72,7 +79,8 @@ function Cart() {
             const itemImage = resolveProductAsset(c.image) || (p ? imageFor(p, c.color) : "");
             const stockMap = c.sizeStock || p?.stock || {};
             const maxStock = c.maxStock ?? stockMap[c.size] ?? 10;
-            const availableSizes = SIZES.filter((s) => (stockMap[s] ?? 1) > 0 || s === c.size);
+            const isLegacyDiscontinuedSize = !isAllowedSize(c.size);
+            const availableSizes = SIZES.filter((s) => (stockMap[s] ?? 1) > 0);
             const availableColors =
               c.availableColors && c.availableColors.length > 0
                 ? c.availableColors
@@ -134,6 +142,11 @@ function Cart() {
                       }}
                       className="rounded border border-border bg-background px-2 py-1 text-xs font-medium text-foreground outline-none focus:border-electric"
                     >
+                      {isLegacyDiscontinuedSize && (
+                        <option value={c.size} disabled>
+                          Size {c.size} (Unavailable)
+                        </option>
+                      )}
                       {availableSizes.map((s) => (
                         <option key={s} value={s}>
                           Size {s}

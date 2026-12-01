@@ -3,7 +3,7 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
 import { getAuthenticatedCustomerId } from "./auth-helpers";
 import { getVariantAvailableStock, parseStockMap } from "./inventory";
-import { resolveProductAsset, type Size } from "@/lib/products";
+import { isAllowedSize, resolveProductAsset, type Size } from "@/lib/products";
 
 export interface CartItemData {
   slug: string;
@@ -249,7 +249,9 @@ async function getCartItemsFromDb(cartId: string): Promise<CartItemData[]> {
             const rawColors = Array.isArray(prod?.colors) ? prod.colors : [];
             const availableColors = rawColors
               .map((c) =>
-                typeof c === "object" && c && "name" in c ? String((c as { name: unknown }).name) : "",
+                typeof c === "object" && c && "name" in c
+                  ? String((c as { name: unknown }).name)
+                  : "",
               )
               .filter(Boolean);
 
@@ -401,13 +403,18 @@ export const syncCartServerFn = createServerFn({ method: "POST" })
     if (sql) {
       if (data.guestCart && data.guestCart.length > 0) {
         for (const item of data.guestCart) {
-          if (!item.slug || item.qty <= 0) continue;
+          if (!item.slug || item.qty <= 0 || !isAllowedSize(item.size)) continue;
           try {
             const [prod] = await sql<{ id: string; slug: string; price: number; stock: unknown }[]>`
               SELECT id, slug, price, stock FROM public.products WHERE slug = ${item.slug} AND is_published = true LIMIT 1
             `;
             if (!prod) continue;
-            const available = await resolveCartItemStock(prod.id, prod.stock, item.size, item.color);
+            const available = await resolveCartItemStock(
+              prod.id,
+              prod.stock,
+              item.size,
+              item.color,
+            );
             if (available <= 0) continue;
 
             const [existing] = await sql<{ id: string; quantity: number }[]>`
@@ -459,7 +466,7 @@ export const syncCartServerFn = createServerFn({ method: "POST" })
     // Merge guest cart if items provided
     if (data.guestCart && data.guestCart.length > 0) {
       for (const item of data.guestCart) {
-        if (!item.slug || item.qty <= 0) continue;
+        if (!item.slug || item.qty <= 0 || !isAllowedSize(item.size)) continue;
 
         // Verify product in database
         const { data: prod } = await supabaseAdmin
@@ -561,6 +568,9 @@ export const updateCartItemServerFn = createServerFn({ method: "POST" })
 
       if (data.action === "add" && data.item) {
         const item = data.item;
+        if (!isAllowedSize(item.size)) {
+          throw new Error("Only sizes S, M, L, and XL are supported.");
+        }
         const [prod] = await sql<{ id: string; slug: string; price: number; stock: unknown }[]>`
           SELECT id, slug, price, stock FROM public.products WHERE slug = ${item.slug} AND is_published = true LIMIT 1
         `;
@@ -591,7 +601,9 @@ export const updateCartItemServerFn = createServerFn({ method: "POST" })
         const [prod] = await sql<{ id: string; stock: unknown }[]>`
           SELECT id, stock FROM public.products WHERE slug = ${item.slug} LIMIT 1
         `;
-        const available = prod?.id ? await resolveCartItemStock(prod.id, prod.stock, item.size, item.color) : 0;
+        const available = prod?.id
+          ? await resolveCartItemStock(prod.id, prod.stock, item.size, item.color)
+          : 0;
         const clampedQty = Math.max(1, Math.min(item.qty, available > 0 ? available : item.qty));
         await sql`
           UPDATE public.cart_items SET quantity = ${clampedQty}, updated_at = now()
@@ -607,6 +619,9 @@ export const updateCartItemServerFn = createServerFn({ method: "POST" })
         `;
       } else if (data.action === "updateVariant" && data.item) {
         const item = data.item;
+        if (!isAllowedSize(item.size)) {
+          throw new Error("Only sizes S, M, L, and XL are supported.");
+        }
         const [prod] = await sql<{ id: string; price: number; stock: unknown }[]>`
           SELECT id, price, stock FROM public.products WHERE slug = ${item.slug} AND is_published = true LIMIT 1
         `;
@@ -627,7 +642,10 @@ export const updateCartItemServerFn = createServerFn({ method: "POST" })
             LIMIT 1
           `;
           if (targetRow && sourceRow && targetRow.id !== sourceRow.id) {
-            const mergedQty = Math.min(targetRow.quantity + safeQty, available > 0 ? available : targetRow.quantity + safeQty);
+            const mergedQty = Math.min(
+              targetRow.quantity + safeQty,
+              available > 0 ? available : targetRow.quantity + safeQty,
+            );
             await sql`
               UPDATE public.cart_items SET quantity = ${mergedQty}, unit_price = ${prod.price}, updated_at = now()
               WHERE id = ${targetRow.id}
@@ -653,6 +671,9 @@ export const updateCartItemServerFn = createServerFn({ method: "POST" })
 
     if (data.action === "add" && data.item) {
       const item = data.item;
+      if (!isAllowedSize(item.size)) {
+        throw new Error("Only sizes S, M, L, and XL are supported.");
+      }
       const { data: prod } = await supabaseAdmin
         .from("products")
         .select("id, slug, price, stock, is_published")
@@ -734,6 +755,9 @@ export const updateCartItemServerFn = createServerFn({ method: "POST" })
         .eq("color", data.item.color);
     } else if (data.action === "updateVariant" && data.item) {
       const item = data.item;
+      if (!isAllowedSize(item.size)) {
+        throw new Error("Only sizes S, M, L, and XL are supported.");
+      }
       const prevSize = data.prevSize || item.size;
       const prevColor = data.prevColor || item.color;
 

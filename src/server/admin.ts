@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
-import { PRODUCTS } from "@/lib/products";
+import { PRODUCTS, SIZES, isAllowedSize } from "@/lib/products";
 import { invalidateCatalogCache, invalidateProductReviewsCache } from "./catalog";
 import { refundRazorpayPayment } from "./razorpay";
 import {
@@ -2304,6 +2304,10 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
     const p = data.product;
+    const sanitizedStock: Record<string, number> = {};
+    for (const sz of SIZES) {
+      sanitizedStock[sz] = Math.max(0, Number(p.stock?.[sz]) || 0);
+    }
 
     const sql = getDb();
     if (sql) {
@@ -2321,7 +2325,7 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
                 fit = ${p.fit || null},
                 description = ${p.description || null},
                 colors = ${sql.json(p.colors || [])},
-                stock = ${sql.json(p.stock || {})},
+                stock = ${sql.json(sanitizedStock)},
                 images = ${p.images || []},
                 is_new = ${p.is_new ?? true},
                 is_published = ${p.is_published ?? true},
@@ -2341,7 +2345,7 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
               colors, stock, images, is_new, is_published, is_featured, rank, updated_at
             ) VALUES (
               ${p.slug}, ${p.name}, ${p.category_slug}, ${p.price}, ${p.mrp}, ${p.fabric || null}, ${p.fit || null}, ${p.description || null},
-              ${sql.json(p.colors || [])}, ${sql.json(p.stock || {})}, ${p.images || []}, ${p.is_new ?? true}, ${p.is_published ?? true}, ${p.is_featured ?? false}, ${p.rank ?? 100}, now()
+              ${sql.json(p.colors || [])}, ${sql.json(sanitizedStock)}, ${p.images || []}, ${p.is_new ?? true}, ${p.is_published ?? true}, ${p.is_featured ?? false}, ${p.rank ?? 100}, now()
             ) RETURNING *
           `;
           if (!created) throw new Error("Failed to create product");
@@ -2368,7 +2372,7 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
       fit: p.fit || null,
       description: p.description || null,
       colors: p.colors as unknown as Json,
-      stock: p.stock as unknown as Json,
+      stock: sanitizedStock as unknown as Json,
       images: p.images,
       is_new: p.is_new ?? true,
       is_published: p.is_published ?? true,
@@ -2561,6 +2565,8 @@ export const getAdminInventoryServerFn = createServerFn({ method: "POST" })
             FROM public.product_variants v
             JOIN public.products p ON p.id = v.product_id
             LEFT JOIN public.inventory i ON i.variant_id = v.id
+            WHERE v.size = ANY(${[...SIZES]})
+              AND v.is_available IS NOT false
             ORDER BY p.name ASC, v.color ASC, v.size ASC
           `.catch(() => [] as VariantJoinSqlRow[]),
         ]);
@@ -2604,7 +2610,9 @@ export const getAdminInventoryServerFn = createServerFn({ method: "POST" })
           .limit(50),
         supabaseAdmin
           .from("product_variants")
-          .select("id, product_id, size, color, color_hex, stock_quantity"),
+          .select("id, product_id, size, color, color_hex, stock_quantity, is_available")
+          .in("size", [...SIZES])
+          .neq("is_available", false),
         supabaseAdmin.from("inventory").select("variant_id, stock_quantity, reserved_quantity"),
       ]);
 
@@ -4172,6 +4180,8 @@ export const getAdminVariantsServerFn = createServerFn({ method: "POST" })
               FROM product_variants v
               LEFT JOIN products p ON p.id = v.product_id
               WHERE v.product_id = ${data.productId}
+                AND v.size = ANY(${[...SIZES]})
+                AND v.is_available IS NOT false
               ORDER BY v.created_at DESC
               LIMIT 300
             `
@@ -4179,6 +4189,8 @@ export const getAdminVariantsServerFn = createServerFn({ method: "POST" })
               SELECT v.*, p.name as product_name, p.slug as product_slug 
               FROM product_variants v
               LEFT JOIN products p ON p.id = v.product_id
+              WHERE v.size = ANY(${[...SIZES]})
+                AND v.is_available IS NOT false
               ORDER BY v.created_at DESC
               LIMIT 300
             `;
@@ -4197,6 +4209,8 @@ export const getAdminVariantsServerFn = createServerFn({ method: "POST" })
       let query = supabaseAdmin
         .from("product_variants")
         .select("*, products(name, slug)")
+        .in("size", [...SIZES])
+        .neq("is_available", false)
         .order("created_at", { ascending: false });
 
       if (data.productId) {
@@ -4229,10 +4243,14 @@ export const saveAdminVariantServerFn = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
+    const cleanSize = data.size.trim().toUpperCase();
+    if (!isAllowedSize(cleanSize)) {
+      throw new Error("Only sizes S, M, L, and XL are supported.");
+    }
     const variantPayload = {
       product_id: data.productId,
       sku: data.sku.trim(),
-      size: data.size.trim(),
+      size: cleanSize,
       color: data.color.trim(),
       color_hex: data.colorHex?.trim() || null,
       stock_quantity: Math.max(0, data.stockQuantity),

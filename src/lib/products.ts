@@ -115,8 +115,20 @@ export function resolveProductSrcSet(src?: string | null): string | undefined {
 }
 
 export type Color = { name: string; hex: string };
-export const SIZES = ["XS", "S", "M", "L", "XL", "XXL"] as const;
+export const SIZES = ["S", "M", "L", "XL"] as const;
 export type Size = (typeof SIZES)[number];
+
+export function isAllowedSize(size: string): size is Size {
+  return (SIZES as readonly string[]).includes(size);
+}
+
+export function validateAllowedOrderSizes(items: ReadonlyArray<{ size: string }>): void {
+  for (const item of items) {
+    if (!isAllowedSize(item.size)) {
+      throw new Error(`Size "${item.size}" is no longer available. Please choose S, M, L, or XL.`);
+    }
+  }
+}
 
 export type Product = {
   slug: string;
@@ -147,7 +159,7 @@ const C = {
   sky: { name: "Sky Blue", hex: "#A9C8E8" },
 };
 
-const full = { XS: 8, S: 20, M: 25, L: 22, XL: 12, XXL: 6 };
+const full = { S: 20, M: 25, L: 22, XL: 12 };
 
 export const PRODUCTS: Product[] = [
   {
@@ -176,7 +188,7 @@ export const PRODUCTS: Product[] = [
     price: 749,
     mrp: 999,
     colors: [C.cream, C.silver, C.navy],
-    stock: { ...full, XXL: 0 },
+    stock: full,
     images: [teeCream],
     description: "A soft, relaxed everyday tee designed to be worn on repeat.",
     fabric: "100% combed cotton, 200 GSM",
@@ -280,7 +292,7 @@ export const PRODUCTS: Product[] = [
     price: 1104,
     mrp: 1299,
     colors: [C.navy, C.silver, C.white],
-    stock: { ...full, XS: 0 },
+    stock: full,
     images: [teeNavy],
     description: "Sport-inspired panelled tee with contrast piping along the sleeves.",
     fabric: "Cotton-poly blend, 230 GSM",

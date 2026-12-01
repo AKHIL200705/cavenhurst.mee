@@ -93,7 +93,7 @@ export default function ProductQuickViewDialog({
               <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
                 Size
               </span>
-              <div className="mt-2 grid grid-cols-3 gap-1.5">
+              <div className="mt-2 grid grid-cols-4 gap-1.5">
                 {SIZES.map((s) => {
                   const out = (p.stock[s] ?? 0) <= 0;
                   return (

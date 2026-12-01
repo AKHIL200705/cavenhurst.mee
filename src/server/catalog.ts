@@ -6,7 +6,9 @@ import { getAuthenticatedCustomerId } from "./auth-helpers";
 import {
   COLOR_PHOTOS,
   PRODUCTS,
+  SIZES,
   getProduct,
+  isAllowedSize,
   resolveProductAsset,
   type Product,
   type Size,
@@ -40,7 +42,9 @@ function mapDbProductToFrontend(row: DbProductRow): Product {
   const stockSource = row.live_stock || row.stock;
   if (stockSource && typeof stockSource === "object") {
     for (const [k, v] of Object.entries(stockSource)) {
-      stockObj[k as Size] = Number(v) || 0;
+      if (isAllowedSize(k)) {
+        stockObj[k] = Number(v) || 0;
+      }
     }
   }
 
@@ -90,7 +94,7 @@ let _cachedCatalog: { data: Product[]; expiresAt: number } | null = null;
 let _inflightCatalog: Promise<Product[]> | null = null;
 let _cacheEpoch = 0;
 const CATALOG_CACHE_TTL_MS = 60_000; // 60 seconds in-memory per-instance hot cache
-const REDIS_CATALOG_KEY = "cavenhusrt:catalog:published:v1";
+const REDIS_CATALOG_KEY = "cavenhusrt:catalog:published:v2";
 const REDIS_CATALOG_TTL_SEC = 300; // 5 minutes shared cross-instance cache
 
 async function readCatalogFromRedis(): Promise<Product[] | null> {
@@ -150,6 +154,8 @@ async function fetchStoreCatalogUncached(): Promise<Product[]> {
               SUM(GREATEST(0, COALESCE(i.stock_quantity - COALESCE(i.reserved_quantity, 0), v.stock_quantity, 0)))::int AS avail
             FROM public.product_variants v
             LEFT JOIN public.inventory i ON i.variant_id = v.id
+            WHERE v.size = ANY(${[...SIZES]})
+              AND v.is_available IS NOT false
             GROUP BY v.product_id, v.size
           ),
           prod_stock AS (
@@ -278,6 +284,8 @@ export const getProductBySlugServerFn = createServerFn({ method: "POST" })
                   FROM public.product_variants v
                   LEFT JOIN public.inventory i ON i.variant_id = v.id
                   WHERE v.product_id = p.id
+                    AND v.size = ANY(${[...SIZES]})
+                    AND v.is_available IS NOT false
                   GROUP BY v.size
                 ) sz
               ),

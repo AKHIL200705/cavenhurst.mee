@@ -312,17 +312,17 @@ export function InventoryTab({
               </thead>
               <tbody className="divide-y divide-border">
                 {loading ? (
-                  <TableSkeletonRows cols={8} rows={5} />
+                  <TableSkeletonRows cols={6} rows={5} />
                 ) : inventory.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="p-8 text-center text-muted-foreground italic">
+                    <td colSpan={6} className="p-8 text-center text-muted-foreground italic">
                       No inventory records found.
                     </td>
                   </tr>
                 ) : (
                   inventory.map((item) => {
                     const stockObj = (item.stock || {}) as Record<string, number>;
-                    const total = Object.values(stockObj).reduce((a, b) => a + (b || 0), 0);
+                    const total = SIZES.reduce((a, s) => a + (stockObj[s] ?? 0), 0);
 
                     return (
                       <tr key={item.id || item.slug} className="hover:bg-accent/20 transition">

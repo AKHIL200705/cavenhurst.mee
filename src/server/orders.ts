@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
-import { type Size } from "@/lib/products";
+import { validateAllowedOrderSizes, type Size } from "@/lib/products";
 import { calculateOrderPricingPaise, type CouponPricingRule } from "@/lib/pricing";
 import { logStructuredServerError } from "./logger";
 import {
@@ -166,6 +166,8 @@ async function calculateOrderTotals(
   couponCode: string | null,
   shippingFeeRupeesOverride?: number | undefined,
 ) {
+  validateAllowedOrderSizes(cart);
+
   const itemsWithDetails: Array<{
     productId?: string | undefined;
     variantId?: string | undefined;

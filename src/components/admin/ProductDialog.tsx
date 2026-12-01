@@ -60,12 +60,10 @@ export function ProductDialog({ product, authToken, onClose, onSaved }: ProductD
   // Stock per size state
   const initialStock = (product?.stock || {}) as Record<string, number>;
   const [stock, setStock] = useState<Record<string, number>>({
-    XS: initialStock["XS"] ?? 10,
     S: initialStock["S"] ?? 20,
     M: initialStock["M"] ?? 25,
     L: initialStock["L"] ?? 20,
     XL: initialStock["XL"] ?? 15,
-    XXL: initialStock["XXL"] ?? 5,
   });
 
   // Colors state
@@ -323,7 +321,7 @@ export function ProductDialog({ product, authToken, onClose, onSaved }: ProductD
             <span className="font-bold uppercase tracking-brand text-silver block">
               Inventory per Size
             </span>
-            <div className="grid grid-cols-3 gap-3 sm:grid-cols-6">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {SIZES.map((s) => (
                 <div key={s}>
                   <label className="block text-center font-mono font-bold mb-1">{s}</label>

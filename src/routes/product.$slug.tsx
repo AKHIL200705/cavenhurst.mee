@@ -535,9 +535,9 @@ function ProductPage() {
                         {SIZES.map((s, i) => (
                           <tr key={s} className="border-t border-border">
                             <td className="py-2">{s}</td>
-                            <td>{38 + i * 2}</td>
-                            <td>{27 + i}</td>
-                            <td>{18 + i}</td>
+                            <td>{40 + i * 2}</td>
+                            <td>{28 + i}</td>
+                            <td>{19 + i}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -546,7 +546,7 @@ function ProductPage() {
                 </DialogContent>
               </Dialog>
             </div>
-            <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-6">
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
               {SIZES.map((s) => {
                 const out = (p.stock[s] ?? 0) <= 0;
                 return (
