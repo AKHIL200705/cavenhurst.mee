@@ -1,6 +1,12 @@
 import { timingSafeEqual, createHash } from "node:crypto";
 import { PRODUCTS } from "@/lib/products";
 import {
+  DEFAULT_PACKAGING_WEIGHT_GRAMS,
+  applyCourierMinimumSlab,
+  calculateVolumetricWeightKg,
+  gramsToKilograms,
+} from "@/lib/weights";
+import {
   classifyCourierScanMilestone,
   SHIPROCKET_COURIER_STATUS_IDS,
   sanitizeCarrierUrl,
@@ -14,6 +20,7 @@ import {
   notifyOrderShippingMilestone,
   type ShippingNotificationEventKey,
 } from "./notifications";
+import { resolveServerOrderParcelWeight } from "./parcel-weight";
 import type { Database, Json } from "@/integrations/supabase/types";
 
 export type OrderTrackingStage =
@@ -48,6 +55,11 @@ export interface CourierOption {
   codSupported: boolean;
   rating: number | null;
   isRecommended: boolean;
+  minWeightKg?: number | null | undefined;
+  actualWeightKg?: number | undefined;
+  volumetricWeightKg?: number | undefined;
+  chargeableWeightKg?: number | undefined;
+  slabApplied?: boolean | undefined;
 }
 
 export interface ServiceabilityCheckParams {
@@ -59,6 +71,7 @@ export interface ServiceabilityCheckParams {
   lengthCm?: number | undefined;
   breadthCm?: number | undefined;
   heightCm?: number | undefined;
+  courierMinSlabKg?: number | undefined;
   declaredValue?: number | undefined;
   courierCompanyId?: number | undefined;
 }
@@ -69,6 +82,11 @@ export interface ServiceabilityResult {
   providerStatus: "connected" | "pending_credentials";
   pickupPincode: string;
   deliveryPincode: string;
+  actualWeightGrams?: number | undefined;
+  actualWeightKg?: number | undefined;
+  volumetricWeightKg?: number | undefined;
+  chargeableWeightKg?: number | undefined;
+  packagingWeightGrams?: number | undefined;
   estimatedDays?: number | undefined;
   estimatedDelivery?: string | undefined;
   courier?: string | undefined;
@@ -100,12 +118,17 @@ export interface CreateShipmentParams {
   shippingAddress?: CreateShipmentAddressInput | undefined;
   address?: CreateShipmentAddressInput | undefined;
   items: Array<{
+    productId?: string | undefined;
+    slug?: string | undefined;
+    productSlug?: string | undefined;
     name: string;
     sku?: string | undefined;
     size?: string | undefined;
     color?: string | undefined;
     qty: number;
     price: number;
+    gsm?: number | undefined;
+    weightGrams?: number | undefined;
   }>;
   paymentMode: "prepaid" | "cod";
   subTotal?: number | undefined;
@@ -113,9 +136,12 @@ export interface CreateShipmentParams {
   shippingCharge?: number | undefined;
   discount?: number | undefined;
   weightGrams?: number | undefined;
+  packagingWeightGrams?: number | undefined;
   lengthCm?: number | undefined;
   breadthCm?: number | undefined;
   heightCm?: number | undefined;
+  volumetricWeightKg?: number | undefined;
+  courierMinSlabKg?: number | undefined;
   packageType?: string | undefined;
   courierCompanyId?: number | undefined;
   assignAwbImmediately?: boolean | undefined;
@@ -259,6 +285,9 @@ export interface ShipmentResponse {
   pickupStatus?: string | undefined;
   shippingCharge?: number | undefined;
   packageWeightKg?: number | undefined;
+  actualWeightKg?: number | undefined;
+  volumetricWeightKg?: number | undefined;
+  chargeableWeightKg?: number | undefined;
   shipmentStatus?: string | undefined;
   awbWarning?: string | undefined;
   error?: string | undefined;
@@ -269,6 +298,7 @@ export interface DispatchSettingsSnapshot {
   pickupLocation: string;
   companyName: string;
   defaultWeightGrams: number;
+  packagingWeightGrams: number;
   defaultLengthCm: number;
   defaultBreadthCm: number;
   defaultHeightCm: number;
@@ -280,6 +310,7 @@ export const SHIPROCKET_DEFAULTS = {
   BASE_URL: "https://apiv2.shiprocket.in/v1/external",
   PICKUP_PINCODE: "521212",
   DEFAULT_WEIGHT_GRAMS: 500,
+  PACKAGING_WEIGHT_GRAMS: DEFAULT_PACKAGING_WEIGHT_GRAMS,
   DEFAULT_LENGTH_CM: 30,
   DEFAULT_BREADTH_CM: 25,
   DEFAULT_HEIGHT_CM: 4,
@@ -340,6 +371,31 @@ export function getShiprocketConfig(): ShiprocketConfig {
 export function isShiprocketConfigured(): boolean {
   const config = getShiprocketConfig();
   return Boolean(config.email && config.password);
+}
+
+export function isShiprocketDryRun(): boolean {
+  return cleanEnvValue(process.env["E2E_DRY_RUN_SHIPROCKET"]) === "true";
+}
+
+function getShiprocketMutationBlockReason(actionLabel: string): {
+  providerStatus: "connected" | "pending_credentials";
+  error: string;
+} | null {
+  const configured = isShiprocketConfigured();
+  if (isShiprocketDryRun()) {
+    return {
+      providerStatus: configured ? "connected" : "pending_credentials",
+      error: `Shiprocket ${actionLabel} skipped in E2E dry-run mode.`,
+    };
+  }
+  if (!configured) {
+    return {
+      providerStatus: "pending_credentials",
+      error:
+        "Shiprocket API credentials are not configured. Set SHIPROCKET_EMAIL and SHIPROCKET_PASSWORD to create live shipments.",
+    };
+  }
+  return null;
 }
 
 /**
@@ -703,6 +759,7 @@ export async function loadDispatchSettings(): Promise<DispatchSettingsSnapshot> 
     pickupLocation: config.pickupLocation || "Primary",
     companyName: "CAVENHURST",
     defaultWeightGrams: SHIPROCKET_DEFAULTS.DEFAULT_WEIGHT_GRAMS,
+    packagingWeightGrams: SHIPROCKET_DEFAULTS.PACKAGING_WEIGHT_GRAMS,
     defaultLengthCm: SHIPROCKET_DEFAULTS.DEFAULT_LENGTH_CM,
     defaultBreadthCm: SHIPROCKET_DEFAULTS.DEFAULT_BREADTH_CM,
     defaultHeightCm: SHIPROCKET_DEFAULTS.DEFAULT_HEIGHT_CM,
@@ -716,7 +773,8 @@ export async function loadDispatchSettings(): Promise<DispatchSettingsSnapshot> 
     if (sql) {
       const rows = await sql<Array<Record<string, unknown>>>`
         SELECT pickup_pincode, pickup_address_name, shiprocket_pickup_location,
-               default_package_weight_grams, default_length_cm, default_breadth_cm,
+               default_package_weight_grams, packaging_weight_grams,
+               default_length_cm, default_breadth_cm,
                default_height_cm, package_type, cod_enabled
         FROM public.shipping_settings
         WHERE id = 'default'
@@ -727,7 +785,7 @@ export async function loadDispatchSettings(): Promise<DispatchSettingsSnapshot> 
       const { data } = await supabaseAdmin
         .from("shipping_settings")
         .select(
-          "pickup_pincode, pickup_address_name, shiprocket_pickup_location, default_package_weight_grams, default_length_cm, default_breadth_cm, default_height_cm, package_type, cod_enabled",
+          "pickup_pincode, pickup_address_name, shiprocket_pickup_location, default_package_weight_grams, packaging_weight_grams, default_length_cm, default_breadth_cm, default_height_cm, package_type, cod_enabled",
         )
         .eq("id", "default")
         .maybeSingle();
@@ -735,6 +793,14 @@ export async function loadDispatchSettings(): Promise<DispatchSettingsSnapshot> 
     }
 
     if (!row) return fallback;
+    const rawPkgWeight = row["packaging_weight_grams"];
+    const packagingWeightGrams =
+      rawPkgWeight !== undefined &&
+      rawPkgWeight !== null &&
+      Number.isFinite(Number(rawPkgWeight)) &&
+      Number(rawPkgWeight) >= 0
+        ? Math.round(Number(rawPkgWeight))
+        : fallback.packagingWeightGrams;
     return {
       pickupPincode:
         cleanEnvValue(row["pickup_pincode"] as string | undefined) || fallback.pickupPincode,
@@ -747,6 +813,7 @@ export async function loadDispatchSettings(): Promise<DispatchSettingsSnapshot> 
         cleanEnvValue(row["pickup_address_name"] as string | undefined) || fallback.companyName,
       defaultWeightGrams:
         Number(row["default_package_weight_grams"]) || fallback.defaultWeightGrams,
+      packagingWeightGrams,
       defaultLengthCm: Number(row["default_length_cm"]) || fallback.defaultLengthCm,
       defaultBreadthCm: Number(row["default_breadth_cm"]) || fallback.defaultBreadthCm,
       defaultHeightCm: Number(row["default_height_cm"]) || fallback.defaultHeightCm,
@@ -904,11 +971,22 @@ export async function checkShiprocketServiceability(
   }
 
   try {
-    const rawWeightKg =
-      params.weightKg && params.weightKg > 0
-        ? params.weightKg
-        : (params.weightGrams || settings.defaultWeightGrams) / 1000;
-    const weightKg = Number(Math.max(0.1, rawWeightKg).toFixed(3));
+    const rawWeightGrams =
+      params.weightGrams && params.weightGrams > 0
+        ? Math.round(params.weightGrams)
+        : params.weightKg && params.weightKg > 0
+          ? Math.round(params.weightKg * 1000)
+          : settings.defaultWeightGrams;
+    const actualWeightKg = gramsToKilograms(rawWeightGrams);
+    const lengthCm = params.lengthCm || settings.defaultLengthCm;
+    const breadthCm = params.breadthCm || settings.defaultBreadthCm;
+    const heightCm = params.heightCm || settings.defaultHeightCm;
+    const volumetricWeightKg = calculateVolumetricWeightKg({ lengthCm, breadthCm, heightCm });
+    const baseSlab = applyCourierMinimumSlab({
+      actualWeightKg,
+      volumetricWeightKg,
+      courierMinSlabKg: params.courierMinSlabKg,
+    });
     const isCod = params.paymentMode === "cod" ? 1 : 0;
 
     const res = await shiprocketRequest<{
@@ -922,12 +1000,12 @@ export async function checkShiprocketServiceability(
       query: {
         pickup_postcode: pickupPincode,
         delivery_postcode: cleanDelivery,
-        weight: weightKg,
+        weight: actualWeightKg,
         cod: isCod,
         declared_value: params.declaredValue ? Math.round(params.declaredValue) : undefined,
-        length: params.lengthCm || settings.defaultLengthCm,
-        breadth: params.breadthCm || settings.defaultBreadthCm,
-        height: params.heightCm || settings.defaultHeightCm,
+        length: lengthCm,
+        breadth: breadthCm,
+        height: heightCm,
       },
     });
 
@@ -938,6 +1016,11 @@ export async function checkShiprocketServiceability(
         providerStatus: "connected",
         pickupPincode,
         deliveryPincode: cleanDelivery,
+        actualWeightGrams: rawWeightGrams,
+        actualWeightKg,
+        volumetricWeightKg,
+        chargeableWeightKg: baseSlab.chargeableWeightKg,
+        packagingWeightGrams: settings.packagingWeightGrams,
         couriers: [],
         message: res.error || "Shiprocket serviceability check failed.",
       };
@@ -963,6 +1046,14 @@ export async function checkShiprocketServiceability(
         const codCharges = Number(c["cod_charges"] ?? 0);
         const estDaysRaw = Number(c["estimated_delivery_days"] || 0);
         const etd = String(c["etd"] || "").trim();
+        const rawMinSlab = Number(c["min_weight"] ?? 0);
+        const courierMinSlabKg =
+          Number.isFinite(rawMinSlab) && rawMinSlab > 0 ? Number(rawMinSlab.toFixed(3)) : null;
+        const slab = applyCourierMinimumSlab({
+          actualWeightKg,
+          volumetricWeightKg,
+          courierMinSlabKg,
+        });
         return {
           courierCompanyId: companyId,
           courierName: String(c["courier_name"] || "Shiprocket Courier").trim(),
@@ -975,6 +1066,11 @@ export async function checkShiprocketServiceability(
           codSupported: c["cod"] === 1 || c["cod"] === true || c["cod"] === "1",
           rating: typeof c["rating"] === "number" ? c["rating"] : null,
           isRecommended: companyId > 0 && companyId === recommendedId,
+          minWeightKg: courierMinSlabKg,
+          actualWeightKg,
+          volumetricWeightKg,
+          chargeableWeightKg: slab.chargeableWeightKg,
+          slabApplied: slab.slabApplied,
         };
       })
       .filter((c) => c.courierCompanyId > 0 && c.rate >= 0);
@@ -992,6 +1088,11 @@ export async function checkShiprocketServiceability(
         providerStatus: "connected",
         pickupPincode,
         deliveryPincode: cleanDelivery,
+        actualWeightGrams: rawWeightGrams,
+        actualWeightKg,
+        volumetricWeightKg,
+        chargeableWeightKg: baseSlab.chargeableWeightKg,
+        packagingWeightGrams: settings.packagingWeightGrams,
         codAvailable: params.paymentMode === "cod" ? false : undefined,
         couriers: [],
         message:
@@ -1013,6 +1114,11 @@ export async function checkShiprocketServiceability(
         providerStatus: "connected",
         pickupPincode,
         deliveryPincode: cleanDelivery,
+        actualWeightGrams: rawWeightGrams,
+        actualWeightKg,
+        volumetricWeightKg,
+        chargeableWeightKg: baseSlab.chargeableWeightKg,
+        packagingWeightGrams: settings.packagingWeightGrams,
         couriers: [],
         message: "No serviceable Shiprocket courier partners found for this route.",
       };
@@ -1028,6 +1134,11 @@ export async function checkShiprocketServiceability(
       providerStatus: "connected",
       pickupPincode,
       deliveryPincode: cleanDelivery,
+      actualWeightGrams: rawWeightGrams,
+      actualWeightKg,
+      volumetricWeightKg,
+      chargeableWeightKg: selected.chargeableWeightKg ?? baseSlab.chargeableWeightKg,
+      packagingWeightGrams: settings.packagingWeightGrams,
       courier: selected.courierName,
       courierPartner: selected.courierName,
       courierCompanyId: selected.courierCompanyId,
@@ -1413,16 +1524,59 @@ export async function createShiprocketShipment(
 ): Promise<ShipmentResponse> {
   const settings = await loadDispatchSettings();
   const config = getShiprocketConfig();
-  const totalUnits = Math.max(
-    1,
-    params.items.reduce((sum, item) => sum + Math.max(1, Number(item.qty) || 1), 0),
-  );
-  const perUnitGrams = settings.defaultWeightGrams || SHIPROCKET_DEFAULTS.DEFAULT_WEIGHT_GRAMS;
-  const weightGrams = Math.max(100, params.weightGrams || perUnitGrams * totalUnits);
-  const weightKg = Number((weightGrams / 1000).toFixed(3));
-  const lengthCm = params.lengthCm || settings.defaultLengthCm;
-  const breadthCm = params.breadthCm || settings.defaultBreadthCm;
-  const heightCm = params.heightCm || settings.defaultHeightCm;
+  const hasExplicitTotalWeight =
+    typeof params.weightGrams === "number" &&
+    Number.isFinite(params.weightGrams) &&
+    params.weightGrams > 0;
+
+  const resolvedBreakdown = await resolveServerOrderParcelWeight({
+    items: params.items.map((item) => ({
+      productId: item.productId,
+      slug: item.slug || item.productSlug,
+      name: item.name,
+      size: item.size,
+      color: item.color,
+      qty: item.qty,
+      gsm: item.gsm,
+      weightGrams: item.weightGrams,
+    })),
+    packagingWeightGrams: params.packagingWeightGrams ?? settings.packagingWeightGrams,
+    baseDimensionsCm: {
+      lengthCm: settings.defaultLengthCm,
+      breadthCm: settings.defaultBreadthCm,
+      heightCm: settings.defaultHeightCm,
+    },
+    dimensionsCm:
+      params.lengthCm && params.breadthCm && params.heightCm
+        ? {
+            lengthCm: params.lengthCm,
+            breadthCm: params.breadthCm,
+            heightCm: params.heightCm,
+          }
+        : undefined,
+    courierMinSlabKg: params.courierMinSlabKg,
+    fallbackItemWeightGrams: settings.defaultWeightGrams,
+  });
+
+  const weightGrams = hasExplicitTotalWeight
+    ? Math.max(10, Math.round(params.weightGrams!))
+    : resolvedBreakdown.actualWeightGrams;
+  const weightKg = gramsToKilograms(weightGrams);
+  const packagingWeightGrams =
+    params.packagingWeightGrams ?? resolvedBreakdown.packagingWeightGrams;
+  const lengthCm = params.lengthCm || resolvedBreakdown.lengthCm || settings.defaultLengthCm;
+  const breadthCm = params.breadthCm || resolvedBreakdown.breadthCm || settings.defaultBreadthCm;
+  const heightCm = params.heightCm || resolvedBreakdown.heightCm || settings.defaultHeightCm;
+  const volumetricWeightKg =
+    params.volumetricWeightKg && params.volumetricWeightKg > 0
+      ? Number(params.volumetricWeightKg.toFixed(3))
+      : calculateVolumetricWeightKg({ lengthCm, breadthCm, heightCm });
+  const slabInfo = applyCourierMinimumSlab({
+    actualWeightKg: weightKg,
+    volumetricWeightKg,
+    courierMinSlabKg: params.courierMinSlabKg,
+  });
+  const chargeableWeightKg = slabInfo.chargeableWeightKg;
 
   // 1. Idempotency: return active shipment if one already exists for this order
   const existing = await findActiveShipmentByOrderId(params.orderId);
@@ -1503,12 +1657,12 @@ export async function createShiprocketShipment(
     };
   }
 
-  if (!isShiprocketConfigured()) {
+  const mutationBlock = getShiprocketMutationBlockReason("shipment creation");
+  if (mutationBlock) {
     return {
       success: false,
-      providerStatus: "pending_credentials",
-      error:
-        "Shiprocket API credentials are not configured. Set SHIPROCKET_EMAIL and SHIPROCKET_PASSWORD to create live shipments.",
+      providerStatus: mutationBlock.providerStatus,
+      error: mutationBlock.error,
     };
   }
 
@@ -1714,6 +1868,9 @@ export async function createShiprocketShipment(
       delivery_pincode: shippingAddress.pincode.trim(),
       package_weight_grams: weightGrams,
       package_weight: weightKg,
+      packaging_weight_grams: packagingWeightGrams,
+      volumetric_weight: volumetricWeightKg,
+      chargeable_weight: chargeableWeightKg,
       package_length_cm: lengthCm,
       package_breadth_cm: breadthCm,
       package_height_cm: heightCm,
@@ -1738,7 +1895,8 @@ export async function createShiprocketShipment(
             order_id, user_id, customer_id, order_number, provider,
             shiprocket_order_id, shiprocket_shipment_id, awb_code, awb_number,
             courier_name, courier_partner, courier_company_id, payment_mode, cod_amount,
-            pickup_pincode, delivery_pincode, package_weight, package_length_cm,
+            pickup_pincode, delivery_pincode, package_weight_grams, package_weight,
+            packaging_weight_grams, volumetric_weight, chargeable_weight, package_length_cm,
             package_breadth_cm, package_height_cm, package_type, shipping_charge,
             status, shipment_status, tracking_url, pickup_location, pickup_status,
             raw_response
@@ -1759,7 +1917,11 @@ export async function createShiprocketShipment(
             ${shipmentRecord.cod_amount},
             ${shipmentRecord.pickup_pincode},
             ${shipmentRecord.delivery_pincode},
+            ${shipmentRecord.package_weight_grams},
             ${shipmentRecord.package_weight},
+            ${shipmentRecord.packaging_weight_grams},
+            ${shipmentRecord.volumetric_weight},
+            ${shipmentRecord.chargeable_weight},
             ${shipmentRecord.package_length_cm},
             ${shipmentRecord.package_breadth_cm},
             ${shipmentRecord.package_height_cm},
@@ -1860,6 +2022,9 @@ export async function createShiprocketShipment(
       pickupStatus: "unscheduled",
       shippingCharge: Math.max(0, Number(params.shippingCharge || 0)),
       packageWeightKg: weightKg,
+      actualWeightKg: weightKg,
+      volumetricWeightKg,
+      chargeableWeightKg,
       shipmentStatus,
       awbWarning,
     };
@@ -1977,11 +2142,12 @@ export async function assignShiprocketAwb(params: {
   courierCompanyId?: number | undefined;
   forceReassign?: boolean | undefined;
 }): Promise<ShipmentResponse> {
-  if (!isShiprocketConfigured()) {
+  const mutationBlock = getShiprocketMutationBlockReason("AWB assignment");
+  if (mutationBlock) {
     return {
       success: false,
-      providerStatus: "pending_credentials",
-      error: "Shiprocket credentials are not configured.",
+      providerStatus: mutationBlock.providerStatus,
+      error: mutationBlock.error,
     };
   }
 
@@ -2140,8 +2306,9 @@ export async function generateShiprocketLabel(params: {
   orderId?: string | undefined;
   shipmentId?: string | undefined;
 }): Promise<{ success: boolean; labelUrl?: string; error?: string }> {
-  if (!isShiprocketConfigured()) {
-    return { success: false, error: "Shiprocket credentials are not configured." };
+  const mutationBlock = getShiprocketMutationBlockReason("label generation");
+  if (mutationBlock) {
+    return { success: false, error: mutationBlock.error };
   }
 
   const shipment = await resolveShipmentForOrderOrId(params);
@@ -2200,8 +2367,9 @@ export async function scheduleShiprocketPickup(params: {
   scheduledDate?: string | undefined;
   error?: string | undefined;
 }> {
-  if (!isShiprocketConfigured()) {
-    return { success: false, error: "Shiprocket credentials are not configured." };
+  const mutationBlock = getShiprocketMutationBlockReason("pickup scheduling");
+  if (mutationBlock) {
+    return { success: false, error: mutationBlock.error };
   }
 
   const shipment = await resolveShipmentForOrderOrId(params);
@@ -2324,8 +2492,9 @@ export async function generateShiprocketManifest(params: {
   orderId?: string | undefined;
   shipmentId?: string | undefined;
 }): Promise<{ success: boolean; manifestUrl?: string; error?: string }> {
-  if (!isShiprocketConfigured()) {
-    return { success: false, error: "Shiprocket credentials are not configured." };
+  const mutationBlock = getShiprocketMutationBlockReason("manifest generation");
+  if (mutationBlock) {
+    return { success: false, error: mutationBlock.error };
   }
 
   const shipment = await resolveShipmentForOrderOrId(params);
@@ -2396,7 +2565,7 @@ export async function cancelShiprocketShipment(params: {
 
   const awb = params.awbNumber || shipment.awb_code || shipment.awb_number;
 
-  if (isShiprocketConfigured()) {
+  if (isShiprocketConfigured() && !isShiprocketDryRun()) {
     try {
       if (awb) {
         await shiprocketRequest("/orders/cancel/shipment/awbs", {
@@ -3661,12 +3830,21 @@ export async function dispatchShiprocketForPaidOrder(
   const mappedItems = rawItems.map((entry) => {
     const it = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
     return {
-      productId: String(it["productId"] ?? it["product_id"] ?? it["id"] ?? "item"),
+      productId:
+        typeof (it["productId"] ?? it["product_id"]) === "string"
+          ? String(it["productId"] ?? it["product_id"])
+          : undefined,
+      slug:
+        typeof (it["slug"] ?? it["productSlug"] ?? it["product_slug"]) === "string"
+          ? String(it["slug"] ?? it["productSlug"] ?? it["product_slug"])
+          : undefined,
       name: String(it["name"] || it["title"] || "CAVENHUSRT Tee"),
       size: typeof it["size"] === "string" ? it["size"] : undefined,
       color: typeof it["color"] === "string" ? it["color"] : undefined,
       qty: Math.max(1, Number(it["qty"] ?? it["quantity"] ?? 1) || 1),
       price: Math.max(0, Number(it["price"] ?? 0) || 0),
+      gsm: typeof it["gsm"] === "number" ? it["gsm"] : undefined,
+      weightGrams: typeof it["weightGrams"] === "number" ? it["weightGrams"] : undefined,
     };
   });
 
@@ -3692,6 +3870,23 @@ export async function dispatchShiprocketForPaidOrder(
     ...(isCod ? { codAmount: Number(orderRow.total || 0) } : {}),
     shippingCharge: Number(orderRow.shipping_fee || 0),
     discount: Number(orderRow.discount || 0),
+    ...(typeof shippingObj["weightGrams"] === "number" && shippingObj["weightGrams"] > 0
+      ? { weightGrams: shippingObj["weightGrams"] }
+      : {}),
+    ...(typeof shippingObj["packagingWeightGrams"] === "number"
+      ? { packagingWeightGrams: shippingObj["packagingWeightGrams"] }
+      : {}),
+    ...(typeof shippingObj["lengthCm"] === "number" ? { lengthCm: shippingObj["lengthCm"] } : {}),
+    ...(typeof shippingObj["breadthCm"] === "number"
+      ? { breadthCm: shippingObj["breadthCm"] }
+      : {}),
+    ...(typeof shippingObj["heightCm"] === "number" ? { heightCm: shippingObj["heightCm"] } : {}),
+    ...(typeof shippingObj["courierCompanyId"] === "number"
+      ? { courierCompanyId: shippingObj["courierCompanyId"] }
+      : {}),
+    ...(typeof shippingObj["courierMinSlabKg"] === "number"
+      ? { courierMinSlabKg: shippingObj["courierMinSlabKg"] }
+      : {}),
     assignAwbImmediately: true,
   });
 }

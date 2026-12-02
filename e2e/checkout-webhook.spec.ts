@@ -15,7 +15,9 @@ test.describe("Product Selection -> Cart -> Checkout -> Razorpay Webhook", () =>
   const customerEmail = `e2e.checkout.${uniqueSuffix}@example.com`;
   const customerPhone = `9${String(uniqueSuffix).slice(-9)}`;
   const customerName = "E2E Checkout Buyer";
-  const targetSlug = "signature-oversized-tee";
+  const defectiveSlug = "signature-oversized-tee";
+  const targetSlug = "fan-edition-18-tee";
+  const targetTitleRegex = /Fan Edition No\.18 Tee/i;
 
   let createdOrderId: string | null = null;
   let createdOrderNumber: string | null = null;
@@ -181,12 +183,28 @@ test.describe("Product Selection -> Cart -> Checkout -> Razorpay Webhook", () =>
       },
     );
 
-    // 1. Navigate to product detail page from storefront /shop
+    const sql = getE2eSql();
+
+    // 0. Guard check: if defective ₹1 price exists in live DB, item MUST be blocked from purchase & never show 100% OFF
+    const [defectiveRow] = await sql<{ price: number }[]>`
+      SELECT price FROM public.products WHERE slug = ${defectiveSlug} LIMIT 1
+    `;
+    if (Number(defectiveRow?.price ?? 0) < 99) {
+      await page.goto(`/product/${defectiveSlug}`);
+      await page.waitForLoadState("networkidle");
+      await expect(
+        page.getByRole("status").filter({ hasText: /Pricing Under Review/i }),
+      ).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText(/100% OFF/i)).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /Temporarily Unavailable/i })).toBeDisabled();
+    }
+
+    // 1. Navigate to healthy-priced 240 GSM product detail page from storefront /shop
     await page.goto("/shop");
     await page.waitForLoadState("networkidle");
     await page.locator(`a[href="/product/${targetSlug}"]`).first().click();
     await page.waitForURL(new RegExp(`/product/${targetSlug}`), { timeout: 20_000 });
-    await expect(page.getByRole("heading", { name: /Signature Oversized Tee/i })).toBeVisible();
+    await expect(page.getByRole("heading", { name: targetTitleRegex })).toBeVisible();
     await page.waitForLoadState("networkidle");
 
     // Select size M, click Add to Cart, and wait for updateCartItemServerFn response before reloading
@@ -211,21 +229,21 @@ test.describe("Product Selection -> Cart -> Checkout -> Razorpay Webhook", () =>
     await expect(page.getByRole("heading", { name: /Shopping Bag/i })).toBeVisible({
       timeout: 15_000,
     });
-    await expect(page.getByText("Signature Oversized Tee")).toBeVisible();
+    await expect(page.getByText(targetTitleRegex)).toBeVisible();
     await expect(page.getByRole("button", { name: /Shopping bag/i }).first()).toContainText("1");
     await page.getByRole("link", { name: /Proceed to Checkout/i }).click();
 
     await page.waitForURL(/\/checkout/, { timeout: 20_000 });
     await expect(page.getByRole("heading", { name: /^Checkout$/i })).toBeVisible();
 
-    // 3. Complete shipping address & verify pincode
-    await page.getByPlaceholder("Full name *").fill(customerName);
-    await page.getByPlaceholder("Mobile number (10 digits) *").fill(customerPhone);
-    await page.getByPlaceholder("Email address for order receipt *").fill(customerEmail);
-    await page.getByPlaceholder("House / Flat / Building / Street *").fill("42 Heritage Avenue");
-    await page.getByPlaceholder("City / District *").fill("Vijayawada");
-    await page.locator("select").selectOption("Andhra Pradesh");
-    await page.getByPlaceholder("PIN Code (6 digits) *").fill("521212");
+    // 3. Complete shipping address using accessible programmatic labels & verify pincode
+    await page.getByLabel(/Full Name/i).fill(customerName);
+    await page.getByLabel(/Mobile Number/i).fill(customerPhone);
+    await page.getByLabel(/Email Address/i).fill(customerEmail);
+    await page.getByLabel(/Street \/ Building Address/i).fill("42 Heritage Avenue");
+    await page.getByLabel(/City \/ District/i).fill("Vijayawada");
+    await page.getByLabel(/State \/ Union Territory/i).selectOption("Andhra Pradesh");
+    await page.getByLabel(/PIN Code/i).fill("521212");
 
     await expect(page.getByText(/Serviceable via|Valid 6-digit Indian PIN code/i)).toBeVisible({
       timeout: 15_000,
@@ -243,7 +261,6 @@ test.describe("Product Selection -> Cart -> Checkout -> Razorpay Webhook", () =>
     await page.getByRole("button", { name: /Pay .*Securely/i }).click();
 
     // Wait for server-created order row in PostgreSQL
-    const sql = getE2eSql();
     let orderRow:
       | {
           id: string;
@@ -253,6 +270,8 @@ test.describe("Product Selection -> Cart -> Checkout -> Razorpay Webhook", () =>
           payment_status: string;
           status: string;
           user_id: string | null;
+          package_weight: string | number | null;
+          shipping: Record<string, unknown> | null;
         }
       | undefined;
 
@@ -266,9 +285,11 @@ test.describe("Product Selection -> Cart -> Checkout -> Razorpay Webhook", () =>
           payment_status: string;
           status: string;
           user_id: string | null;
+          package_weight: string | number | null;
+          shipping: Record<string, unknown> | null;
         }[]
       >`
-        SELECT id, order_number, razorpay_order_id, total, payment_status, status, user_id
+        SELECT id, order_number, razorpay_order_id, total, payment_status, status, user_id, package_weight, shipping
         FROM public.orders
         WHERE customer_email = ${customerEmail}
         ORDER BY created_at DESC
@@ -287,6 +308,11 @@ test.describe("Product Selection -> Cart -> Checkout -> Razorpay Webhook", () =>
     expect(orderRow!.user_id).toBe(userId);
     expect(orderRow!.payment_status).toBe("pending");
     expect(orderRow!.razorpay_order_id).toMatch(/^order_/);
+    // 1 × 240 GSM M (310g) + 20g packaging = 330g = 0.33 kg (volumetric 0.6 kg kept separate)
+    expect(Number(orderRow!.package_weight)).toBe(0.33);
+    expect(orderRow!.shipping?.["weightGrams"]).toBe(330);
+    expect(orderRow!.shipping?.["packagingWeightGrams"]).toBe(20);
+    expect(orderRow!.shipping?.["volumetricWeightKg"]).toBe(0.6);
 
     // 4. Verify Razorpay webhook security (reject missing/invalid signature, accept valid HMAC)
     const fakePaymentId = `pay_e2e_${uniqueSuffix}`;

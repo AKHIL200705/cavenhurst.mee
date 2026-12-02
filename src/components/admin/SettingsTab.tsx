@@ -16,6 +16,7 @@ export interface AdminSettingsData {
   pickup_phone?: string | null | undefined;
   shiprocket_pickup_location?: string | null | undefined;
   default_package_weight_grams?: number | null | undefined;
+  packaging_weight_grams?: number | null | undefined;
   default_length_cm?: number | null | undefined;
   default_breadth_cm?: number | null | undefined;
   default_height_cm?: number | null | undefined;
@@ -38,6 +39,7 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
   const [pickupPhone, setPickupPhone] = useState("");
   const [shiprocketPickupLocation, setShiprocketPickupLocation] = useState("");
   const [defaultWeight, setDefaultWeight] = useState("500");
+  const [packagingWeight, setPackagingWeight] = useState("20");
   const [defaultLength, setDefaultLength] = useState("30");
   const [defaultBreadth, setDefaultBreadth] = useState("25");
   const [defaultHeight, setDefaultHeight] = useState("4");
@@ -121,6 +123,13 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
       setPickupPhone(settings.pickup_phone || "");
       setShiprocketPickupLocation(settings.shiprocket_pickup_location || "");
       setDefaultWeight(String(settings.default_package_weight_grams || 500));
+      setPackagingWeight(
+        String(
+          settings.packaging_weight_grams !== undefined && settings.packaging_weight_grams !== null
+            ? settings.packaging_weight_grams
+            : 20,
+        ),
+      );
       setDefaultLength(String(settings.default_length_cm || 30));
       setDefaultBreadth(String(settings.default_breadth_cm || 25));
       setDefaultHeight(String(settings.default_height_cm || 4));
@@ -145,6 +154,7 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
             pickup_phone: pickupPhone.trim(),
             shiprocket_pickup_location: shiprocketPickupLocation.trim() || undefined,
             default_package_weight_grams: Number(defaultWeight) || 500,
+            packaging_weight_grams: Math.max(0, Number(packagingWeight) || 0),
             default_length_cm: Number(defaultLength) || 30,
             default_breadth_cm: Number(defaultBreadth) || 25,
             default_height_cm: Number(defaultHeight) || 4,
@@ -251,7 +261,7 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
           </div>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2 pt-2 border-t border-border">
+        <div className="grid gap-4 sm:grid-cols-3 pt-2 border-t border-border">
           <div>
             <label className="block font-semibold text-silver mb-1.5">
               Shiprocket Pickup Location Nickname
@@ -266,17 +276,38 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
           </div>
           <div>
             <label className="block font-semibold text-silver mb-1.5">
-              Default Garment Weight (grams)
+              Actual Packaging Weight (grams)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={5000}
+              step={5}
+              required
+              value={packagingWeight}
+              onChange={(e) => setPackagingWeight(e.target.value)}
+              className="w-full rounded-md border border-input bg-background p-2 font-mono outline-none focus:border-gold"
+            />
+            <span className="mt-1 block text-[10px] text-muted-foreground">
+              Added once per parcel to the sum of GSM/variant garment weights.
+            </span>
+          </div>
+          <div>
+            <label className="block font-semibold text-silver mb-1.5">
+              Fallback Item Weight (grams)
             </label>
             <input
               type="number"
               min={100}
-              step={50}
+              step={10}
               required
               value={defaultWeight}
               onChange={(e) => setDefaultWeight(e.target.value)}
               className="w-full rounded-md border border-input bg-background p-2 font-mono outline-none"
             />
+            <span className="mt-1 block text-[10px] text-muted-foreground">
+              Used only if an item lacks both variant weight and fabric GSM.
+            </span>
           </div>
         </div>
 

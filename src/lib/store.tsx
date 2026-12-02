@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { getProduct, imageFor, isSupportedCatalogSize, type Size } from "./products";
-import { type CouponPricingRule } from "./pricing";
+import { validateCatalogProductPricing, type CouponPricingRule } from "./pricing";
 import { useAuth } from "./auth";
 import {
   syncCartServerFn,
@@ -213,6 +213,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
 
   const add = (item: CartItem) => {
+    const prod = getProduct(item.slug);
+    const effectivePrice = prod?.price ?? item.price;
+    const effectiveMrp = prod?.mrp ?? (item.mrp && item.mrp > 0 ? item.mrp : undefined);
+    const priceCheck = validateCatalogProductPricing({
+      price: effectivePrice,
+      mrp: effectiveMrp,
+    });
+    if (!priceCheck.valid) return false;
+
     const max = stockFor(item);
     const idx = cart.findIndex(
       (c) => c.slug === item.slug && c.size === item.size && c.color === item.color,
@@ -220,8 +229,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const existing = idx >= 0 ? cart[idx]!.qty : 0;
     if (max <= 0 || existing + item.qty > max) return false;
 
+    const safeUnitPrice: number = priceCheck.normalizedPrice;
+    const normalizedItem: CartItem = {
+      ...item,
+      price: safeUnitPrice,
+      ...(prod?.mrp ? { mrp: prod.mrp } : item.mrp ? { mrp: item.mrp } : {}),
+      maxStock: max,
+    };
+
     setCart((c) =>
-      idx >= 0 ? c.map((x, i) => (i === idx ? { ...x, qty: x.qty + item.qty } : x)) : [...c, item],
+      idx >= 0
+        ? c.map((x, i) =>
+            i === idx
+              ? {
+                  ...x,
+                  qty: x.qty + normalizedItem.qty,
+                  price: safeUnitPrice,
+                  maxStock: max,
+                }
+              : x,
+          )
+        : [...c, normalizedItem],
     );
 
     // Persist to Supabase if authenticated
@@ -230,7 +258,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         data: {
           authToken: sessionToken || undefined,
           action: "add",
-          item,
+          item: normalizedItem,
         },
       }).catch((e) => console.error("[Store] Add item server sync error:", e));
     }
@@ -242,7 +270,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const targetItem = cart[i];
     if (!targetItem) return;
     const max = stockFor(targetItem);
-    const finalQty = Math.max(1, Math.min(qty, max > 0 ? max : qty));
+    if (max <= 0) return;
+    const finalQty = Math.max(1, Math.min(qty, max));
 
     setCart((c) => c.map((x, j) => (j === i ? { ...x, qty: finalQty } : x)));
 
@@ -348,9 +377,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
 
   const startDirectBuy = useCallback((item: CartItem) => {
+    const prod = getProduct(item.slug);
+    const effectivePrice = prod?.price ?? item.price;
+    const effectiveMrp = prod?.mrp ?? (item.mrp && item.mrp > 0 ? item.mrp : undefined);
+    const priceCheck = validateCatalogProductPricing({
+      price: effectivePrice,
+      mrp: effectiveMrp,
+    });
+    if (!priceCheck.valid) return false;
+
     const max = stockFor(item);
     if (max <= 0 || item.qty <= 0 || item.qty > max) return false;
-    const cleanItem: CartItem = { ...item, maxStock: max };
+    const cleanItem: CartItem = {
+      ...item,
+      price: priceCheck.normalizedPrice,
+      ...(prod?.mrp ? { mrp: prod.mrp } : item.mrp ? { mrp: item.mrp } : {}),
+      maxStock: max,
+    };
     setDirectBuyItem(cleanItem);
     setDirectBuyCouponState(null);
     setDirectBuyCouponRule(null);
@@ -369,7 +412,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setDirectBuyItem((prev) => {
       if (!prev) return null;
       const max = stockFor(prev);
-      const finalQty = Math.max(1, Math.min(qty, max > 0 ? max : qty));
+      if (max <= 0) return prev;
+      const finalQty = Math.max(1, Math.min(qty, max));
       return { ...prev, qty: finalQty };
     });
   }, []);

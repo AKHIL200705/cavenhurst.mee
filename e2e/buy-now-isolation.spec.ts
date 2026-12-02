@@ -17,8 +17,10 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
   const customerPhone = `9${String(uniqueSuffix).slice(-9)}`;
   const customerName = "E2E Direct Buyer";
 
-  const cartSlug = "relaxed-essential-tee";
-  const buyNowSlug = "signature-oversized-tee";
+  const cartSlug = "sky-essential-tee";
+  const cartTitle = "Sky Essential Tee";
+  const buyNowSlug = "fan-edition-18-tee";
+  const buyNowTitle = "Fan Edition No.18 Tee";
 
   let cartUnitPrice = 0;
   let buyNowUnitPrice = 0;
@@ -292,7 +294,7 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
     await syncAdd;
     await expect(page.getByRole("button", { name: /Shopping bag/i }).first()).toContainText("2");
 
-    // TEST A.2: Open Signature Oversized Tee, select Size L, and click BUY NOW
+    // TEST A.2: Open Fan Edition No.18 Tee, select Size L, and click BUY NOW
     await page.goto(`/product/${buyNowSlug}`);
     await page.waitForLoadState("networkidle");
     await page.getByRole("button", { name: "L", exact: true }).click();
@@ -301,10 +303,10 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
     await page.waitForURL(/\/checkout\?mode=direct/, { timeout: 20_000 });
     await expect(page.getByText("Buy Now", { exact: true })).toBeVisible();
 
-    // Verify Direct Buy shows ONLY Signature Oversized Tee and NOT Relaxed Essential Tee
+    // Verify Direct Buy shows ONLY Fan Edition No.18 Tee and NOT Sky Essential Tee
     const orderSummaryAside = page.locator("aside");
-    await expect(orderSummaryAside).toContainText("Signature Oversized Tee");
-    await expect(orderSummaryAside).not.toContainText("Relaxed Essential Tee");
+    await expect(orderSummaryAside).toContainText(buyNowTitle);
+    await expect(orderSummaryAside).not.toContainText(cartTitle);
 
     // Cart badge MUST still show 2 (Buy Now never touches cart)
     await expect(page.getByRole("button", { name: /Shopping bag/i }).first()).toContainText("2");
@@ -319,8 +321,8 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
     await page.reload();
     await page.waitForLoadState("networkidle");
     expect(page.url()).toContain("mode=direct");
-    await expect(page.locator("aside")).toContainText("Signature Oversized Tee");
-    await expect(page.locator("aside")).not.toContainText("Relaxed Essential Tee");
+    await expect(page.locator("aside")).toContainText(buyNowTitle);
+    await expect(page.locator("aside")).not.toContainText(cartTitle);
 
     // TEST A.4: Fill address & submit Direct Buy -> verify DB order total, Razorpay paise & idempotency
     await page.getByPlaceholder("Full name *").fill(customerName);
@@ -423,10 +425,10 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
     });
     expect(directHookRes.status()).toBe(200);
 
-    // TEST B: Cart still intact with Relaxed Essential Tee x2 -> adjust qty to 4, apply CAVEN10, checkout CART_CHECKOUT
+    // TEST B: Cart still intact with Sky Essential Tee x2 -> adjust qty to 4, apply coupon, checkout CART_CHECKOUT
     await page.goto("/cart");
     await page.waitForLoadState("networkidle");
-    await expect(page.getByText("Relaxed Essential Tee")).toBeVisible();
+    await expect(page.getByText(cartTitle)).toBeVisible();
 
     const plusBtn = page.getByRole("button", { name: "Increase", exact: true }).first();
     await plusBtn.click();
@@ -448,8 +450,8 @@ test.describe("Buy Now Isolation & Cart Calculation Integrity", () => {
     await page.getByRole("link", { name: /Proceed to Checkout/i }).click();
     await page.waitForURL(/\/checkout\?mode=cart/, { timeout: 15_000 });
     await expect(page.getByText("Bag", { exact: true })).toBeVisible();
-    await expect(page.locator("aside")).toContainText("Relaxed Essential Tee");
-    await expect(page.locator("aside")).not.toContainText("Signature Oversized Tee");
+    await expect(page.locator("aside")).toContainText(cartTitle);
+    await expect(page.locator("aside")).not.toContainText(buyNowTitle);
     await expect(page.getByRole("button", { name: /Pay .*Securely/i })).toContainText(
       formatINR(cartExpected.total),
     );

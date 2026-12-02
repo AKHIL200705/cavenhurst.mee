@@ -125,7 +125,7 @@ export function buildOrderInvoiceHtml(order: CustomerOrderSummaryDTO): string {
       </div>
 
       <p class="muted" style="margin-top:28px;border-top:1px solid #e5e7eb;padding-top:14px;">
-        Thank you for wearing CAVENHUSRT. For support, visit cavenhusrt.in/contact with reference #${orderRef}.
+        Thank you for wearing CAVENHUSRT. For support, visit www.cavenhusrt.in/contact with reference #${orderRef}.
       </p>
     </div>
   </body>

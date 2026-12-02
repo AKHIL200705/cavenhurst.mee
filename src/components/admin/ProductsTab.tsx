@@ -21,6 +21,7 @@ export interface AdminProductListItem {
   is_featured?: boolean | null | undefined;
   rank?: number | null | undefined;
   fabric?: string | null | undefined;
+  gsm?: number | null | undefined;
   fit?: string | null | undefined;
   description?: string | null | undefined;
   colors?: Array<{ name: string; hex: string }> | null | undefined;

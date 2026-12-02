@@ -906,9 +906,13 @@ function Login() {
               {forgotStep === "request" ? (
                 <form onSubmit={handleRequestPasswordReset} className="space-y-3.5">
                   {/* Email */}
-                  <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3">
-                    <Mail className="mr-3 h-4 w-4 text-muted-foreground" />
+                  <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3 focus-within:border-electric focus-within:ring-1 focus-within:ring-electric">
+                    <label htmlFor="forgot-email" className="sr-only">
+                      Registered Email Address
+                    </label>
+                    <Mail className="mr-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                     <input
+                      id="forgot-email"
                       type="email"
                       required
                       value={forgotEmail}
@@ -919,12 +923,16 @@ function Login() {
                   </div>
 
                   {/* Registered Mobile (+91) */}
-                  <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3">
-                    <Phone className="mr-3 h-4 w-4 text-muted-foreground" />
+                  <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3 focus-within:border-electric focus-within:ring-1 focus-within:ring-electric">
+                    <label htmlFor="forgot-phone" className="sr-only">
+                      Registered 10-Digit Mobile
+                    </label>
+                    <Phone className="mr-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                     <span className="mr-2 border-r border-input pr-2 text-xs font-medium text-muted-foreground">
                       🇮🇳 +91
                     </span>
                     <input
+                      id="forgot-phone"
                       type="tel"
                       value={forgotPhone}
                       onChange={(e) =>
@@ -961,10 +969,15 @@ function Login() {
                   </div>
 
                   {/* 6 Digit Input Boxes */}
-                  <div className="my-4 flex justify-between gap-2">
+                  <div
+                    className="my-4 flex justify-between gap-2"
+                    role="group"
+                    aria-label="Password reset 6-digit verification code"
+                  >
                     {forgotOtp.map((digit, idx) => (
                       <input
                         key={idx}
+                        aria-label={`Verification code digit ${idx + 1}`}
                         ref={(el) => {
                           otpInputRefs.current[idx] = el;
                         }}
@@ -981,9 +994,13 @@ function Login() {
                   </div>
 
                   {/* New Password */}
-                  <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3">
-                    <Lock className="mr-3 h-4 w-4 text-muted-foreground" />
+                  <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3 focus-within:border-electric focus-within:ring-1 focus-within:ring-electric">
+                    <label htmlFor="forgot-new-password" className="sr-only">
+                      New Password
+                    </label>
+                    <Lock className="mr-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                     <input
+                      id="forgot-new-password"
                       type={showForgotNewPassword ? "text" : "password"}
                       required
                       minLength={6}
@@ -995,20 +1012,25 @@ function Login() {
                     <button
                       type="button"
                       onClick={() => setShowForgotNewPassword(!showForgotNewPassword)}
+                      aria-label={showForgotNewPassword ? "Hide new password" : "Show new password"}
                       className="text-muted-foreground hover:text-foreground"
                     >
                       {showForgotNewPassword ? (
-                        <EyeOff className="h-4 w-4" />
+                        <EyeOff className="h-4 w-4" aria-hidden="true" />
                       ) : (
-                        <Eye className="h-4 w-4" />
+                        <Eye className="h-4 w-4" aria-hidden="true" />
                       )}
                     </button>
                   </div>
 
                   {/* Confirm New Password */}
-                  <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3">
-                    <Lock className="mr-3 h-4 w-4 text-muted-foreground" />
+                  <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3 focus-within:border-electric focus-within:ring-1 focus-within:ring-electric">
+                    <label htmlFor="forgot-confirm-password" className="sr-only">
+                      Confirm New Password
+                    </label>
+                    <Lock className="mr-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                     <input
+                      id="forgot-confirm-password"
                       type={showForgotConfirmPassword ? "text" : "password"}
                       required
                       minLength={6}
@@ -1075,10 +1097,15 @@ function Login() {
 
               <form onSubmit={handleVerifyRegistrationOtp} className="mt-6 space-y-4">
                 {/* 6 Digit Input Boxes */}
-                <div className="flex justify-between gap-2">
+                <div
+                  className="flex justify-between gap-2"
+                  role="group"
+                  aria-label="Email verification 6-digit code"
+                >
                   {otpDigits.map((digit, idx) => (
                     <input
                       key={idx}
+                      aria-label={`Verification code digit ${idx + 1}`}
                       ref={(el) => {
                         otpInputRefs.current[idx] = el;
                       }}
@@ -1175,9 +1202,13 @@ function Login() {
               </p>
 
               {/* 1. Full Name */}
-              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3">
-                <User className="mr-3 h-4 w-4 text-muted-foreground" />
+              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3 focus-within:border-electric focus-within:ring-1 focus-within:ring-electric">
+                <label htmlFor="reg-fullname" className="sr-only">
+                  Full Legal Name
+                </label>
+                <User className="mr-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 <input
+                  id="reg-fullname"
                   type="text"
                   required
                   value={fullName}
@@ -1188,12 +1219,16 @@ function Login() {
               </div>
 
               {/* 2. Mobile Number (+91, 10-digit validation) */}
-              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3">
-                <Phone className="mr-3 h-4 w-4 text-muted-foreground" />
+              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3 focus-within:border-electric focus-within:ring-1 focus-within:ring-electric">
+                <label htmlFor="reg-phone" className="sr-only">
+                  10-Digit Mobile Number
+                </label>
+                <Phone className="mr-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 <span className="mr-2 border-r border-input pr-2 text-xs font-semibold text-muted-foreground">
                   🇮🇳 +91
                 </span>
                 <input
+                  id="reg-phone"
                   type="tel"
                   required
                   value={regPhone}
@@ -1204,9 +1239,13 @@ function Login() {
               </div>
 
               {/* 3. Email Address */}
-              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3">
-                <Mail className="mr-3 h-4 w-4 text-muted-foreground" />
+              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3 focus-within:border-electric focus-within:ring-1 focus-within:ring-electric">
+                <label htmlFor="reg-email" className="sr-only">
+                  Email Address
+                </label>
+                <Mail className="mr-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 <input
+                  id="reg-email"
                   type="email"
                   required
                   value={regEmail}
@@ -1217,9 +1256,13 @@ function Login() {
               </div>
 
               {/* 4. Password */}
-              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3">
-                <Lock className="mr-3 h-4 w-4 text-muted-foreground" />
+              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3 focus-within:border-electric focus-within:ring-1 focus-within:ring-electric">
+                <label htmlFor="reg-password" className="sr-only">
+                  Password
+                </label>
+                <Lock className="mr-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 <input
+                  id="reg-password"
                   type={showRegPassword ? "text" : "password"}
                   required
                   minLength={6}
@@ -1231,16 +1274,25 @@ function Login() {
                 <button
                   type="button"
                   onClick={() => setShowRegPassword(!showRegPassword)}
+                  aria-label={showRegPassword ? "Hide password" : "Show password"}
                   className="text-muted-foreground hover:text-foreground"
                 >
-                  {showRegPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  {showRegPassword ? (
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-4 w-4" aria-hidden="true" />
+                  )}
                 </button>
               </div>
 
               {/* 5. Confirm Password */}
-              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3">
-                <Lock className="mr-3 h-4 w-4 text-muted-foreground" />
+              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3 focus-within:border-electric focus-within:ring-1 focus-within:ring-electric">
+                <label htmlFor="reg-confirm-password" className="sr-only">
+                  Confirm Password
+                </label>
+                <Lock className="mr-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 <input
+                  id="reg-confirm-password"
                   type={showRegConfirmPassword ? "text" : "password"}
                   required
                   minLength={6}
@@ -1252,12 +1304,15 @@ function Login() {
                 <button
                   type="button"
                   onClick={() => setShowRegConfirmPassword(!showRegConfirmPassword)}
+                  aria-label={
+                    showRegConfirmPassword ? "Hide confirm password" : "Show confirm password"
+                  }
                   className="text-muted-foreground hover:text-foreground"
                 >
                   {showRegConfirmPassword ? (
-                    <EyeOff className="h-4 w-4" />
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
                   ) : (
-                    <Eye className="h-4 w-4" />
+                    <Eye className="h-4 w-4" aria-hidden="true" />
                   )}
                 </button>
               </div>
@@ -1291,12 +1346,16 @@ function Login() {
               </p>
 
               {/* 1. Registered Mobile Number (+91) */}
-              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3">
-                <Phone className="mr-3 h-4 w-4 text-muted-foreground" />
+              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3 focus-within:border-electric focus-within:ring-1 focus-within:ring-electric">
+                <label htmlFor="login-phone" className="sr-only">
+                  Registered 10-Digit Mobile
+                </label>
+                <Phone className="mr-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 <span className="mr-2 border-r border-input pr-2 text-xs font-semibold text-muted-foreground">
                   🇮🇳 +91
                 </span>
                 <input
+                  id="login-phone"
                   type="tel"
                   required
                   value={loginPhone}
@@ -1307,9 +1366,13 @@ function Login() {
               </div>
 
               {/* 2. Registered Email Address */}
-              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3">
-                <Mail className="mr-3 h-4 w-4 text-muted-foreground" />
+              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3 focus-within:border-electric focus-within:ring-1 focus-within:ring-electric">
+                <label htmlFor="login-email" className="sr-only">
+                  Registered Email Address
+                </label>
+                <Mail className="mr-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 <input
+                  id="login-email"
                   type="email"
                   required
                   value={loginEmail}
@@ -1320,9 +1383,13 @@ function Login() {
               </div>
 
               {/* 3. Password */}
-              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3">
-                <Lock className="mr-3 h-4 w-4 text-muted-foreground" />
+              <div className="flex items-center rounded-xl border border-input bg-background/50 px-3.5 py-3 focus-within:border-electric focus-within:ring-1 focus-within:ring-electric">
+                <label htmlFor="login-password" className="sr-only">
+                  Password
+                </label>
+                <Lock className="mr-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 <input
+                  id="login-password"
                   type={showLoginPassword ? "text" : "password"}
                   required
                   value={loginPassword}
@@ -1333,9 +1400,14 @@ function Login() {
                 <button
                   type="button"
                   onClick={() => setShowLoginPassword(!showLoginPassword)}
+                  aria-label={showLoginPassword ? "Hide password" : "Show password"}
                   className="text-muted-foreground hover:text-foreground"
                 >
-                  {showLoginPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  {showLoginPassword ? (
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-4 w-4" aria-hidden="true" />
+                  )}
                 </button>
               </div>
 

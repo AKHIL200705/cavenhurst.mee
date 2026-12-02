@@ -5,9 +5,11 @@ import teeCreamSm from "@/assets/tee-cream-sm.webp";
 import teeGraphic from "@/assets/tee-graphic.webp";
 import teeGraphicSm from "@/assets/tee-graphic-sm.webp";
 import hoodieNavy from "@/assets/hoodie-navy.webp";
+import { resolveEstimatedGarmentWeightGrams, resolveProductGsm } from "./weights";
 import hoodieNavySm from "@/assets/hoodie-navy-sm.webp";
 import jacketNavy from "@/assets/jacket-navy.webp";
 import jacketNavySm from "@/assets/jacket-navy-sm.webp";
+import { validateCatalogProductPricing } from "@/lib/pricing";
 import hero from "@/assets/hero-urban-motion.webp";
 import heroSm from "@/assets/hero-urban-motion-sm.webp";
 import fabricNavy from "@/assets/fabric-navy.webp";
@@ -272,6 +274,10 @@ export type Product = {
   images: string[];
   description: string;
   fabric: string;
+  /** Fabric GSM density (e.g. 200 or 240) */
+  gsm?: number | undefined;
+  /** Optional per-variant or per-size weight overrides in grams (`Color|Size` or `Size` -> grams) */
+  variantWeights?: Record<string, number> | undefined;
   fit: string;
   isNew: boolean;
   sold: number;
@@ -303,6 +309,7 @@ export const PRODUCTS: Product[] = [
     description:
       "Our signature heavyweight tee with a dropped shoulder and a boxy, relaxed silhouette.",
     fabric: "100% combed cotton, 240 GSM",
+    gsm: 240,
     fit: "Oversized",
     isNew: true,
     sold: 940,
@@ -320,6 +327,7 @@ export const PRODUCTS: Product[] = [
     images: [teeCream],
     description: "A soft, relaxed everyday tee designed to be worn on repeat.",
     fabric: "100% combed cotton, 200 GSM",
+    gsm: 200,
     fit: "Relaxed",
     isNew: true,
     sold: 1210,
@@ -337,6 +345,7 @@ export const PRODUCTS: Product[] = [
     images: [teeGraphic],
     description: "Classical sculpture artwork screen-printed on a heavyweight oversized base.",
     fabric: "100% cotton, 240 GSM, puff-print",
+    gsm: 240,
     fit: "Oversized",
     isNew: true,
     sold: 780,
@@ -354,6 +363,7 @@ export const PRODUCTS: Product[] = [
     images: [hoodieNavy, hero],
     description: "Brushed-back fleece hoodie with a double-layer hood and kangaroo pocket.",
     fabric: "80% cotton / 20% polyester, 360 GSM fleece",
+    gsm: 360,
     fit: "Regular",
     isNew: true,
     sold: 650,
@@ -372,6 +382,7 @@ export const PRODUCTS: Product[] = [
     description:
       "The campaign hoodie. Heavyweight, oversized and finished with a silver wing emblem.",
     fabric: "100% cotton French terry, 400 GSM",
+    gsm: 400,
     fit: "Oversized",
     isNew: false,
     sold: 820,
@@ -390,6 +401,7 @@ export const PRODUCTS: Product[] = [
     images: [fanBlack],
     description: "Stadium-night fan edition with a bold No.18 crest. Heavyweight oversized fit.",
     fabric: "100% cotton, 240 GSM",
+    gsm: 240,
     fit: "Oversized",
     isNew: true,
     sold: 870,
@@ -407,6 +419,7 @@ export const PRODUCTS: Product[] = [
     images: [teeCream],
     description: "Clean classic tee with the CAVENHUSRT wordmark.",
     fabric: "100% combed cotton, 220 GSM",
+    gsm: 220,
     fit: "Regular",
     isNew: false,
     sold: 560,
@@ -424,6 +437,7 @@ export const PRODUCTS: Product[] = [
     images: [teeNavy],
     description: "Sport-inspired panelled tee with contrast piping along the sleeves.",
     fabric: "Cotton-poly blend, 230 GSM",
+    gsm: 230,
     fit: "Oversized",
     isNew: false,
     sold: 430,
@@ -441,6 +455,7 @@ export const PRODUCTS: Product[] = [
     images: [teeGraphic],
     description: "Abstract flowing-fabric print on a premium heavyweight tee.",
     fabric: "100% cotton, 240 GSM",
+    gsm: 240,
     fit: "Oversized",
     isNew: false,
     sold: 390,
@@ -458,6 +473,7 @@ export const PRODUCTS: Product[] = [
     images: [hoodieNavy],
     description: "Full-zip fleece hoodie for layering through the city.",
     fabric: "80% cotton / 20% polyester fleece",
+    gsm: 360,
     fit: "Regular",
     isNew: false,
     sold: 280,
@@ -476,6 +492,7 @@ export const PRODUCTS: Product[] = [
     images: [fanWhite],
     description: "Matchday crest tee for the stands and the streets.",
     fabric: "100% cotton, 220 GSM",
+    gsm: 220,
     fit: "Relaxed",
     isNew: false,
     sold: 410,
@@ -493,6 +510,7 @@ export const PRODUCTS: Product[] = [
     images: [teeCream],
     description: "Your everyday essential in a soft sky tone.",
     fabric: "100% combed cotton, 200 GSM",
+    gsm: 200,
     fit: "Relaxed",
     isNew: true,
     sold: 340,
@@ -549,7 +567,30 @@ export const getAllProducts = (): Product[] => {
   return PRODUCTS;
 };
 
-export const inStock = (p: Product) => Object.values(p.stock).some((n) => (n ?? 0) > 0);
+export const inStock = (p: Pick<Product, "stock" | "colorStock">) => {
+  if (p.colorStock && Object.keys(p.colorStock).length > 0) {
+    return Object.values(p.colorStock).some((sizesMap) =>
+      Object.values(sizesMap || {}).some((n) => (Number(n) || 0) > 0),
+    );
+  }
+  return Object.values(p.stock).some((n) => (Number(n) || 0) > 0);
+};
+
+export function getProductPriceIntegrity(p: { price: number; mrp?: number | null | undefined }) {
+  return validateCatalogProductPricing({
+    price: p.price,
+    mrp: p.mrp ?? undefined,
+  });
+}
+
+export function isProductPurchasable(p: {
+  price: number;
+  mrp?: number | null | undefined;
+  stock: Product["stock"];
+  colorStock?: Product["colorStock"];
+}) {
+  return inStock(p) && getProductPriceIntegrity(p).valid;
+}
 
 export const COLOR_PHOTOS: Record<string, Record<string, string>> = {
   "t-shirts": {
@@ -581,6 +622,38 @@ export const imageFor = (p: Product, color?: string) => {
  * Places the active variant's photo first, preserves all real Supabase/product images,
  * and never pads with duplicates or placeholder imagery.
  */
+export function getProductVariantWeightGrams(
+  p: Pick<Product, "gsm" | "fabric" | "category" | "fit" | "variantWeights">,
+  size: string,
+  color?: string,
+): number {
+  const cleanSize = size.trim().toUpperCase();
+  const cleanColor = color?.trim();
+  const override =
+    (cleanColor ? p.variantWeights?.[`${cleanColor}|${cleanSize}`] : undefined) ??
+    p.variantWeights?.[cleanSize];
+  const resolved = resolveEstimatedGarmentWeightGrams({
+    gsm: p.gsm,
+    fabric: p.fabric,
+    category: p.category,
+    fit: p.fit,
+    size: cleanSize,
+    explicitWeightGrams: override,
+  });
+  return resolved.weightGrams;
+}
+
+export function resolveProductGsmForProduct(
+  p: Pick<Product, "gsm" | "fabric" | "category" | "fit">,
+): number | null {
+  return resolveProductGsm({
+    gsm: p.gsm,
+    fabric: p.fabric,
+    category: p.category,
+    fit: p.fit,
+  });
+}
+
 export function getProductGalleryImages(p: Product, color?: string): string[] {
   const seen = new Set<string>();
   const addUnique = (raw?: string | null) => {

@@ -68,6 +68,13 @@ export interface OrderDetailsOrder {
   awb_code?: string | null | undefined;
   shipping_charge?: number | null | undefined;
   package_weight?: number | null | undefined;
+  package_weight_grams?: number | null | undefined;
+  packaging_weight_grams?: number | null | undefined;
+  volumetric_weight?: number | null | undefined;
+  chargeable_weight?: number | null | undefined;
+  package_length_cm?: number | null | undefined;
+  package_breadth_cm?: number | null | undefined;
+  package_height_cm?: number | null | undefined;
   pickup_status?: string | null | undefined;
   label_url?: string | null | undefined;
   manifest_url?: string | null | undefined;
@@ -146,6 +153,13 @@ export interface OrderDetailsShipment {
   cod_remittance_reference?: string | null | undefined;
   shipping_charge?: number | null | undefined;
   package_weight?: number | null | undefined;
+  package_weight_grams?: number | null | undefined;
+  packaging_weight_grams?: number | null | undefined;
+  volumetric_weight?: number | null | undefined;
+  chargeable_weight?: number | null | undefined;
+  package_length_cm?: number | null | undefined;
+  package_breadth_cm?: number | null | undefined;
+  package_height_cm?: number | null | undefined;
   shipping_label_url?: string | null | undefined;
   label_url?: string | null | undefined;
   manifest_url?: string | null | undefined;
@@ -370,11 +384,16 @@ export function OrderDetailsDialog({
       const res = await getAdminCourierOptionsServerFn({
         data: {
           authToken,
+          orderId: order.id,
           deliveryPincode: pin.trim(),
           paymentMode: (order.payment_method || "").toLowerCase() === "cod" ? "cod" : "prepaid",
-          weightGrams: Math.round(
-            Number(order.package_weight ?? shipment?.package_weight ?? 0.5) * 1000,
-          ),
+          ...(order.package_weight != null || shipment?.package_weight != null
+            ? {
+                weightGrams: Math.round(
+                  Number(order.package_weight ?? shipment?.package_weight) * 1000,
+                ),
+              }
+            : {}),
         },
       });
       const couriers = res.couriers || [];
@@ -640,15 +659,21 @@ export function OrderDetailsDialog({
                   {order.pickup_status || shipment?.pickup_status || "unscheduled"}
                 </span>
               </div>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-muted-foreground">Shipping Charge / Weight:</span>
-                <span className="font-mono text-[11px]">
+                <span className="font-mono text-[11px] text-right">
                   {formatINR(
                     Number(
                       order.shipping_charge ?? shipment?.shipping_charge ?? order.shipping_fee ?? 0,
                     ),
                   )}{" "}
-                  · {order.package_weight ?? shipment?.package_weight ?? 0.5} kg
+                  · Actual: {order.package_weight ?? shipment?.package_weight ?? 0.5} kg
+                  {shipment?.volumetric_weight != null && (
+                    <> · Vol: {shipment.volumetric_weight} kg</>
+                  )}
+                  {shipment?.chargeable_weight != null && (
+                    <> · Slab: {shipment.chargeable_weight} kg</>
+                  )}
                 </span>
               </div>
               {(shipment?.shiprocket_origin || shipment?.shiprocket_destination) && (

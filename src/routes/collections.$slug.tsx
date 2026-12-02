@@ -1,6 +1,6 @@
 import { createFileRoute, notFound, useRouter } from "@tanstack/react-router";
 import { CollectionView } from "@/components/site/CollectionView";
-import { COLLECTIONS, type CollectionSlug, type Product } from "@/lib/products";
+import { COLLECTIONS, setLiveProducts, type CollectionSlug, type Product } from "@/lib/products";
 import { breadcrumbJsonLd, buildSeoHead, collectionJsonLd } from "@/lib/seo";
 import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
 import { getStoreCatalogServerFn } from "@/server/catalog";
@@ -23,6 +23,7 @@ export const Route = createFileRoute("/collections/$slug")({
     try {
       const catalog = await getStoreCatalogServerFn();
       if (catalog) {
+        if (catalog.length > 0) setLiveProducts(catalog);
         allProducts = catalog;
       }
     } catch (err) {

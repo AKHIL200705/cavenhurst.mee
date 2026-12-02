@@ -1,11 +1,17 @@
 import { Link } from "@tanstack/react-router";
 import { ChevronRight, Grid2x2, Home, List, PackageSearch, SlidersHorizontal } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
 import { Slider } from "@/components/ui/slider";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
-import { SIZES, inStock, type Product } from "@/lib/products";
+import { SIZES, getProductSizeStock, inStock, type Product } from "@/lib/products";
 import { formatINR } from "@/lib/pricing";
 import { ProductCard } from "./ProductCard";
 import { cn } from "@/lib/utils";
@@ -36,13 +42,23 @@ export function CollectionView({
   loadError?: boolean;
   onRetry?: () => void;
 }) {
+  const maxCatalogPrice = useMemo(() => {
+    const highest = products.reduce(
+      (max, p) => Math.max(max, Number.isFinite(p.price) ? p.price : 0),
+      0,
+    );
+    return Math.max(5000, Math.ceil(highest / 500) * 500);
+  }, [products]);
+
   const [sort, setSort] = useState<SortKey>("newest");
   const [view, setView] = useState<"grid" | "list">("grid");
   const [sizes, setSizes] = useState<string[]>([]);
   const [colors, setColors] = useState<string[]>([]);
   const [cats, setCats] = useState<string[]>([]);
   const [onlyStock, setOnlyStock] = useState(false);
-  const [price, setPrice] = useState<[number, number]>([0, 5000]);
+  const [price, setPrice] = useState<[number, number]>(() => [0, maxCatalogPrice]);
+  const effectiveMaxPrice =
+    price[1] === 5000 && maxCatalogPrice > 5000 ? maxCatalogPrice : price[1];
 
   const allColors = useMemo(
     () => [...new Map(products.flatMap((p) => p.colors).map((c) => [c.name, c])).values()],
@@ -50,15 +66,26 @@ export function CollectionView({
   );
 
   const list = useMemo(() => {
-    let l = products.filter(
-      (p) =>
-        (!sizes.length || sizes.some((s) => (p.stock[s as never] ?? 0) > 0)) &&
-        (!colors.length || p.colors.some((c) => colors.includes(c.name))) &&
-        (!cats.length || cats.includes(p.category)) &&
-        (!onlyStock || inStock(p)) &&
-        p.price >= price[0] &&
-        p.price <= price[1],
-    );
+    let l = products.filter((p) => {
+      const candidateColors =
+        colors.length > 0
+          ? p.colors.filter((c) => colors.includes(c.name)).map((c) => c.name)
+          : p.colors.length > 0
+            ? p.colors.map((c) => c.name)
+            : [undefined];
+      const matchesSize =
+        !sizes.length ||
+        candidateColors.some((col) => sizes.some((s) => getProductSizeStock(p, s, col) > 0));
+      const matchesColor = !colors.length || p.colors.some((c) => colors.includes(c.name));
+      const matchesCat = !cats.length || cats.includes(p.category);
+      const matchesStock =
+        !onlyStock ||
+        (colors.length > 0
+          ? candidateColors.some((col) => SIZES.some((s) => getProductSizeStock(p, s, col) > 0))
+          : inStock(p));
+      const matchesPrice = p.price >= price[0] && p.price <= effectiveMaxPrice;
+      return matchesSize && matchesColor && matchesCat && matchesStock && matchesPrice;
+    });
     l = [...l].sort((a, b) =>
       sort === "low"
         ? a.price - b.price
@@ -71,7 +98,7 @@ export function CollectionView({
               : Number(b.isNew) - Number(a.isNew) || a.rank - b.rank,
     );
     return l;
-  }, [products, sizes, colors, cats, onlyStock, price, sort]);
+  }, [products, sizes, colors, cats, onlyStock, price, effectiveMaxPrice, sort]);
 
   const toggle = (arr: string[], set: (v: string[]) => void, v: string) =>
     set(arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
@@ -133,6 +160,9 @@ export function CollectionView({
               <SheetTitle className="font-heading text-2xl font-bold uppercase tracking-tight">
                 Filters
               </SheetTitle>
+              <SheetDescription className="sr-only">
+                Filter apparel by category, size, color, price range, and stock availability.
+              </SheetDescription>
               <div className="mt-6 space-y-7 text-sm">
                 <FilterGroup title="Category">
                   {["t-shirts", "hoodies"].map((c) => (
@@ -158,20 +188,22 @@ export function CollectionView({
                       <span
                         className="mr-1.5 inline-block h-3 w-3 rounded-full align-middle"
                         style={{ background: c.hex }}
+                        aria-hidden="true"
                       />
                       {c.name}
                     </Pill>
                   ))}
                 </FilterGroup>
                 <div>
-                  <h4 className="mb-3 text-xs font-bold uppercase tracking-[0.2em] text-silver">
-                    Price: {formatINR(price[0])} – {formatINR(price[1])}
-                  </h4>
+                  <h3 className="mb-3 text-xs font-bold uppercase tracking-[0.2em] text-silver">
+                    Price: {formatINR(price[0])} – {formatINR(effectiveMaxPrice)}
+                  </h3>
                   <Slider
                     min={0}
-                    max={5000}
+                    max={maxCatalogPrice}
                     step={100}
-                    value={price}
+                    value={[price[0], effectiveMaxPrice]}
+                    thumbLabels={["Minimum price", "Maximum price"]}
                     onValueChange={(v) => setPrice(v as [number, number])}
                   />
                 </div>
@@ -184,13 +216,14 @@ export function CollectionView({
                   In stock only
                 </label>
                 <button
-                  className="text-xs underline text-muted-foreground"
+                  type="button"
+                  className="text-xs underline text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric"
                   onClick={() => {
                     setSizes([]);
                     setColors([]);
                     setCats([]);
                     setOnlyStock(false);
-                    setPrice([0, 5000]);
+                    setPrice([0, maxCatalogPrice]);
                   }}
                 >
                   Clear all
@@ -199,12 +232,17 @@ export function CollectionView({
             </SheetContent>
           </Sheet>
           <div className="h-6 w-px bg-border" />
-          <label className="flex min-w-0 flex-1 items-center justify-center gap-1 text-xs sm:gap-2 sm:text-sm">
+          <label
+            htmlFor="collection-sort-select"
+            className="flex min-w-0 flex-1 items-center justify-center gap-1 text-xs sm:gap-2 sm:text-sm"
+          >
             <span className="hidden font-semibold text-muted-foreground sm:inline">Sort:</span>
             <select
+              id="collection-sort-select"
+              aria-label="Sort products"
               value={sort}
               onChange={(e) => setSort(e.target.value as SortKey)}
-              className="min-w-0 max-w-full truncate bg-transparent font-bold outline-none"
+              className="min-w-0 max-w-full truncate rounded bg-transparent px-1 py-0.5 font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric"
             >
               {Object.entries(SORTS).map(([k, v]) => (
                 <option key={k} value={k} className="bg-background">
@@ -215,24 +253,28 @@ export function CollectionView({
           </label>
           <div className="flex shrink-0 gap-1">
             <button
+              type="button"
               aria-label="Grid view"
+              aria-pressed={view === "grid"}
               onClick={() => setView("grid")}
               className={cn(
-                "rounded-md p-2",
+                "rounded-md p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric",
                 view === "grid" && "bg-primary text-primary-foreground",
               )}
             >
-              <Grid2x2 className="h-4 w-4" />
+              <Grid2x2 className="h-4 w-4" aria-hidden="true" />
             </button>
             <button
+              type="button"
               aria-label="List view"
+              aria-pressed={view === "list"}
               onClick={() => setView("list")}
               className={cn(
-                "rounded-md p-2",
+                "rounded-md p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric",
                 view === "list" && "bg-primary text-primary-foreground",
               )}
             >
-              <List className="h-4 w-4" />
+              <List className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -326,7 +368,7 @@ export function CollectionView({
 function FilterGroup({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div>
-      <h4 className="mb-3 text-xs font-bold uppercase tracking-[0.2em] text-silver">{title}</h4>
+      <h3 className="mb-3 text-xs font-bold uppercase tracking-[0.2em] text-silver">{title}</h3>
       <div className="flex flex-wrap gap-2">{children}</div>
     </div>
   );
@@ -342,9 +384,11 @@ function Pill({
 }) {
   return (
     <button
+      type="button"
+      aria-pressed={on}
       onClick={onClick}
       className={cn(
-        "rounded-full border border-border px-3 py-1.5 capitalize",
+        "rounded-full border border-border px-3 py-1.5 capitalize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric",
         on && "bg-primary font-bold text-primary-foreground",
       )}
     >

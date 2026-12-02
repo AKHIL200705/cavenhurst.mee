@@ -1,6 +1,12 @@
 import { Link } from "@tanstack/react-router";
 import { ArrowRight, Minus, Plus, ShoppingBag, Trash2 } from "lucide-react";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { useStore } from "@/lib/store";
 import { formatINR } from "@/lib/pricing";
 import { getProduct, imageFor, resolveProductAsset } from "@/lib/products";
@@ -30,9 +36,9 @@ export default function CartDrawer({
               {count} {count === 1 ? "piece" : "pieces"}
             </span>
           </SheetTitle>
-          <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+          <SheetDescription className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
             Complimentary shipping across India
-          </p>
+          </SheetDescription>
         </SheetHeader>
 
         {cart.length === 0 ? (
@@ -134,7 +140,7 @@ export default function CartDrawer({
                           </button>
                         </div>
                         <span className="font-mono text-xs font-bold text-foreground">
-                          {formatINR((item.price ?? 0) * item.qty)}
+                          {formatINR((item.price ?? product?.price ?? 0) * item.qty)}
                         </span>
                       </div>
                     </div>
@@ -162,6 +168,7 @@ export default function CartDrawer({
                 </Link>
                 <Link
                   to="/checkout"
+                  search={{ mode: "cart" }}
                   onClick={() => onOpenChange(false)}
                   className="store-motion inline-flex items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2.5 text-xs font-bold uppercase tracking-wider text-primary-foreground hover:bg-primary/90"
                 >

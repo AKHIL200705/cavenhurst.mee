@@ -2,8 +2,12 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
-import { validateAllowedOrderSizes, type Size } from "@/lib/products";
-import { calculateOrderPricingPaise, type CouponPricingRule } from "@/lib/pricing";
+import { type Size } from "@/lib/products";
+import {
+  calculateOrderPricingPaise,
+  validateCouponRuleSafety,
+  type CouponPricingRule,
+} from "@/lib/pricing";
 import { logStructuredServerError } from "./logger";
 import {
   getAuthenticatedCustomerId,
@@ -24,13 +28,12 @@ import {
   loadDispatchSettings,
 } from "./shiprocket";
 import {
-  getVariantAvailableStock,
-  parseStockMap,
-  releaseExpiredInventoryReservations,
   reserveOrderInventory,
   commitOrderInventory,
   releaseOrderInventoryReservations,
 } from "./inventory";
+import { calculateOrderTotals } from "./order-totals";
+import { resolveServerOrderParcelWeight } from "./parcel-weight";
 import type { Json } from "@/integrations/supabase/types";
 
 export interface CheckoutCustomerInput {
@@ -156,317 +159,7 @@ function generateOrderNumber(): string {
   return `CVH-${dateStr}-${rand}`;
 }
 
-/**
- * Recalculates order subtotal, discount, shipping and total strictly from Supabase database.
- * Queries current active prices, inventory stock and validates coupons against real database records.
- * Never trusts client prices or fake static product data!
- */
-async function calculateOrderTotals(
-  cart: CheckoutCartItemInput[],
-  couponCode: string | null,
-  shippingFeeRupeesOverride?: number | undefined,
-) {
-  validateAllowedOrderSizes(cart);
-
-  const itemsWithDetails: Array<{
-    productId?: string | undefined;
-    variantId?: string | undefined;
-    slug: string;
-    name: string;
-    size: string;
-    color: string;
-    price: number;
-    qty: number;
-    image: string | null;
-  }> = [];
-
-  await releaseExpiredInventoryReservations(false);
-
-  const uniqueSlugs = [...new Set(cart.map((item) => item.slug).filter(Boolean))];
-  const sql = getDb();
-
-  let dbProducts: Array<{
-    id: string;
-    slug: string;
-    name: string;
-    price: number;
-    stock: Json;
-    is_published: boolean | null;
-    images: string[] | null;
-  }> = [];
-  const variantsByProductId = new Map<
-    string,
-    Array<{ id: string; size: string; color: string | null; stock_quantity: number | null }>
-  >();
-  const inventoryByVariantId = new Map<
-    string,
-    { stock_quantity: number | null; reserved_quantity: number | null }
-  >();
-
-  if (sql) {
-    try {
-      const prods = uniqueSlugs.length
-        ? await sql<typeof dbProducts>`
-            SELECT id, slug, name, price, stock, is_published, images
-            FROM public.products
-            WHERE slug = ANY(${uniqueSlugs}) AND is_published = true
-          `
-        : [];
-      dbProducts = Array.from(prods || []);
-      const productIds = dbProducts.map((p) => p.id);
-      if (productIds.length > 0) {
-        const [allVariants, allInv] = await Promise.all([
-          sql<
-            Array<{
-              id: string;
-              product_id: string | null;
-              size: string;
-              color: string | null;
-              stock_quantity: number | null;
-            }>
-          >`
-            SELECT id, product_id, size, color, stock_quantity
-            FROM public.product_variants
-            WHERE product_id = ANY(${productIds})
-          `,
-          sql<
-            Array<{
-              variant_id: string | null;
-              stock_quantity: number | null;
-              reserved_quantity: number | null;
-            }>
-          >`
-            SELECT variant_id, stock_quantity, reserved_quantity
-            FROM public.inventory
-            WHERE product_id = ANY(${productIds})
-          `,
-        ]);
-
-        for (const v of allVariants || []) {
-          if (!v.product_id) continue;
-          const list = variantsByProductId.get(v.product_id) || [];
-          list.push(v);
-          variantsByProductId.set(v.product_id, list);
-        }
-
-        for (const inv of allInv || []) {
-          if (!inv.variant_id) continue;
-          inventoryByVariantId.set(inv.variant_id, {
-            stock_quantity: inv.stock_quantity,
-            reserved_quantity: inv.reserved_quantity,
-          });
-        }
-      }
-    } catch (dbErr) {
-      console.warn("[Checkout Totals] Direct DB notice, falling back to REST:", dbErr);
-      dbProducts = [];
-      variantsByProductId.clear();
-      inventoryByVariantId.clear();
-    }
-  }
-
-  if (dbProducts.length === 0 && !sql) {
-    const { data: restProducts, error: prodBatchErr } = await supabaseAdmin
-      .from("products")
-      .select("id, slug, name, price, stock, is_published, images")
-      .in("slug", uniqueSlugs)
-      .eq("is_published", true);
-
-    if (prodBatchErr) {
-      throw new Error("Could not load products for checkout right now. Please try again.");
-    }
-
-    dbProducts = restProducts || [];
-    const productIds = dbProducts.map((p) => p.id);
-
-    if (productIds.length > 0) {
-      const [{ data: allVariants }, { data: allInv }] = await Promise.all([
-        supabaseAdmin
-          .from("product_variants")
-          .select("id, product_id, size, color, stock_quantity")
-          .in("product_id", productIds),
-        supabaseAdmin
-          .from("inventory")
-          .select("variant_id, stock_quantity, reserved_quantity")
-          .in("product_id", productIds),
-      ]);
-
-      for (const v of allVariants || []) {
-        if (!v.product_id) continue;
-        const list = variantsByProductId.get(v.product_id) || [];
-        list.push(v);
-        variantsByProductId.set(v.product_id, list);
-      }
-
-      for (const inv of allInv || []) {
-        if (!inv.variant_id) continue;
-        inventoryByVariantId.set(inv.variant_id, {
-          stock_quantity: inv.stock_quantity,
-          reserved_quantity: inv.reserved_quantity,
-        });
-      }
-    }
-  }
-
-  const productBySlug = new Map(dbProducts.map((p) => [p.slug, p]));
-
-  for (const item of cart) {
-    const dbProd = productBySlug.get(item.slug);
-    if (!dbProd) {
-      throw new Error(`Product "${item.slug}" is no longer available in the store catalog.`);
-    }
-
-    const prodVariants = (variantsByProductId.get(dbProd.id) || []).filter(
-      (v) => v.size === item.size,
-    );
-    const cleanColor = item.color?.trim().toLowerCase() || "";
-    const matchedVariant =
-      (cleanColor
-        ? prodVariants.find((v) => (v.color || "").trim().toLowerCase() === cleanColor)
-        : undefined) ?? prodVariants[0];
-
-    let available = 0;
-    let variantId: string | null = matchedVariant?.id ?? null;
-
-    if (matchedVariant) {
-      const inv = inventoryByVariantId.get(matchedVariant.id);
-      const totalStock = inv
-        ? Number(inv.stock_quantity) || 0
-        : Number(matchedVariant.stock_quantity) || 0;
-      const reserved = inv ? Number(inv.reserved_quantity) || 0 : 0;
-      available = Math.max(0, totalStock - reserved);
-    } else if (variantsByProductId.get(dbProd.id)?.length) {
-      // Fallback helper if variant lookup needs exact DB resolution
-      const stockInfo = await getVariantAvailableStock(dbProd.id, item.size, item.color);
-      variantId = stockInfo.variantId;
-      available = variantId ? stockInfo.available : (parseStockMap(dbProd.stock)[item.size] ?? 0);
-    } else {
-      available = parseStockMap(dbProd.stock)[item.size] ?? 0;
-    }
-
-    if (available < item.qty) {
-      throw new Error(
-        `Insufficient inventory for "${dbProd.name}" (${item.size}${item.color ? `, ${item.color}` : ""}). Available: ${available}, requested: ${item.qty}`,
-      );
-    }
-
-    const price = Number(dbProd.price) || 0;
-
-    itemsWithDetails.push({
-      productId: dbProd.id,
-      variantId: variantId || undefined,
-      slug: dbProd.slug,
-      name: dbProd.name,
-      size: item.size,
-      color: item.color,
-      price,
-      qty: item.qty,
-      image: (dbProd.images && dbProd.images[0]) || null,
-    });
-  }
-
-  // 2. Validate coupon strictly from Supabase coupons table
-  let couponRule: CouponPricingRule | null = null;
-  const cleanCode = couponCode?.trim().toUpperCase() || null;
-
-  if (cleanCode) {
-    let couponRow: {
-      code: string;
-      discount_type: string;
-      discount_value: number;
-      min_order_value: number | null;
-      max_discount: number | null;
-      expires_at: string | null;
-      usage_limit: number | null;
-      times_used: number | null;
-    } | null = null;
-
-    if (sql) {
-      try {
-        const [row] = await sql<Array<NonNullable<typeof couponRow>>>`
-          SELECT code, discount_type, discount_value, min_order_value, max_discount, expires_at, usage_limit, times_used
-          FROM public.coupons
-          WHERE upper(code) = ${cleanCode} AND is_active = true
-          LIMIT 1
-        `;
-        couponRow = row || null;
-      } catch (couponErr) {
-        await logStructuredServerError({
-          source: "checkout",
-          action: "load_coupon",
-          targetId: cleanCode,
-          error: couponErr,
-        });
-        throw new Error("Could not verify coupon code right now. Please try again.");
-      }
-    } else {
-      const { data: restCoupon, error: couponErr } = await supabaseAdmin
-        .from("coupons")
-        .select("*")
-        .ilike("code", cleanCode)
-        .eq("is_active", true)
-        .maybeSingle();
-
-      if (couponErr) {
-        await logStructuredServerError({
-          source: "checkout",
-          action: "load_coupon",
-          targetId: cleanCode,
-          error: couponErr,
-        });
-        throw new Error("Could not verify coupon code right now. Please try again.");
-      }
-      couponRow = restCoupon;
-    }
-
-    if (!couponRow) {
-      throw new Error(`Coupon code "${cleanCode}" is invalid or inactive.`);
-    }
-
-    const now = new Date();
-    const notExpired = !couponRow.expires_at || new Date(couponRow.expires_at) > now;
-    const underUsageLimit =
-      !couponRow.usage_limit || (couponRow.times_used || 0) < couponRow.usage_limit;
-
-    if (!notExpired) {
-      throw new Error(`Coupon code "${cleanCode}" has expired.`);
-    }
-    if (!underUsageLimit) {
-      throw new Error(`Coupon code "${cleanCode}" has reached its redemption limit.`);
-    }
-
-    couponRule = {
-      code: couponRow.code,
-      discountType: couponRow.discount_type === "fixed" ? "fixed" : "percentage",
-      discountValue: Number(couponRow.discount_value) || 0,
-      minOrderValue: couponRow.min_order_value,
-      maxDiscount: couponRow.max_discount,
-    };
-  }
-
-  // 3. Single integer-paise calculation engine aligned 1:1 with UI and Razorpay
-  const pricing = calculateOrderPricingPaise({
-    items: itemsWithDetails.map((item) => ({ price: item.price, qty: item.qty })),
-    couponCode: cleanCode,
-    couponRule,
-    shippingFeeRupeesOverride,
-  });
-
-  if (cleanCode && pricing.couponRejectionReason) {
-    throw new Error(pricing.couponRejectionReason);
-  }
-
-  return {
-    subtotal: pricing.subtotal,
-    discount: pricing.discount,
-    shippingFee: pricing.shipping,
-    taxes: pricing.taxes,
-    total: pricing.total,
-    totalPaise: pricing.totalPaise,
-    appliedCouponCode: pricing.appliedCouponCode,
-    itemsWithDetails,
-  };
-}
+/** Order totals recalculation lives in `./order-totals` so client bundles keep `createServerFn`-only tree-shaking intact. */
 
 /**
  * Server Function: Live Coupon Validation against Supabase coupons table
@@ -583,6 +276,16 @@ export const validateCouponServerFn = createServerFn({ method: "POST" })
           : `₹${couponRow.discount_value} off`,
     };
 
+    const ruleSafety = validateCouponRuleSafety(rule);
+    if (!ruleSafety.safe) {
+      return {
+        valid: false as const,
+        code: rule.code,
+        rule: null,
+        message: ruleSafety.reason || `Coupon code "${rule.code}" is temporarily unavailable.`,
+      };
+    }
+
     const preview = calculateOrderPricingPaise({
       subtotalRupees: data.subtotalRupees,
       couponCode: rule.code,
@@ -616,15 +319,57 @@ export const checkPincodeServiceabilityFn = createServerFn({ method: "POST" })
       pincode: string;
       paymentMode?: "prepaid" | "cod" | undefined;
       weightGrams?: number | undefined;
+      lengthCm?: number | undefined;
+      breadthCm?: number | undefined;
+      heightCm?: number | undefined;
+      items?:
+        | Array<{
+            productId?: string | undefined;
+            slug?: string | undefined;
+            name?: string | undefined;
+            size?: string | undefined;
+            color?: string | undefined;
+            qty?: number | undefined;
+          }>
+        | undefined;
       declaredValue?: number | undefined;
       courierCompanyId?: number | undefined;
     }) => data,
   )
   .handler(async ({ data }) => {
+    let resolvedWeightGrams = data.weightGrams;
+    let resolvedWeightKg: number | undefined;
+    let resolvedLengthCm = data.lengthCm;
+    let resolvedBreadthCm = data.breadthCm;
+    let resolvedHeightCm = data.heightCm;
+
+    if (data.items && data.items.length > 0 && !(resolvedWeightGrams && resolvedWeightGrams > 0)) {
+      const dispatchSettings = await loadDispatchSettings();
+      const breakdown = await resolveServerOrderParcelWeight({
+        items: data.items,
+        packagingWeightGrams: dispatchSettings.packagingWeightGrams,
+        baseDimensionsCm: {
+          lengthCm: dispatchSettings.defaultLengthCm,
+          breadthCm: dispatchSettings.defaultBreadthCm,
+          heightCm: dispatchSettings.defaultHeightCm,
+        },
+        fallbackItemWeightGrams: dispatchSettings.defaultWeightGrams,
+      });
+      resolvedWeightGrams = breakdown.actualWeightGrams;
+      resolvedWeightKg = breakdown.actualWeightKg;
+      resolvedLengthCm = resolvedLengthCm ?? breakdown.lengthCm;
+      resolvedBreadthCm = resolvedBreadthCm ?? breakdown.breadthCm;
+      resolvedHeightCm = resolvedHeightCm ?? breakdown.heightCm;
+    }
+
     return await checkShiprocketServiceability({
       deliveryPincode: data.pincode,
       paymentMode: data.paymentMode || "prepaid",
-      weightGrams: data.weightGrams,
+      weightGrams: resolvedWeightGrams,
+      weightKg: resolvedWeightKg,
+      lengthCm: resolvedLengthCm,
+      breadthCm: resolvedBreadthCm,
+      heightCm: resolvedHeightCm,
       declaredValue: data.declaredValue,
       courierCompanyId: data.courierCompanyId,
     });
@@ -726,18 +471,33 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
 
     // 2b. Verify live Shiprocket courier serviceability & shipping rate BEFORE finalizing totals
     const dispatchSettings = await loadDispatchSettings();
-    const totalQty = cart.reduce((sum, item) => sum + Math.max(1, item.qty), 0);
-    const parcelWeightGrams = Math.max(
-      dispatchSettings.defaultWeightGrams,
-      totalQty * dispatchSettings.defaultWeightGrams,
-    );
-    const parcelHeightCm =
-      dispatchSettings.defaultHeightCm * Math.max(1, Math.min(4, Math.ceil(totalQty / 2)));
+    const parcelWeightBreakdown = await resolveServerOrderParcelWeight({
+      items: cart.map((item) => ({
+        slug: item.slug,
+        size: item.size,
+        color: item.color,
+        qty: item.qty,
+      })),
+      packagingWeightGrams: dispatchSettings.packagingWeightGrams,
+      baseDimensionsCm: {
+        lengthCm: dispatchSettings.defaultLengthCm,
+        breadthCm: dispatchSettings.defaultBreadthCm,
+        heightCm: dispatchSettings.defaultHeightCm,
+      },
+      fallbackItemWeightGrams: dispatchSettings.defaultWeightGrams,
+    });
+    const parcelWeightGrams = parcelWeightBreakdown.actualWeightGrams;
+    const parcelLengthCm = parcelWeightBreakdown.lengthCm;
+    const parcelBreadthCm = parcelWeightBreakdown.breadthCm;
+    const parcelHeightCm = parcelWeightBreakdown.heightCm;
 
     const serviceCheck = await checkShiprocketServiceability({
       deliveryPincode: customer.pin.trim(),
       paymentMode: paymentMethod === "cod" ? "cod" : "prepaid",
       weightGrams: parcelWeightGrams,
+      weightKg: parcelWeightBreakdown.actualWeightKg,
+      lengthCm: parcelLengthCm,
+      breadthCm: parcelBreadthCm,
       heightCm: parcelHeightCm,
       courierCompanyId: data.courierCompanyId,
     });
@@ -747,6 +507,10 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
         serviceCheck.message ||
           "Delivery to this PIN code is currently unavailable. Please verify your address.",
       );
+    }
+
+    if (paymentMethod === "cod" && !dispatchSettings.codEnabled) {
+      throw new Error("Cash on Delivery is currently disabled. Please select Pay Online.");
     }
 
     if (
@@ -765,6 +529,10 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
       await calculateOrderTotals(cart, coupon, 0);
     if (itemsWithDetails.length === 0) {
       throw new Error("No valid products found in your order.");
+    }
+
+    if (paymentMethod === "cod" && total <= 0) {
+      throw new Error("Cash on Delivery cannot be placed for a ₹0 total.");
     }
 
     if (paymentMethod === "online") {
@@ -865,12 +633,27 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
 
     const orderNumber = generateOrderNumber();
 
+    const selectedCourierOption = serviceCheck.couriers?.find(
+      (c) => c.courierCompanyId === serviceCheck.courierCompanyId,
+    );
+    const courierMinSlabKg = selectedCourierOption?.minWeightKg ?? undefined;
+
     const shippingJson = {
       address: customer.address.trim(),
       ...(customer.landmark?.trim() ? { landmark: customer.landmark.trim() } : {}),
       city: customer.city.trim(),
       weightGrams: parcelWeightGrams,
+      garmentsWeightGrams: parcelWeightBreakdown.garmentsWeightGrams,
+      packagingWeightGrams: parcelWeightBreakdown.packagingWeightGrams,
+      actualWeightKg: parcelWeightBreakdown.actualWeightKg,
+      volumetricWeightKg: parcelWeightBreakdown.volumetricWeightKg,
+      chargeableWeightKg:
+        selectedCourierOption?.chargeableWeightKg ?? parcelWeightBreakdown.chargeableWeightKg,
+      ...(courierMinSlabKg ? { courierMinSlabKg } : {}),
+      lengthCm: parcelLengthCm,
+      breadthCm: parcelBreadthCm,
       heightCm: parcelHeightCm,
+      itemWeights: parcelWeightBreakdown.items,
       shippingCharge: shippingFee,
       ...(serviceCheck.courierCompanyId ? { courierCompanyId: serviceCheck.courierCompanyId } : {}),
       ...(serviceCheck.courier ? { courierName: serviceCheck.courier } : {}),
@@ -904,7 +687,7 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
             INSERT INTO public.orders (
               user_id, customer_id, order_number, customer_name, customer_email, customer_phone,
               items, subtotal, discount, shipping_fee, taxes, total,
-              status, payment_method, payment_status, shipment_status, shipping
+              status, payment_method, payment_status, shipment_status, package_weight, shipping
             ) VALUES (
               ${verifiedUserId},
               ${validCustUuid ? tx`${validCustUuid}::uuid` : null},
@@ -922,6 +705,7 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
               ${paymentMethod},
               'pending',
               'unfulfilled',
+              ${parcelWeightBreakdown.actualWeightKg},
               ${sql.json(shippingJson)}
             ) RETURNING id
           `;
@@ -1053,6 +837,7 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
           payment_method: paymentMethod,
           payment_status: "pending",
           shipment_status: "unfulfilled",
+          package_weight: parcelWeightBreakdown.actualWeightKg,
           shipping: shippingJson,
         })
         .select("id")
@@ -1450,6 +1235,8 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
           pincode: customer.pin.trim(),
         },
         items: itemsWithDetails.map((i) => ({
+          productId: i.productId,
+          slug: i.slug,
           name: i.name,
           size: i.size,
           color: i.color,
@@ -1462,7 +1249,12 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
         shippingCharge: shippingFee,
         discount,
         weightGrams: parcelWeightGrams,
+        packagingWeightGrams: parcelWeightBreakdown.packagingWeightGrams,
+        lengthCm: parcelLengthCm,
+        breadthCm: parcelBreadthCm,
         heightCm: parcelHeightCm,
+        volumetricWeightKg: parcelWeightBreakdown.volumetricWeightKg,
+        courierMinSlabKg,
         courierCompanyId: serviceCheck.courierCompanyId ?? data.courierCompanyId,
       });
 
@@ -1590,13 +1382,20 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
           state?: string;
           pincode?: string;
           weightGrams?: number;
+          packagingWeightGrams?: number;
+          lengthCm?: number;
+          breadthCm?: number;
           heightCm?: number;
+          volumetricWeightKg?: number;
+          courierMinSlabKg?: number;
           courierCompanyId?: number;
           shippingCharge?: number;
         }) || {};
 
       const items =
         (order.items as Array<{
+          productId?: string;
+          slug?: string;
           name: string;
           size: string;
           color: string;
@@ -1625,7 +1424,12 @@ export const verifyPaymentServerFn = createServerFn({ method: "POST" })
         shippingCharge: order.shipping_fee ?? shippingMeta.shippingCharge ?? 0,
         discount: order.discount ?? 0,
         weightGrams: shippingMeta.weightGrams,
+        packagingWeightGrams: shippingMeta.packagingWeightGrams,
+        lengthCm: shippingMeta.lengthCm,
+        breadthCm: shippingMeta.breadthCm,
         heightCm: shippingMeta.heightCm,
+        volumetricWeightKg: shippingMeta.volumetricWeightKg,
+        courierMinSlabKg: shippingMeta.courierMinSlabKg,
         courierCompanyId: shippingMeta.courierCompanyId,
       });
 
@@ -1851,20 +1655,34 @@ export const trackOrderServerFn = createServerFn({ method: "POST" })
     if (!isAdmin) {
       const sql = getDb();
       let owned = false;
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        authUser.id,
+      );
       if (sql) {
         const rows = await sql<{ id: string }[]>`
           SELECT id FROM public.orders
           WHERE (upper(order_number) = upper(${cleanQuery}) OR awb_number = ${cleanQuery} OR awb_code = ${cleanQuery})
-            AND (user_id = ${authUser.id}::uuid ${authUser.email ? sql`OR lower(customer_email) = lower(${authUser.email})` : sql``})
+            AND (
+              ${isUuid ? sql`user_id = ${authUser.id}::uuid` : sql`FALSE`}
+              ${authUser.email ? sql`OR lower(customer_email) = lower(${authUser.email})` : sql``}
+            )
           LIMIT 1
         `.catch(() => []);
         owned = Boolean(rows[0]);
       } else {
-        const { data: match } = await supabaseAdmin
-          .from("orders")
-          .select("id, user_id, customer_email")
-          .eq("order_number", cleanQuery)
-          .maybeSingle();
+        let match: { id: string; user_id: string | null; customer_email: string | null } | null =
+          null;
+        for (const col of ["order_number", "awb_number", "awb_code"] as const) {
+          const { data: row } = await supabaseAdmin
+            .from("orders")
+            .select("id, user_id, customer_email")
+            .eq(col, col === "order_number" ? cleanQuery.toUpperCase() : cleanQuery)
+            .maybeSingle();
+          if (row) {
+            match = row;
+            break;
+          }
+        }
         owned = Boolean(
           match &&
           (match.user_id === authUser.id ||

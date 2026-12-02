@@ -3,6 +3,7 @@ import { X, Upload, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { saveAdminProductServerFn, uploadProductImageServerFn } from "@/server/admin";
 import { SIZES } from "@/lib/products";
+import { MIN_SAFE_PRODUCT_PRICE_INR, validateCatalogProductPricing } from "@/lib/pricing";
 
 export interface AdminProductFormItem {
   id?: string | undefined;
@@ -13,6 +14,7 @@ export interface AdminProductFormItem {
   price?: number | undefined;
   mrp?: number | undefined;
   fabric?: string | null | undefined;
+  gsm?: number | null | undefined;
   fit?: string | null | undefined;
   description?: string | null | undefined;
   is_published?: boolean | null | undefined;
@@ -44,6 +46,11 @@ export function ProductDialog({ product, authToken, onClose, onSaved }: ProductD
   const [price, setPrice] = useState(String(product?.price || 999));
   const [mrp, setMrp] = useState(String(product?.mrp || 1299));
   const [fabric, setFabric] = useState(product?.fabric || "100% combed cotton, 240 GSM");
+  const [gsm, setGsm] = useState(() => {
+    if (product?.gsm) return String(product.gsm);
+    const match = /(\d{2,3})\s*GSM\b/i.exec(product?.fabric || "240 GSM");
+    return match?.[1] || "240";
+  });
   const [fit, setFit] = useState(product?.fit || "Oversized");
   const [description, setDescription] = useState(product?.description || "");
   const [isPublished, setIsPublished] = useState(product?.is_published ?? true);
@@ -150,6 +157,14 @@ export function ProductDialog({ product, authToken, onClose, onSaved }: ProductD
       return;
     }
 
+    const numericPrice = Number(price) || 0;
+    const numericMrp = Number(mrp) || 0;
+    const priceCheck = validateCatalogProductPricing({ price: numericPrice, mrp: numericMrp });
+    if (!priceCheck.valid) {
+      toast.error(priceCheck.reason || "Enter a valid selling price and MRP.");
+      return;
+    }
+
     setLoading(true);
     try {
       await saveAdminProductServerFn({
@@ -163,6 +178,7 @@ export function ProductDialog({ product, authToken, onClose, onSaved }: ProductD
             price: Number(price) || 0,
             mrp: Number(mrp) || 0,
             fabric,
+            gsm: Number(gsm) > 0 ? Math.round(Number(gsm)) : undefined,
             fit,
             description,
             colors,
@@ -255,6 +271,7 @@ export function ProductDialog({ product, authToken, onClose, onSaved }: ProductD
               <input
                 type="number"
                 required
+                min={MIN_SAFE_PRODUCT_PRICE_INR}
                 value={price}
                 onChange={(e) => setPrice(e.target.value)}
                 className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono outline-none focus:border-gold"
@@ -265,6 +282,7 @@ export function ProductDialog({ product, authToken, onClose, onSaved }: ProductD
               <input
                 type="number"
                 required
+                min={MIN_SAFE_PRODUCT_PRICE_INR}
                 value={mrp}
                 onChange={(e) => setMrp(e.target.value)}
                 className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono outline-none focus:border-gold"
@@ -282,15 +300,32 @@ export function ProductDialog({ product, authToken, onClose, onSaved }: ProductD
             </div>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-3">
             <div>
               <label className="block font-semibold text-silver mb-1">Fabric Specification</label>
               <input
                 type="text"
                 value={fabric}
-                onChange={(e) => setFabric(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFabric(val);
+                  const m = /(\d{2,3})\s*GSM\b/i.exec(val);
+                  if (m?.[1]) setGsm(m[1]);
+                }}
                 placeholder="100% combed cotton, 240 GSM"
                 className="w-full rounded-md border border-input bg-background px-3 py-2 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-silver mb-1">Fabric GSM</label>
+              <input
+                type="number"
+                min={50}
+                max={1000}
+                value={gsm}
+                onChange={(e) => setGsm(e.target.value)}
+                placeholder="200 or 240"
+                className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono outline-none"
               />
             </div>
             <div>

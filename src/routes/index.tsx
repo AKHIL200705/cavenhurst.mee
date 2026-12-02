@@ -4,7 +4,7 @@ import { ProductCard } from "@/components/site/ProductCard";
 import { WingMark } from "@/components/site/Logo";
 import { ErrorState } from "@/components/ui/error-state";
 import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
-import { resolveProductSrcSet, type Product } from "@/lib/products";
+import { resolveProductSrcSet, setLiveProducts, type Product } from "@/lib/products";
 import { buildSeoHead, websiteJsonLd } from "@/lib/seo";
 import { getStoreCatalogServerFn } from "@/server/catalog";
 import hero from "@/assets/hero-urban-motion.webp";
@@ -21,6 +21,7 @@ export const Route = createFileRoute("/")({
   loader: async (): Promise<{ products: Product[]; error: boolean }> => {
     try {
       const catalog = await getStoreCatalogServerFn();
+      if (catalog && catalog.length > 0) setLiveProducts(catalog);
       return { products: catalog || [], error: false };
     } catch (err) {
       console.error("[Home] Error loading store catalog:", err);

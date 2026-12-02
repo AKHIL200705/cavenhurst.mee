@@ -1316,6 +1316,8 @@ export type Database = {
           size: string;
           color: string;
           color_hex: string | null;
+          gsm: number | null;
+          weight_grams: number | null;
           stock_quantity: number;
           additional_price: number;
           is_available: boolean;
@@ -1329,6 +1331,8 @@ export type Database = {
           size: string;
           color: string;
           color_hex?: string | null;
+          gsm?: number | null;
+          weight_grams?: number | null;
           stock_quantity?: number;
           additional_price?: number;
           is_available?: boolean;
@@ -1342,6 +1346,8 @@ export type Database = {
           size?: string | null;
           color?: string | null;
           color_hex?: string | null;
+          gsm?: number | null;
+          weight_grams?: number | null;
           stock_quantity?: number | null;
           additional_price?: number | null;
           is_available?: boolean | null;
@@ -1360,6 +1366,7 @@ export type Database = {
           price: number;
           mrp: number;
           fabric: string | null;
+          gsm: number | null;
           fit: string | null;
           description: string | null;
           tags: string[] | null;
@@ -1385,6 +1392,7 @@ export type Database = {
           price: number;
           mrp: number;
           fabric?: string | null;
+          gsm?: number | null;
           fit?: string | null;
           description?: string | null;
           tags?: string[] | null;
@@ -1410,6 +1418,7 @@ export type Database = {
           price?: number | null;
           mrp?: number | null;
           fabric?: string | null;
+          gsm?: number | null;
           fit?: string | null;
           description?: string | null;
           tags?: string[] | null;
@@ -1756,6 +1765,9 @@ export type Database = {
           delivery_pincode: string;
           package_weight_grams: number | null;
           package_weight: number | null;
+          packaging_weight_grams: number | null;
+          volumetric_weight: number | null;
+          chargeable_weight: number | null;
           package_length_cm: number | null;
           package_breadth_cm: number | null;
           package_height_cm: number | null;
@@ -1812,6 +1824,9 @@ export type Database = {
           delivery_pincode: string;
           package_weight_grams?: number | null;
           package_weight?: number | null;
+          packaging_weight_grams?: number | null;
+          volumetric_weight?: number | null;
+          chargeable_weight?: number | null;
           package_length_cm?: number | null;
           package_breadth_cm?: number | null;
           package_height_cm?: number | null;
@@ -1868,6 +1883,9 @@ export type Database = {
           delivery_pincode?: string | null;
           package_weight_grams?: number | null;
           package_weight?: number | null;
+          packaging_weight_grams?: number | null;
+          volumetric_weight?: number | null;
+          chargeable_weight?: number | null;
           package_length_cm?: number | null;
           package_breadth_cm?: number | null;
           package_height_cm?: number | null;
@@ -1963,6 +1981,7 @@ export type Database = {
           pickup_address_state: string | null;
           pickup_phone: string | null;
           default_package_weight_grams: number;
+          packaging_weight_grams: number;
           package_type: string;
           cod_enabled: boolean;
           shiprocket_pickup_location: string | null;
@@ -1980,6 +1999,7 @@ export type Database = {
           pickup_address_state?: string | null;
           pickup_phone?: string | null;
           default_package_weight_grams?: number;
+          packaging_weight_grams?: number;
           package_type?: string;
           cod_enabled?: boolean;
           shiprocket_pickup_location?: string | null;
@@ -1997,6 +2017,7 @@ export type Database = {
           pickup_address_state?: string | null;
           pickup_phone?: string | null;
           default_package_weight_grams?: number | null;
+          packaging_weight_grams?: number | null;
           package_type?: string | null;
           cod_enabled?: boolean | null;
           shiprocket_pickup_location?: string | null;

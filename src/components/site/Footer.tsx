@@ -63,7 +63,7 @@ export function Footer() {
               onChange={(e) => setEmail(e.target.value)}
               placeholder="Your email"
               aria-label="Newsletter email address"
-              className="w-full min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 py-2 text-sm outline-none focus:border-electric"
+              className="w-full min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 py-2 text-sm focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric"
             />
             <LoadingButton
               type="submit"

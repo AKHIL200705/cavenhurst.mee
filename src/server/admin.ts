@@ -3,7 +3,10 @@ import { getRequest } from "@tanstack/react-start/server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
 import { PRODUCTS, SIZES, isSupportedCatalogSize } from "@/lib/products";
+import { validateCatalogProductPricing, validateCouponRuleSafety } from "@/lib/pricing";
+import { resolveEstimatedGarmentWeightGrams, resolveProductGsm } from "@/lib/weights";
 import { invalidateCatalogCache, invalidateProductReviewsCache } from "./catalog";
+import { resolveServerOrderParcelWeight } from "./parcel-weight";
 import { refundRazorpayPayment } from "./razorpay";
 import {
   createShiprocketShipment,
@@ -1943,12 +1946,19 @@ export const createAdminShipmentServerFn = createServerFn({ method: "POST" })
     }
 
     const itemsList = items.map((i) => ({
+      productId: i.product_id || undefined,
+      slug: i.product_slug || undefined,
       name: i.name,
       size: i.size,
       color: i.color,
       qty: i.qty,
       price: i.price,
     }));
+
+    const shippingJson =
+      order.shipping && typeof order.shipping === "object" && !Array.isArray(order.shipping)
+        ? (order.shipping as Record<string, unknown>)
+        : {};
 
     const result = await createShiprocketShipment({
       orderId: order.id,
@@ -1968,6 +1978,27 @@ export const createAdminShipmentServerFn = createServerFn({ method: "POST" })
       subTotal: order.total,
       codAmount: order.payment_method === "cod" ? order.total : 0,
       shippingCharge: order.shipping_fee || 0,
+      ...(typeof shippingJson["weightGrams"] === "number" && shippingJson["weightGrams"] > 0
+        ? { weightGrams: shippingJson["weightGrams"] }
+        : {}),
+      ...(typeof shippingJson["packagingWeightGrams"] === "number"
+        ? { packagingWeightGrams: shippingJson["packagingWeightGrams"] }
+        : {}),
+      ...(typeof shippingJson["lengthCm"] === "number"
+        ? { lengthCm: shippingJson["lengthCm"] }
+        : {}),
+      ...(typeof shippingJson["breadthCm"] === "number"
+        ? { breadthCm: shippingJson["breadthCm"] }
+        : {}),
+      ...(typeof shippingJson["heightCm"] === "number"
+        ? { heightCm: shippingJson["heightCm"] }
+        : {}),
+      ...(typeof shippingJson["courierMinSlabKg"] === "number"
+        ? { courierMinSlabKg: shippingJson["courierMinSlabKg"] }
+        : {}),
+      ...(typeof shippingJson["courierCompanyId"] === "number"
+        ? { courierCompanyId: shippingJson["courierCompanyId"] }
+        : {}),
     });
 
     if (!result.success) {
@@ -2288,6 +2319,7 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
           price: number;
           mrp: number;
           fabric?: string | undefined;
+          gsm?: number | undefined;
           fit?: string | undefined;
           description?: string | undefined;
           colors: Array<{ name: string; hex: string }>;
@@ -2304,6 +2336,16 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
     const p = data.product;
+    const priceCheck = validateCatalogProductPricing({ price: p.price, mrp: p.mrp });
+    if (!priceCheck.valid) {
+      throw new Error(priceCheck.reason || "Invalid product price or MRP configuration.");
+    }
+    const resolvedGsm = resolveProductGsm({
+      gsm: p.gsm,
+      fabric: p.fabric,
+      category: p.category_slug,
+      fit: p.fit,
+    });
     const sanitizedStock: Record<string, number> = {};
     for (const sz of SIZES) {
       sanitizedStock[sz] = Math.max(0, Number(p.stock?.[sz]) || 0);
@@ -2322,6 +2364,7 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
                 price = ${p.price},
                 mrp = ${p.mrp},
                 fabric = ${p.fabric || null},
+                gsm = ${resolvedGsm},
                 fit = ${p.fit || null},
                 description = ${p.description || null},
                 colors = ${sql.json(p.colors || [])},
@@ -2337,14 +2380,17 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
           `;
           if (!updated) throw new Error("Product not found");
           resultProduct = updated;
-          await recordAdminAuditLog(admin, "product_update", "product", p.id, { name: p.name });
+          await recordAdminAuditLog(admin, "product_update", "product", p.id, {
+            name: p.name,
+            gsm: resolvedGsm,
+          });
         } else {
           const [created] = await sql<Tables<"products">[]>`
             INSERT INTO products (
-              slug, name, category_slug, price, mrp, fabric, fit, description,
+              slug, name, category_slug, price, mrp, fabric, gsm, fit, description,
               colors, stock, images, is_new, is_published, is_featured, rank, updated_at
             ) VALUES (
-              ${p.slug}, ${p.name}, ${p.category_slug}, ${p.price}, ${p.mrp}, ${p.fabric || null}, ${p.fit || null}, ${p.description || null},
+              ${p.slug}, ${p.name}, ${p.category_slug}, ${p.price}, ${p.mrp}, ${p.fabric || null}, ${resolvedGsm}, ${p.fit || null}, ${p.description || null},
               ${sql.json(p.colors || [])}, ${sql.json(sanitizedStock)}, ${p.images || []}, ${p.is_new ?? true}, ${p.is_published ?? true}, ${p.is_featured ?? false}, ${p.rank ?? 100}, now()
             ) RETURNING *
           `;
@@ -2352,6 +2398,7 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
           resultProduct = created;
           await recordAdminAuditLog(admin, "product_create", "product", created.id, {
             name: p.name,
+            gsm: resolvedGsm,
           });
         }
 
@@ -2369,6 +2416,7 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
       price: p.price,
       mrp: p.mrp,
       fabric: p.fabric || null,
+      gsm: resolvedGsm,
       fit: p.fit || null,
       description: p.description || null,
       colors: p.colors as unknown as Json,
@@ -3122,6 +3170,7 @@ export const getAdminCourierOptionsServerFn = createServerFn({ method: "POST" })
   .validator(
     (
       params: AdminAuthParams & {
+        orderId?: string | undefined;
         deliveryPincode: string;
         paymentMode: "prepaid" | "cod";
         weightGrams?: number | undefined;
@@ -3130,10 +3179,60 @@ export const getAdminCourierOptionsServerFn = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     await verifyAdminSession(data.authToken);
+    let weightGrams = data.weightGrams;
+    let lengthCm: number | undefined;
+    let breadthCm: number | undefined;
+    let heightCm: number | undefined;
+
+    if (data.orderId && !(weightGrams && weightGrams > 0)) {
+      const sql = getDb();
+      type OrderCourierWeightItemRow = {
+        product_id: string | null;
+        product_slug: string | null;
+        name: string;
+        size: string | null;
+        color: string | null;
+        qty: number;
+      };
+      let items: OrderCourierWeightItemRow[];
+      if (sql) {
+        items = await sql<OrderCourierWeightItemRow[]>`
+          SELECT product_id, product_slug, name, size, color, qty
+          FROM public.order_items
+          WHERE order_id = ${data.orderId}::uuid
+        `.catch(() => []);
+      } else {
+        const { data: restItems } = await supabaseAdmin
+          .from("order_items")
+          .select("product_id, product_slug, name, size, color, qty")
+          .eq("order_id", data.orderId);
+        items = (restItems as unknown as OrderCourierWeightItemRow[] | null) || [];
+      }
+      if (items.length > 0) {
+        const breakdown = await resolveServerOrderParcelWeight({
+          items: items.map((i) => ({
+            product_id: i.product_id ?? undefined,
+            product_slug: i.product_slug ?? undefined,
+            name: i.name,
+            size: i.size ?? undefined,
+            color: i.color ?? undefined,
+            qty: i.qty,
+          })),
+        });
+        weightGrams = breakdown.actualWeightGrams;
+        lengthCm = breakdown.lengthCm;
+        breadthCm = breakdown.breadthCm;
+        heightCm = breakdown.heightCm;
+      }
+    }
+
     return await checkShiprocketServiceability({
       deliveryPincode: data.deliveryPincode,
       paymentMode: data.paymentMode,
-      weightGrams: data.weightGrams,
+      weightGrams,
+      lengthCm,
+      breadthCm,
+      heightCm,
     });
   });
 
@@ -3676,6 +3775,19 @@ export const saveAdminCouponServerFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
     const c = data.coupon;
+    const couponSafety = validateCouponRuleSafety({
+      discountType: c.discount_type,
+      discountValue: c.discount_value,
+    });
+    if (!couponSafety.safe) {
+      throw new Error(couponSafety.reason || "Invalid coupon discount value.");
+    }
+    if (
+      (Number(c.min_order_value) || 0) < 0 ||
+      (c.max_discount != null && Number(c.max_discount) < 0)
+    ) {
+      throw new Error("Coupon threshold and maximum discount values must be non-negative.");
+    }
 
     const sql = getDb();
     if (sql) {
@@ -3952,6 +4064,7 @@ export const updateAdminSettingsServerFn = createServerFn({ method: "POST" })
           pickup_phone?: string | undefined;
           shiprocket_pickup_location?: string | undefined;
           default_package_weight_grams: number;
+          packaging_weight_grams?: number | undefined;
           default_length_cm?: number | undefined;
           default_breadth_cm?: number | undefined;
           default_height_cm?: number | undefined;
@@ -3963,6 +4076,11 @@ export const updateAdminSettingsServerFn = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
+    const packagingWeightGrams =
+      data.settings.packaging_weight_grams !== undefined &&
+      Number.isFinite(data.settings.packaging_weight_grams)
+        ? Math.min(5000, Math.max(0, Math.round(data.settings.packaging_weight_grams)))
+        : 20;
 
     const sql = getDb();
     if (sql) {
@@ -3971,13 +4089,15 @@ export const updateAdminSettingsServerFn = createServerFn({ method: "POST" })
           INSERT INTO shipping_settings (
             id, pickup_pincode, pickup_address_name, pickup_address_line1, pickup_address_city,
             pickup_address_state, pickup_phone, shiprocket_pickup_location,
-            default_package_weight_grams, default_length_cm, default_breadth_cm, default_height_cm,
+            default_package_weight_grams, packaging_weight_grams,
+            default_length_cm, default_breadth_cm, default_height_cm,
             package_type, cod_enabled, updated_at
           ) VALUES (
             'default', ${data.settings.pickup_pincode}, ${data.settings.pickup_address_name ?? null}, ${data.settings.pickup_address_line1 ?? null},
             ${data.settings.pickup_address_city ?? null}, ${data.settings.pickup_address_state ?? null}, ${data.settings.pickup_phone ?? null},
             ${data.settings.shiprocket_pickup_location ?? null},
             ${data.settings.default_package_weight_grams},
+            ${packagingWeightGrams},
             ${data.settings.default_length_cm ?? 30},
             ${data.settings.default_breadth_cm ?? 25},
             ${data.settings.default_height_cm ?? 4},
@@ -3992,6 +4112,7 @@ export const updateAdminSettingsServerFn = createServerFn({ method: "POST" })
             pickup_phone = EXCLUDED.pickup_phone,
             shiprocket_pickup_location = EXCLUDED.shiprocket_pickup_location,
             default_package_weight_grams = EXCLUDED.default_package_weight_grams,
+            packaging_weight_grams = EXCLUDED.packaging_weight_grams,
             default_length_cm = EXCLUDED.default_length_cm,
             default_breadth_cm = EXCLUDED.default_breadth_cm,
             default_height_cm = EXCLUDED.default_height_cm,
@@ -4019,6 +4140,7 @@ export const updateAdminSettingsServerFn = createServerFn({ method: "POST" })
         pickup_phone: data.settings.pickup_phone ?? null,
         shiprocket_pickup_location: data.settings.shiprocket_pickup_location ?? null,
         default_package_weight_grams: data.settings.default_package_weight_grams,
+        packaging_weight_grams: packagingWeightGrams,
         default_length_cm: data.settings.default_length_cm ?? 30,
         default_breadth_cm: data.settings.default_breadth_cm ?? 25,
         default_height_cm: data.settings.default_height_cm ?? 4,
@@ -4174,35 +4296,48 @@ export const getAdminVariantsServerFn = createServerFn({ method: "POST" })
     type VariantJoinRow = Tables<"product_variants"> & {
       product_name?: string | null;
       product_slug?: string | null;
+      product_gsm?: number | null;
+      product_fabric?: string | null;
+      product_category_slug?: string | null;
     };
     const sql = getDb();
     if (sql) {
       try {
         const rows = data.productId
           ? await sql<VariantJoinRow[]>`
-              SELECT v.*, p.name as product_name, p.slug as product_slug 
+              SELECT v.*, p.name as product_name, p.slug as product_slug,
+                     p.gsm as product_gsm, p.fabric as product_fabric, p.category_slug as product_category_slug
               FROM product_variants v
               LEFT JOIN products p ON p.id = v.product_id
               WHERE v.product_id = ${data.productId}
-                AND v.size = ANY(${[...SIZES]})
                 AND v.is_available IS NOT false
-              ORDER BY v.created_at DESC
-              LIMIT 300
+              ORDER BY p.rank ASC NULLS LAST, v.color ASC, array_position(ARRAY['S','M','L','XL'], upper(v.size)) ASC NULLS LAST
+              LIMIT 500
             `
           : await sql<VariantJoinRow[]>`
-              SELECT v.*, p.name as product_name, p.slug as product_slug 
+              SELECT v.*, p.name as product_name, p.slug as product_slug,
+                     p.gsm as product_gsm, p.fabric as product_fabric, p.category_slug as product_category_slug
               FROM product_variants v
               LEFT JOIN products p ON p.id = v.product_id
-              WHERE v.size = ANY(${[...SIZES]})
-                AND v.is_available IS NOT false
-              ORDER BY v.created_at DESC
-              LIMIT 300
+              WHERE v.is_available IS NOT false
+              ORDER BY p.rank ASC NULLS LAST, v.color ASC, array_position(ARRAY['S','M','L','XL'], upper(v.size)) ASC NULLS LAST
+              LIMIT 500
             `;
         if (rows) {
-          return rows.map((v) => ({
-            ...v,
-            products: v.product_name ? { name: v.product_name, slug: v.product_slug } : null,
-          }));
+          return rows
+            .filter((v) => isSupportedCatalogSize(v.size))
+            .map((v) => ({
+              ...v,
+              products: v.product_name
+                ? {
+                    name: v.product_name,
+                    slug: v.product_slug,
+                    gsm: v.product_gsm,
+                    fabric: v.product_fabric,
+                    category_slug: v.product_category_slug,
+                  }
+                : null,
+            }));
         }
       } catch (dbErr) {
         console.warn("[Admin Variants] Direct DB notice:", dbErr);
@@ -4212,8 +4347,7 @@ export const getAdminVariantsServerFn = createServerFn({ method: "POST" })
     try {
       let query = supabaseAdmin
         .from("product_variants")
-        .select("*, products(name, slug)")
-        .in("size", [...SIZES])
+        .select("*, products(name, slug, gsm, fabric, category_slug)")
         .neq("is_available", false)
         .order("created_at", { ascending: false });
 
@@ -4221,8 +4355,12 @@ export const getAdminVariantsServerFn = createServerFn({ method: "POST" })
         query = query.eq("product_id", data.productId);
       }
 
-      const { data: variants, error } = await query.limit(300);
-      if (!error && variants) return variants;
+      const { data: variants, error } = await query.limit(500);
+      if (!error && variants) {
+        return (variants as unknown as VariantJoinRow[]).filter((v) =>
+          isSupportedCatalogSize(v.size),
+        );
+      }
     } catch (err) {
       console.warn("[Admin Variants] Supabase error:", err);
     }
@@ -4240,6 +4378,8 @@ export const saveAdminVariantServerFn = createServerFn({ method: "POST" })
       size: string;
       color: string;
       colorHex?: string | undefined;
+      gsm?: number | undefined;
+      weightGrams?: number | undefined;
       stockQuantity: number;
       additionalPrice?: number | undefined;
       isAvailable?: boolean | undefined;
@@ -4251,19 +4391,77 @@ export const saveAdminVariantServerFn = createServerFn({ method: "POST" })
     if (!isSupportedCatalogSize(cleanSize)) {
       throw new Error("Please enter a valid available size (e.g. S, M, L, XL or numeric 38-44).");
     }
+
+    if (
+      data.weightGrams !== undefined &&
+      (!Number.isFinite(data.weightGrams) || data.weightGrams <= 0 || data.weightGrams > 10000)
+    ) {
+      throw new Error("Garment weight must be between 1 g and 10,000 g.");
+    }
+    if (
+      data.gsm !== undefined &&
+      (!Number.isFinite(data.gsm) || data.gsm < 50 || data.gsm > 1000)
+    ) {
+      throw new Error("Fabric GSM must be between 50 and 1000.");
+    }
+
+    let parentProduct: {
+      gsm: number | null;
+      fabric: string | null;
+      category_slug: string | null;
+      fit: string | null;
+    } | null;
+    const sql = getDb();
+    if (sql) {
+      const [prod] = await sql<
+        Array<{
+          gsm: number | null;
+          fabric: string | null;
+          category_slug: string | null;
+          fit: string | null;
+        }>
+      >`
+        SELECT gsm, fabric, category_slug, fit FROM public.products WHERE id = ${data.productId}::uuid LIMIT 1
+      `.catch(() => []);
+      parentProduct = prod || null;
+    } else {
+      const { data: prod } = await supabaseAdmin
+        .from("products")
+        .select("gsm, fabric, category_slug, fit")
+        .eq("id", data.productId)
+        .maybeSingle();
+      parentProduct = prod || null;
+    }
+
+    const resolvedGsm = resolveProductGsm({
+      gsm: data.gsm ?? parentProduct?.gsm,
+      fabric: parentProduct?.fabric,
+      category: parentProduct?.category_slug,
+      fit: parentProduct?.fit,
+    });
+    const estimated = resolveEstimatedGarmentWeightGrams({
+      gsm: resolvedGsm,
+      size: cleanSize,
+      fabric: parentProduct?.fabric,
+      category: parentProduct?.category_slug,
+      fit: parentProduct?.fit,
+      explicitWeightGrams: data.weightGrams,
+    });
+
     const variantPayload = {
       product_id: data.productId,
       sku: data.sku.trim(),
       size: cleanSize,
       color: data.color.trim(),
       color_hex: data.colorHex?.trim() || null,
+      gsm: resolvedGsm,
+      weight_grams: estimated.weightGrams,
       stock_quantity: Math.max(0, data.stockQuantity),
       additional_price: data.additionalPrice || 0,
       is_available: data.isAvailable ?? true,
       updated_at: new Date().toISOString(),
     };
 
-    const sql = getDb();
     if (sql) {
       try {
         let result;
@@ -4275,6 +4473,8 @@ export const saveAdminVariantServerFn = createServerFn({ method: "POST" })
                 size = ${variantPayload.size},
                 color = ${variantPayload.color},
                 color_hex = ${variantPayload.color_hex},
+                gsm = ${variantPayload.gsm},
+                weight_grams = ${variantPayload.weight_grams},
                 stock_quantity = ${variantPayload.stock_quantity},
                 additional_price = ${variantPayload.additional_price},
                 is_available = ${variantPayload.is_available},
@@ -4296,9 +4496,11 @@ export const saveAdminVariantServerFn = createServerFn({ method: "POST" })
         } else {
           const [created] = await sql<Tables<"product_variants">[]>`
             INSERT INTO product_variants (
-              product_id, sku, size, color, color_hex, stock_quantity, additional_price, is_available, updated_at
+              product_id, sku, size, color, color_hex, gsm, weight_grams,
+              stock_quantity, additional_price, is_available, updated_at
             ) VALUES (
               ${variantPayload.product_id}, ${variantPayload.sku}, ${variantPayload.size}, ${variantPayload.color}, ${variantPayload.color_hex},
+              ${variantPayload.gsm}, ${variantPayload.weight_grams},
               ${variantPayload.stock_quantity}, ${variantPayload.additional_price}, ${variantPayload.is_available}, now()
             ) RETURNING *
           `;

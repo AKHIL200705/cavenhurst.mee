@@ -1,7 +1,7 @@
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { CollectionView } from "@/components/site/CollectionView";
 import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
-import type { Product } from "@/lib/products";
+import { getProductPriceIntegrity, setLiveProducts, type Product } from "@/lib/products";
 import { breadcrumbJsonLd, buildSeoHead, collectionJsonLd } from "@/lib/seo";
 import { getStoreCatalogServerFn } from "@/server/catalog";
 
@@ -12,7 +12,13 @@ export const Route = createFileRoute("/sale")({
   loader: async (): Promise<{ products: Product[]; error: boolean }> => {
     try {
       const catalog = await getStoreCatalogServerFn();
-      return { products: (catalog || []).filter((p) => p.mrp > p.price), error: false };
+      if (catalog && catalog.length > 0) setLiveProducts(catalog);
+      return {
+        products: (catalog || []).filter(
+          (p) => getProductPriceIntegrity(p).valid && p.mrp > p.price,
+        ),
+        error: false,
+      };
     } catch {
       return { products: [], error: true };
     }

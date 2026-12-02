@@ -1,9 +1,9 @@
 import { Link } from "@tanstack/react-router";
-import { type Product, type Size } from "@/lib/products";
+import { getProductPriceIntegrity, type Product, type Size } from "@/lib/products";
 import { formatINR } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { ProductSizeSelector } from "./ProductSizeSelector";
 
 export interface ProductQuickViewDialogProps {
@@ -35,17 +35,23 @@ export default function ProductQuickViewDialog({
   quickStock,
   onAddToBag,
 }: ProductQuickViewDialogProps) {
+  const priceIntegrity = getProductPriceIntegrity(p);
+  const safeOff = priceIntegrity.valid ? off : 0;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[calc(100vw-2rem)] max-w-xl bg-background p-4 sm:p-6">
         <DialogTitle className="font-heading text-xl font-bold uppercase tracking-tight text-foreground">
           {p.name}
         </DialogTitle>
+        <DialogDescription className="sr-only">
+          Select color and size options for {p.name}.
+        </DialogDescription>
         <div className="mt-2 grid gap-5 sm:grid-cols-2">
           <div className="aspect-[4/5] overflow-hidden rounded-xl bg-paper">
             <img
               src={primarySrc}
-              alt={`${p.name} in ${color}`}
+              alt={color ? `${p.name} in ${color}` : p.name}
               width={800}
               height={1008}
               loading="lazy"
@@ -55,10 +61,18 @@ export default function ProductQuickViewDialog({
           </div>
           <div className="flex flex-col font-sans">
             <div className="flex flex-wrap items-baseline gap-2">
-              <span className="text-xl font-black text-foreground">{formatINR(p.price)}</span>
-              {off > 0 && (
-                <span className="text-xs text-muted-foreground line-through">
-                  {formatINR(p.mrp)}
+              {priceIntegrity.valid ? (
+                <>
+                  <span className="text-xl font-black text-foreground">{formatINR(p.price)}</span>
+                  {safeOff > 0 && (
+                    <span className="text-xs text-muted-foreground line-through">
+                      {formatINR(p.mrp)}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="text-sm font-bold uppercase tracking-wider text-muted-foreground">
+                  Pricing Under Review — Temporarily Unavailable
                 </span>
               )}
             </div>
@@ -77,9 +91,10 @@ export default function ProductQuickViewDialog({
                     type="button"
                     key={c.name}
                     aria-label={c.name}
+                    aria-pressed={color === c.name}
                     onClick={() => onColorChange(c.name)}
                     className={cn(
-                      "h-7 w-7 rounded-full border border-border",
+                      "h-7 w-7 rounded-full border border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                       color === c.name &&
                         "ring-2 ring-electric ring-offset-2 ring-offset-background",
                     )}
@@ -99,7 +114,15 @@ export default function ProductQuickViewDialog({
             />
 
             <div className="mt-auto space-y-2 pt-5">
-              {!available || quickStock <= 0 ? (
+              {!priceIntegrity.valid ? (
+                <Button
+                  type="button"
+                  disabled
+                  className="w-full border border-border bg-secondary font-bold uppercase tracking-[0.14em] text-muted-foreground opacity-100"
+                >
+                  Temporarily Unavailable
+                </Button>
+              ) : !available || quickStock <= 0 ? (
                 <Button
                   type="button"
                   disabled

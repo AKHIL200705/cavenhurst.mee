@@ -984,6 +984,7 @@ describe("Complete Shiprocket automation, real-time tracking, cron sync, NDR/RTO
           pickup_address_name: "CAVENHURST Hub",
           shiprocket_pickup_location: "Primary",
           default_package_weight_grams: 500,
+          packaging_weight_grams: 20,
           default_length_cm: 30,
           default_breadth_cm: 25,
           default_height_cm: 4,
@@ -1180,12 +1181,12 @@ describe("Complete Shiprocket automation, real-time tracking, cron sync, NDR/RTO
           total: 3998,
           items: [
             {
-              slug: "cavenhurst-heritage-tee",
-              name: "Heritage Navy Tee",
+              slug: "relaxed-essential-tee",
+              name: "Relaxed Essential Tee",
               size: "M",
-              color: "Navy",
+              color: "Cream",
               qty: 2,
-              price: 1999,
+              price: 749,
             },
           ],
           shipping: {
@@ -1251,7 +1252,7 @@ describe("Complete Shiprocket automation, real-time tracking, cron sync, NDR/RTO
     const dispatchRes = await dispatchShiprocketForPaidOrder(orderUuid);
     expect(dispatchRes?.success).toBe(true);
     expect(dispatchRes?.awbCode).toBe("AWB-PREPAID-902");
-    expect(capturedWeight).toBe(1); // 2 items * 500g = 1.0kg
+    expect(capturedWeight).toBe(0.52); // 2 × 200 GSM M (250g) + 20g packaging = 520g = 0.52 kg
     expect(db.notifications).toHaveLength(1);
     expect(db.notifications[0]?.["event_key"]).toBe("shipment_created");
     // Dry run must prevent live EmailJS delivery in tests
@@ -1535,5 +1536,257 @@ describe("Complete Shiprocket automation, real-time tracking, cron sync, NDR/RTO
     // Terminal delivered check never calls Shiprocket API automatically
     const termTrack = await trackShiprocketShipment("CVH-TERM-2");
     expect(termTrack.syncSource).toBe("database");
+  });
+
+  it("dispatches Shiprocket mixed GSM Prepaid and multi-color COD orders with exact kg weights, dimensions & separate volumetric slabs", async () => {
+    const prepaidOrderId = "33333333-3333-4333-8333-333333333301";
+    const codOrderId = "33333333-3333-4333-8333-333333333302";
+    const db = createFullLogisticsMockDb({
+      orders: [
+        {
+          id: prepaidOrderId,
+          order_number: "CVH-MIX-PREPAID",
+          customer_name: "Ananya Verma",
+          customer_email: "ananya@cavenhusrt.com",
+          customer_phone: "9876543210",
+          user_id: "uid-mix-1",
+          payment_method: "online",
+          payment_status: "paid",
+          status: "confirmed",
+          shipment_status: "unfulfilled",
+          subtotal: 1628,
+          discount: 0,
+          shipping_fee: 0,
+          total: 1628,
+          items: [
+            {
+              slug: "relaxed-essential-tee",
+              name: "Relaxed Essential Tee",
+              size: "M",
+              color: "Cream",
+              qty: 1,
+              price: 749,
+            },
+            {
+              slug: "signature-oversized-tee",
+              name: "Signature Oversized Tee",
+              size: "XL",
+              color: "Midnight Navy",
+              qty: 1,
+              price: 879,
+            },
+          ],
+          shipping: {
+            fullName: "Ananya Verma",
+            address: "18 Park Avenue",
+            city: "Hyderabad",
+            state: "Telangana",
+            pincode: "500001",
+            phone: "9876543210",
+          },
+          created_at: "2026-12-02T10:00:00Z",
+          updated_at: "2026-12-02T10:00:00Z",
+        },
+        {
+          id: codOrderId,
+          order_number: "CVH-MIX-COD",
+          customer_name: "Kiran Patel",
+          customer_email: "kiran@cavenhusrt.com",
+          customer_phone: "9123456789",
+          user_id: "uid-mix-2",
+          payment_method: "cod",
+          payment_status: "pending",
+          status: "confirmed",
+          shipment_status: "unfulfilled",
+          subtotal: 2377,
+          discount: 0,
+          shipping_fee: 0,
+          total: 2377,
+          items: [
+            {
+              slug: "sky-essential-tee",
+              name: "Sky Essential Tee",
+              size: "S",
+              color: "Sky Blue",
+              qty: 2,
+              price: 749,
+            },
+            {
+              slug: "mythic-graphic-tee",
+              name: "Mythic Graphic Tee",
+              size: "L",
+              color: "Jet Black",
+              qty: 1,
+              price: 839,
+            },
+          ],
+          shipping: {
+            fullName: "Kiran Patel",
+            address: "42 MG Road",
+            city: "Pune",
+            state: "Maharashtra",
+            pincode: "411001",
+            phone: "9123456789",
+          },
+          created_at: "2026-12-02T10:05:00Z",
+          updated_at: "2026-12-02T10:05:00Z",
+        },
+      ],
+    });
+
+    const adhocPayloads: Array<Record<string, unknown>> = [];
+    let capturedServiceabilityUrl = "";
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/auth/login")) {
+        return new Response(JSON.stringify({ token: "tok-mix" }), { status: 200 });
+      }
+      if (url.endsWith("/settings/company/pickup")) {
+        return new Response(
+          JSON.stringify({
+            data: { shipping_address: [{ pickup_location: "Home", pin_code: "521212" }] },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/courier/serviceability/")) {
+        capturedServiceabilityUrl = url;
+        return new Response(
+          JSON.stringify({
+            status: 200,
+            data: {
+              recommended_courier_company_id: 24,
+              available_courier_companies: [
+                {
+                  courier_company_id: 24,
+                  courier_name: "Blue Dart Surface 0.5kg",
+                  rate: 65,
+                  freight_charge: 65,
+                  cod_charges: 0,
+                  estimated_delivery_days: 3,
+                  min_weight: 0.5,
+                  cod: 1,
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/orders/create/adhoc")) {
+        adhocPayloads.push(JSON.parse(String(init?.body || "{}")) as Record<string, unknown>);
+        const n = adhocPayloads.length;
+        return new Response(JSON.stringify({ order_id: 700 + n, shipment_id: 800 + n }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith("/courier/assign/awb")) {
+        return new Response(
+          JSON.stringify({
+            response: {
+              data: {
+                awb_code: `AWB-MIX-${adhocPayloads.length}`,
+                courier_name: "Blue Dart",
+                courier_company_id: 24,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    const { dispatchShiprocketForPaidOrder, checkShiprocketServiceability, resetShiprocketCaches } =
+      await import("@/server/shiprocket");
+    resetShiprocketCaches();
+
+    // 1. Serviceability for single 200 GSM S tee (220g + 20g packaging = 240g = 0.24 kg)
+    // Volumetric weight for flat mailer (30×25×1 = 750/5000 = 0.15 kg) stays separate from courier 0.5 kg slab
+    const rateRes = await checkShiprocketServiceability({
+      deliveryPincode: "500001",
+      paymentMode: "prepaid",
+      weightGrams: 240,
+      lengthCm: 30,
+      breadthCm: 25,
+      heightCm: 1,
+    });
+    expect(capturedServiceabilityUrl).toContain("weight=0.24");
+    expect(rateRes.actualWeightKg).toBe(0.24);
+    expect(rateRes.volumetricWeightKg).toBe(0.15);
+    expect(rateRes.chargeableWeightKg).toBe(0.5);
+    expect(rateRes.couriers?.[0]?.minWeightKg).toBe(0.5);
+    expect(rateRes.couriers?.[0]?.slabApplied).toBe(true);
+
+    // 2. Prepaid Mixed GSM Order: 1 × 200 GSM M (250g) + 1 × 240 GSM XL (370g) + 20g pkg = 640g = 0.64 kg
+    const prepaidRes = await dispatchShiprocketForPaidOrder(prepaidOrderId);
+    expect(prepaidRes?.success).toBe(true);
+    expect(adhocPayloads[0]?.["payment_method"]).toBe("Prepaid");
+    expect(adhocPayloads[0]?.["weight"]).toBe(0.64);
+    expect(adhocPayloads[0]?.["length"]).toBe(30);
+    expect(adhocPayloads[0]?.["breadth"]).toBe(25);
+    expect(adhocPayloads[0]?.["height"]).toBe(4);
+    expect(db.shipments[0]?.["package_weight_grams"]).toBe(640);
+    expect(db.shipments[0]?.["package_weight"]).toBe(0.64);
+    expect(db.shipments[0]?.["volumetric_weight"]).toBe(0.6);
+
+    // 3. COD Multi-qty & Multi-color/size Order: 2 × 200 GSM S (440g) + 1 × 240 GSM L (340g) + 20g pkg = 800g = 0.8 kg
+    const codRes = await dispatchShiprocketForPaidOrder(codOrderId);
+    expect(codRes?.success).toBe(true);
+    expect(adhocPayloads[1]?.["payment_method"]).toBe("COD");
+    expect(adhocPayloads[1]?.["weight"]).toBe(0.8);
+    expect(adhocPayloads[1]?.["height"]).toBe(8); // 3 stacked garments -> 2 layers × 4cm
+    expect(db.shipments[1]?.["package_weight_grams"]).toBe(800);
+    expect(db.shipments[1]?.["package_weight"]).toBe(0.8);
+    expect(db.shipments[1]?.["volumetric_weight"]).toBe(1.2); // 30 × 25 × 8 / 5000 = 1.2 kg kept separate!
+  });
+
+  it("skips mutating Shiprocket HTTP calls when E2E_DRY_RUN_SHIPROCKET=true", async () => {
+    process.env["E2E_DRY_RUN_SHIPROCKET"] = "true";
+    const orderId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    createFullLogisticsMockDb({
+      orders: [
+        {
+          id: orderId,
+          order_number: "CVH-DRY-RUN-1",
+          customer_name: "Dry Run Buyer",
+          customer_email: "dryrun@cavenhurst.test",
+          customer_phone: "9876543210",
+          payment_method: "prepaid",
+          payment_status: "paid",
+          status: "confirmed",
+          total: 999,
+          items: [
+            {
+              slug: "signature-oversized-tee",
+              name: "Signature Oversized Tee",
+              size: "M",
+              qty: 1,
+              price: 999,
+            },
+          ],
+          shipping: {
+            address: "10 Road",
+            city: "Hyderabad",
+            state: "Telangana",
+            pincode: "500001",
+          },
+        },
+      ],
+    });
+
+    const fetchSpy = vi.fn(() => {
+      throw new Error("Should not call live Shiprocket API in E2E dry-run mode");
+    });
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const { dispatchShiprocketForPaidOrder, resetShiprocketCaches } =
+      await import("@/server/shiprocket");
+    resetShiprocketCaches();
+
+    const res = await dispatchShiprocketForPaidOrder(orderId);
+    expect(res?.success).toBe(false);
+    expect(res?.error).toContain("dry-run mode");
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

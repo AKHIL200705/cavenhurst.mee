@@ -19,11 +19,18 @@ import { Summary } from "@/components/site/Summary";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { useStore } from "@/lib/store";
-import { getProduct, imageFor, resolveProductAsset } from "@/lib/products";
+import {
+  getProduct,
+  getProductPriceIntegrity,
+  imageFor,
+  resolveProductAsset,
+  setLiveProducts,
+} from "@/lib/products";
 import { calculateOrderPricingPaise, formatINR } from "@/lib/pricing";
 import { toCustomerErrorMessage } from "@/lib/safe-error";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/auth";
+import { getStoreCatalogServerFn } from "@/server/catalog";
 import {
   abandonPendingOnlineOrderServerFn,
   placeOrderServerFn,
@@ -59,6 +66,17 @@ export const Route = createFileRoute("/checkout")({
   validateSearch: (search: Record<string, unknown>): { mode?: "direct" | "cart" | undefined } => ({
     mode: search["mode"] === "direct" ? "direct" : search["mode"] === "cart" ? "cart" : undefined,
   }),
+  loader: async () => {
+    try {
+      const catalog = await getStoreCatalogServerFn();
+      if (catalog && catalog.length > 0) {
+        setLiveProducts(catalog);
+      }
+      return { catalog: catalog || [] };
+    } catch {
+      return { catalog: [] };
+    }
+  },
   head: () =>
     meta("Checkout", "Secure checkout for CAVENHUSRT orders across India.", {
       path: "/checkout",
@@ -68,19 +86,25 @@ export const Route = createFileRoute("/checkout")({
 });
 
 const STATES = [
+  "Andaman and Nicobar Islands",
   "Andhra Pradesh",
   "Arunachal Pradesh",
   "Assam",
   "Bihar",
+  "Chandigarh",
   "Chhattisgarh",
+  "Dadra and Nagar Haveli and Daman and Diu",
   "Delhi",
   "Goa",
   "Gujarat",
   "Haryana",
   "Himachal Pradesh",
+  "Jammu and Kashmir",
   "Jharkhand",
   "Karnataka",
   "Kerala",
+  "Ladakh",
+  "Lakshadweep",
   "Madhya Pradesh",
   "Maharashtra",
   "Manipur",
@@ -88,6 +112,7 @@ const STATES = [
   "Mizoram",
   "Nagaland",
   "Odisha",
+  "Puducherry",
   "Punjab",
   "Rajasthan",
   "Sikkim",
@@ -125,6 +150,10 @@ function loadRazorpayScript(): Promise<boolean> {
 }
 
 function Checkout() {
+  const { catalog } = Route.useLoaderData();
+  if (catalog && catalog.length > 0) {
+    setLiveProducts(catalog);
+  }
   const search = Route.useSearch();
 
   const {
@@ -158,10 +187,26 @@ function Checkout() {
 
   const checkoutPricedItems = useMemo(
     () =>
-      checkoutItems.map((c) => ({
-        price: c.price ?? getProduct(c.slug)?.price ?? 0,
-        qty: c.qty,
-      })),
+      checkoutItems.map((c) => {
+        const p = getProduct(c.slug);
+        return {
+          price: p?.price ?? c.price ?? 0,
+          qty: c.qty,
+        };
+      }),
+    [checkoutItems],
+  );
+
+  const hasInvalidCheckoutItem = useMemo(
+    () =>
+      checkoutItems.some((c) => {
+        const p = getProduct(c.slug);
+        const unitPrice = p?.price ?? c.price ?? 0;
+        const priceOk = getProductPriceIntegrity({ price: unitPrice, mrp: p?.mrp }).valid;
+        const maxStock =
+          p?.colorStock?.[c.color]?.[c.size] ?? p?.stock?.[c.size] ?? c.maxStock ?? 10;
+        return !priceOk || maxStock <= 0 || c.qty <= 0 || c.qty > maxStock;
+      }),
     [checkoutItems],
   );
 
@@ -236,6 +281,7 @@ function Checkout() {
     state: "",
     pin: "",
   });
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<keyof typeof f, string>>>({});
 
   // Prefill authenticated customer details and load saved address book
   useEffect(() => {
@@ -290,8 +336,19 @@ function Checkout() {
 
   const setField =
     (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-      const val = e.target.value;
+      let val = e.target.value;
+      if (k === "phone") {
+        val = val.replace(/\D/g, "").slice(-10);
+      } else if (k === "pin") {
+        val = val.replace(/\D/g, "").slice(0, 6);
+      }
       setF((prev) => ({ ...prev, [k]: val }));
+      setFieldErrors((prev) => {
+        if (!prev[k]) return prev;
+        const next = { ...prev };
+        delete next[k];
+        return next;
+      });
 
       // Trigger serviceability check when a complete 6-digit pin is entered
       if (k === "pin" && /^[1-9]\d{5}$/.test(val)) {
@@ -306,12 +363,17 @@ function Checkout() {
   ) => {
     setShippingInfo((s) => ({ ...s, checking: true }));
     try {
-      const totalQty = checkoutItems.reduce((sum, item) => sum + Math.max(1, item.qty), 0);
       const res = await checkPincodeServiceabilityFn({
         data: {
           pincode,
           paymentMode: mode,
-          weightGrams: Math.max(500, totalQty * 500),
+          items: checkoutItems.map((item) => ({
+            slug: item.slug,
+            name: item.name,
+            size: item.size,
+            color: item.color,
+            qty: Math.max(1, item.qty),
+          })),
           declaredValue: checkoutPricing.subtotal,
           courierCompanyId: selectedCourierId,
         },
@@ -357,6 +419,7 @@ function Checkout() {
   if (checkoutItems.length === 0 && !orderSuccess) {
     return (
       <div className="mx-auto max-w-xl px-4 py-20 font-sans">
+        <h1 className="sr-only">Checkout</h1>
         <EmptyState
           icon={ShoppingBag}
           title={isDirectBuy ? "No direct checkout item" : "Your bag is empty"}
@@ -586,34 +649,51 @@ function Checkout() {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (f.name.trim().length < 2) {
-      toast.error("Please enter your full name");
-      return;
-    }
-    if (!/^[6-9]\d{9}$/.test(f.phone.replace(/\D/g, ""))) {
-      toast.error("Please enter a valid 10-digit mobile number");
-      return;
-    }
-    if (!/^\S+@\S+\.\S+$/.test(f.email)) {
-      toast.error("Please enter a valid email address");
-      return;
-    }
-    if (!f.address || !f.city || !f.state) {
-      toast.error("Please complete your delivery address");
-      return;
-    }
-    if (!/^[1-9]\d{5}$/.test(f.pin)) {
-      toast.error("Please enter a valid 6-digit PIN code");
+    if (hasInvalidCheckoutItem) {
+      toast.error(
+        "Your checkout contains an item that is out of stock or unavailable due to pricing verification.",
+      );
       return;
     }
 
+    const nextErrors: Partial<Record<keyof typeof f, string>> = {};
+    if (f.name.trim().length < 2) {
+      nextErrors.name = "Please enter your full name.";
+    }
+    if (!/^[6-9]\d{9}$/.test(f.phone.replace(/\D/g, ""))) {
+      nextErrors.phone = "Please enter a valid 10-digit Indian mobile number.";
+    }
+    if (!/^\S+@\S+\.\S+$/.test(f.email.trim())) {
+      nextErrors.email = "Please enter a valid email address.";
+    }
+    if (!f.address.trim()) {
+      nextErrors.address = "Please enter your street or building address.";
+    }
+    if (!f.city.trim()) {
+      nextErrors.city = "Please enter your city or district.";
+    }
+    if (!f.state.trim()) {
+      nextErrors.state = "Please select your state or union territory.";
+    }
+    if (!/^[1-9]\d{5}$/.test(f.pin.trim())) {
+      nextErrors.pin = "Please enter a valid 6-digit PIN code.";
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
+      const firstError = Object.values(nextErrors)[0];
+      if (firstError) toast.error(firstError);
+      return;
+    }
+
+    setFieldErrors({});
     setPaymentError(null);
     setBusy(true);
 
     try {
       const attemptFingerprint = `${checkoutMode}|${JSON.stringify(
         checkoutItems.map((item) => [item.slug, item.size, item.color, item.qty]),
-      )}|${activeCoupon || ""}|${paymentMode}|${f.pin.trim()}|${shippingInfo.courierCompanyId || ""}`;
+      )}|${activeCoupon || ""}|${paymentMode}|${f.name.trim()}|${f.phone.trim()}|${f.email.trim()}|${f.address.trim()}|${f.city.trim()}|${f.state.trim()}|${f.pin.trim()}|${shippingInfo.courierCompanyId || ""}`;
 
       if (
         paymentMode === "online" &&
@@ -694,7 +774,7 @@ function Checkout() {
   };
 
   const inputClass =
-    "w-full rounded-md border border-input bg-transparent px-3 py-3 text-sm outline-none transition focus:border-electric";
+    "w-full rounded-md border border-input bg-transparent px-3 py-3 text-sm transition focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric";
 
   return (
     <>
@@ -717,6 +797,7 @@ function Checkout() {
         </div>
       )}
       <form
+        noValidate
         onSubmit={submit}
         className="mx-auto grid max-w-7xl gap-10 px-4 py-12 lg:grid-cols-[1fr_400px]"
       >
@@ -736,29 +817,69 @@ function Checkout() {
               1. CONTACT INFORMATION
             </h2>
             <div className="grid gap-3 sm:grid-cols-2">
-              <input
-                required
-                className={inputClass}
-                placeholder="Full name *"
-                value={f.name}
-                onChange={setField("name")}
-              />
-              <input
-                required
-                type="tel"
-                className={inputClass}
-                placeholder="Mobile number (10 digits) *"
-                value={f.phone}
-                onChange={setField("phone")}
-              />
-              <input
-                required
-                type="email"
-                className={cn(inputClass, "sm:col-span-2")}
-                placeholder="Email address for order receipt *"
-                value={f.email}
-                onChange={setField("email")}
-              />
+              <div className="grid gap-1.5">
+                <label htmlFor="checkout-name" className="text-xs font-semibold text-silver">
+                  Full Name *
+                </label>
+                <input
+                  id="checkout-name"
+                  required
+                  aria-invalid={Boolean(fieldErrors.name)}
+                  aria-describedby={fieldErrors.name ? "checkout-name-error" : undefined}
+                  className={cn(inputClass, fieldErrors.name && "border-red-400")}
+                  placeholder="Full name *"
+                  value={f.name}
+                  onChange={setField("name")}
+                />
+                {fieldErrors.name && (
+                  <p id="checkout-name-error" role="alert" className="text-xs text-red-400">
+                    {fieldErrors.name}
+                  </p>
+                )}
+              </div>
+              <div className="grid gap-1.5">
+                <label htmlFor="checkout-phone" className="text-xs font-semibold text-silver">
+                  Mobile Number (10 digits) *
+                </label>
+                <input
+                  id="checkout-phone"
+                  required
+                  type="tel"
+                  inputMode="numeric"
+                  aria-invalid={Boolean(fieldErrors.phone)}
+                  aria-describedby={fieldErrors.phone ? "checkout-phone-error" : undefined}
+                  className={cn(inputClass, fieldErrors.phone && "border-red-400")}
+                  placeholder="Mobile number (10 digits) *"
+                  value={f.phone}
+                  onChange={setField("phone")}
+                />
+                {fieldErrors.phone && (
+                  <p id="checkout-phone-error" role="alert" className="text-xs text-red-400">
+                    {fieldErrors.phone}
+                  </p>
+                )}
+              </div>
+              <div className="grid gap-1.5 sm:col-span-2">
+                <label htmlFor="checkout-email" className="text-xs font-semibold text-silver">
+                  Email Address *
+                </label>
+                <input
+                  id="checkout-email"
+                  required
+                  type="email"
+                  aria-invalid={Boolean(fieldErrors.email)}
+                  aria-describedby={fieldErrors.email ? "checkout-email-error" : undefined}
+                  className={cn(inputClass, fieldErrors.email && "border-red-400")}
+                  placeholder="Email address for order receipt *"
+                  value={f.email}
+                  onChange={setField("email")}
+                />
+                {fieldErrors.email && (
+                  <p id="checkout-email-error" role="alert" className="text-xs text-red-400">
+                    {fieldErrors.email}
+                  </p>
+                )}
+              </div>
             </div>
           </section>
 
@@ -769,7 +890,7 @@ function Checkout() {
                 2. DELIVERY ADDRESS
               </h2>
               <span className="flex items-center gap-1 text-xs text-silver">
-                <Truck className="h-3.5 w-3.5" /> India-wide delivery
+                <Truck className="h-3.5 w-3.5" aria-hidden="true" /> India-wide delivery
               </span>
             </div>
 
@@ -815,6 +936,14 @@ function Checkout() {
                     type="button"
                     onClick={() => {
                       setSelectedAddressId("new");
+                      setF((prev) => ({
+                        ...prev,
+                        address: "",
+                        city: "",
+                        state: "",
+                        pin: "",
+                      }));
+                      setShippingInfo({ checking: false, serviceable: null });
                     }}
                     className={cn(
                       "text-left p-3 rounded-lg border text-xs flex items-center justify-center font-semibold transition py-4",
@@ -830,42 +959,93 @@ function Checkout() {
             )}
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <input
-                required
-                className={cn(inputClass, "sm:col-span-2")}
-                placeholder="House / Flat / Building / Street *"
-                value={f.address}
-                onChange={setField("address")}
-              />
-              <input
-                required
-                className={inputClass}
-                placeholder="City / District *"
-                value={f.city}
-                onChange={setField("city")}
-              />
-              <select
-                required
-                className={cn(inputClass, "bg-background")}
-                value={f.state}
-                onChange={setField("state")}
-              >
-                <option value="">Select State *</option>
-                {STATES.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-              <div className="sm:col-span-2">
+              <div className="grid gap-1.5 sm:col-span-2">
+                <label htmlFor="checkout-address" className="text-xs font-semibold text-silver">
+                  Street / Building Address *
+                </label>
                 <input
+                  id="checkout-address"
                   required
+                  aria-invalid={Boolean(fieldErrors.address)}
+                  aria-describedby={fieldErrors.address ? "checkout-address-error" : undefined}
+                  className={cn(inputClass, fieldErrors.address && "border-red-400")}
+                  placeholder="House / Flat / Building / Street *"
+                  value={f.address}
+                  onChange={setField("address")}
+                />
+                {fieldErrors.address && (
+                  <p id="checkout-address-error" role="alert" className="text-xs text-red-400">
+                    {fieldErrors.address}
+                  </p>
+                )}
+              </div>
+              <div className="grid gap-1.5">
+                <label htmlFor="checkout-city" className="text-xs font-semibold text-silver">
+                  City / District *
+                </label>
+                <input
+                  id="checkout-city"
+                  required
+                  aria-invalid={Boolean(fieldErrors.city)}
+                  aria-describedby={fieldErrors.city ? "checkout-city-error" : undefined}
+                  className={cn(inputClass, fieldErrors.city && "border-red-400")}
+                  placeholder="City / District *"
+                  value={f.city}
+                  onChange={setField("city")}
+                />
+                {fieldErrors.city && (
+                  <p id="checkout-city-error" role="alert" className="text-xs text-red-400">
+                    {fieldErrors.city}
+                  </p>
+                )}
+              </div>
+              <div className="grid gap-1.5">
+                <label htmlFor="checkout-state" className="text-xs font-semibold text-silver">
+                  State / Union Territory *
+                </label>
+                <select
+                  id="checkout-state"
+                  required
+                  aria-invalid={Boolean(fieldErrors.state)}
+                  aria-describedby={fieldErrors.state ? "checkout-state-error" : undefined}
+                  className={cn(inputClass, "bg-background", fieldErrors.state && "border-red-400")}
+                  value={f.state}
+                  onChange={setField("state")}
+                >
+                  <option value="">Select State *</option>
+                  {STATES.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+                {fieldErrors.state && (
+                  <p id="checkout-state-error" role="alert" className="text-xs text-red-400">
+                    {fieldErrors.state}
+                  </p>
+                )}
+              </div>
+              <div className="grid gap-1.5 sm:col-span-2">
+                <label htmlFor="checkout-pin" className="text-xs font-semibold text-silver">
+                  PIN Code (6 digits) *
+                </label>
+                <input
+                  id="checkout-pin"
+                  required
+                  inputMode="numeric"
                   maxLength={6}
-                  className={inputClass}
+                  aria-invalid={Boolean(fieldErrors.pin)}
+                  aria-describedby={fieldErrors.pin ? "checkout-pin-error" : undefined}
+                  className={cn(inputClass, fieldErrors.pin && "border-red-400")}
                   placeholder="PIN Code (6 digits) *"
                   value={f.pin}
                   onChange={setField("pin")}
                 />
+                {fieldErrors.pin && (
+                  <p id="checkout-pin-error" role="alert" className="text-xs text-red-400">
+                    {fieldErrors.pin}
+                  </p>
+                )}
                 {shippingInfo.checking && (
                   <p className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
                     <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />{" "}
@@ -1033,11 +1213,14 @@ function Checkout() {
           <ul className="mb-5 space-y-3">
             {checkoutItems.map((c, idx) => {
               const p = getProduct(c.slug);
-              const itemName = c.name || p?.name;
+              const itemName = p?.name || c.name;
               if (!itemName) return null;
-              const itemPrice = c.price ?? p?.price ?? 0;
+              const itemPrice = p?.price ?? c.price ?? 0;
+              const priceCheck = getProductPriceIntegrity({ price: itemPrice, mrp: p?.mrp });
               const itemImage = resolveProductAsset(c.image) || (p ? imageFor(p, c.color) : "");
-              const maxStock = c.maxStock ?? p?.stock?.[c.size] ?? 10;
+              const maxStock =
+                p?.colorStock?.[c.color]?.[c.size] ?? p?.stock?.[c.size] ?? c.maxStock ?? 10;
+              const isItemBlocked = !priceCheck.valid || maxStock <= 0;
               return (
                 <li
                   key={`${c.slug}-${c.size}-${c.color}`}
@@ -1072,31 +1255,38 @@ function Checkout() {
                         }}
                         className="text-muted-foreground transition hover:text-foreground"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     </div>
                     <p className="text-xs text-muted-foreground">
                       {c.color} · Size {c.size}
                     </p>
+                    {isItemBlocked && (
+                      <p className="mt-1 text-[11px] font-semibold text-red-400">
+                        {!priceCheck.valid
+                          ? "Pricing verification required — remove to continue."
+                          : "Currently out of stock."}
+                      </p>
+                    )}
                     <div className="mt-auto flex items-center justify-between pt-2">
                       <div className="flex items-center rounded border border-border">
                         <button
                           type="button"
                           aria-label="Decrease quantity"
-                          disabled={c.qty <= 1}
+                          disabled={c.qty <= 1 || isItemBlocked}
                           onClick={() => {
                             if (isDirectBuy) setDirectBuyQty(c.qty - 1);
                             else setQty(idx, c.qty - 1);
                           }}
                           className="px-2 py-1 text-muted-foreground hover:text-foreground disabled:opacity-40"
                         >
-                          <Minus className="h-3 w-3" />
+                          <Minus className="h-3 w-3" aria-hidden="true" />
                         </button>
                         <span className="w-6 text-center text-xs font-semibold">{c.qty}</span>
                         <button
                           type="button"
                           aria-label="Increase quantity"
-                          disabled={c.qty >= maxStock}
+                          disabled={isItemBlocked || c.qty >= maxStock}
                           onClick={() => {
                             if (c.qty >= maxStock) {
                               toast.error(`Only ${maxStock} left in ${c.size}`);
@@ -1107,10 +1297,12 @@ function Checkout() {
                           }}
                           className="px-2 py-1 text-muted-foreground hover:text-foreground disabled:opacity-40"
                         >
-                          <Plus className="h-3 w-3" />
+                          <Plus className="h-3 w-3" aria-hidden="true" />
                         </button>
                       </div>
-                      <p className="font-bold">{formatINR(itemPrice * c.qty)}</p>
+                      <p className="font-bold">
+                        {priceCheck.valid ? formatINR(itemPrice * c.qty) : "Price Review"}
+                      </p>
                     </div>
                   </div>
                 </li>
@@ -1119,7 +1311,11 @@ function Checkout() {
           </ul>
 
           <div className="mb-4 flex gap-2">
+            <label htmlFor="checkout-coupon-input" className="sr-only">
+              Promo code
+            </label>
             <input
+              id="checkout-coupon-input"
               value={couponInput}
               onChange={(e) => setCouponInput(e.target.value)}
               onKeyDown={(e) => {
@@ -1150,7 +1346,7 @@ function Checkout() {
               }}
               placeholder="Promo code (e.g. CAVEN10)"
               disabled={applyingCoupon}
-              className="min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 py-2 text-xs uppercase font-bold tracking-wider outline-none focus:border-electric disabled:opacity-60"
+              className="min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 py-2 text-xs uppercase font-bold tracking-wider focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric disabled:opacity-60"
             />
             <LoadingButton
               type="button"
@@ -1190,7 +1386,11 @@ function Checkout() {
 
           {activeCoupon && (
             <div className="mb-3 flex items-center justify-between text-xs text-muted-foreground">
-              <span>Coupon applied: {activeCoupon}</span>
+              <span>
+                {checkoutPricing.couponRejectionReason
+                  ? `Coupon pending minimum order: ${activeCoupon}`
+                  : `Coupon applied: ${activeCoupon}`}
+              </span>
               <button
                 type="button"
                 onClick={() => setActiveCoupon(null, null)}
@@ -1265,6 +1465,8 @@ function Checkout() {
             disabled={
               busy ||
               verifyingPayment ||
+              shippingInfo.checking ||
+              hasInvalidCheckoutItem ||
               (shippingInfo.providerStatus === "connected" && shippingInfo.serviceable === false)
             }
             className="mt-6 w-full py-6 text-xs sm:text-sm font-bold uppercase tracking-[0.14em]"
@@ -1278,10 +1480,14 @@ function Checkout() {
             By placing your order, you agree to our{" "}
             <Link to="/terms" className="underline hover:text-foreground">
               Terms
-            </Link>{" "}
-            and{" "}
+            </Link>
+            ,{" "}
             <Link to="/privacy" className="underline hover:text-foreground">
               Privacy Policy
+            </Link>
+            , and{" "}
+            <Link to="/shipping-returns" className="underline hover:text-foreground">
+              Shipping &amp; Returns
             </Link>
             .
           </p>

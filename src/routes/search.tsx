@@ -5,7 +5,12 @@ import { ProductCard } from "@/components/site/ProductCard";
 import { meta } from "@/components/site/InfoPage";
 import { EmptyState } from "@/components/ui/empty-state";
 import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
-import { resolveProductAsset, type Product } from "@/lib/products";
+import {
+  getProductPriceIntegrity,
+  resolveProductAsset,
+  setLiveProducts,
+  type Product,
+} from "@/lib/products";
 import { getStoreCatalogServerFn } from "@/server/catalog";
 import { formatINR } from "@/lib/pricing";
 
@@ -16,6 +21,7 @@ export const Route = createFileRoute("/search")({
   loader: async (): Promise<{ products: Product[] }> => {
     try {
       const catalog = await getStoreCatalogServerFn();
+      if (catalog && catalog.length > 0) setLiveProducts(catalog);
       return { products: catalog || [] };
     } catch {
       return { products: [] };
@@ -34,11 +40,21 @@ export const Route = createFileRoute("/search")({
 function SearchPage() {
   const { products } = Route.useLoaderData();
   const search = Route.useSearch();
-  const [q, setQ] = useState(search.q ?? "");
+  const searchKey = search.q ?? "";
+  const [prevSearchKey, setPrevSearchKey] = useState(searchKey);
+  const [q, setQ] = useState(searchKey);
+  const [showDropdown, setShowDropdown] = useState(false);
+
+  if (searchKey !== prevSearchKey) {
+    setPrevSearchKey(searchKey);
+    setQ(searchKey);
+    setShowDropdown(false);
+  }
+
   const term = q.trim().toLowerCase();
   const results = term
     ? products.filter((p) =>
-        [p.name, p.category, ...p.tags, ...p.colors.map((c) => c.name)]
+        [p.name, p.category, p.description, ...p.tags, ...p.colors.map((c) => c.name)]
           .join(" ")
           .toLowerCase()
           .includes(term),
@@ -50,46 +66,77 @@ function SearchPage() {
         Search
       </h1>
       <div className="relative mt-6">
-        <Search className="absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" />
+        <label htmlFor="store-search-input" className="sr-only">
+          Search CAVENHUSRT catalog
+        </label>
+        <Search
+          className="absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground"
+          aria-hidden="true"
+        />
         <input
+          id="store-search-input"
           autoFocus
           value={q}
-          onChange={(e) => setQ(e.target.value)}
+          onFocus={() => setShowDropdown(true)}
+          onBlur={() => {
+            setTimeout(() => setShowDropdown(false), 150);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setShowDropdown(false);
+          }}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setShowDropdown(true);
+          }}
           placeholder="Search tees, hoodies, colors…"
-          className="w-full rounded-xl border border-input bg-transparent py-4 pl-12 pr-4 text-lg outline-none focus:border-electric"
+          className="w-full rounded-xl border border-input bg-transparent py-4 pl-12 pr-4 text-lg focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric"
         />
-        {term && results.length > 0 && (
-          <div className="absolute inset-x-0 top-full z-10 mt-2 rounded-xl border border-border bg-popover p-2 shadow-card">
-            {results.slice(0, 5).map((p) => (
-              <Link
-                key={p.slug}
-                to="/product/$slug"
-                params={{ slug: p.slug }}
-                className="flex items-center gap-3 rounded-lg p-2 hover:bg-secondary"
-              >
-                <img
-                  src={resolveProductAsset(p.images[0])}
-                  alt=""
-                  width={40}
-                  height={48}
-                  loading="lazy"
-                  decoding="async"
-                  className="h-12 w-10 rounded object-cover"
-                />
-                <span className="flex-1">{p.name}</span>
-                <span className="text-sm text-silver">{formatINR(p.price)}</span>
-              </Link>
-            ))}
+        {showDropdown && term && results.length > 0 && (
+          <div
+            role="listbox"
+            aria-label="Quick search matches"
+            className="absolute inset-x-0 top-full z-10 mt-2 rounded-xl border border-border bg-popover p-2 shadow-card"
+          >
+            {results.slice(0, 5).map((p) => {
+              const priceValid = getProductPriceIntegrity(p).valid;
+              return (
+                <Link
+                  key={p.slug}
+                  to="/product/$slug"
+                  params={{ slug: p.slug }}
+                  onClick={() => setShowDropdown(false)}
+                  className="flex items-center gap-3 rounded-lg p-2 hover:bg-secondary"
+                >
+                  <img
+                    src={resolveProductAsset(p.images[0])}
+                    alt=""
+                    width={40}
+                    height={48}
+                    loading="lazy"
+                    decoding="async"
+                    className="h-12 w-10 rounded object-cover"
+                  />
+                  <span className="flex-1">{p.name}</span>
+                  <span className="text-sm text-silver">
+                    {priceValid ? formatINR(p.price) : "Price Review"}
+                  </span>
+                </Link>
+              );
+            })}
           </div>
         )}
       </div>
       {!term && (
         <div className="mt-6 flex flex-wrap gap-2 text-sm">
-          {["Oversized", "Hoodie", "Graphic", "Navy", "Jacket"].map((s) => (
+          {["Oversized", "Hoodie", "Graphic", "Navy", "Cream"].map((s) => (
             <button
+              type="button"
               key={s}
-              onClick={() => setQ(s)}
-              className="rounded-full border border-border px-4 py-2 font-semibold"
+              onClick={() => {
+                setQ(s);
+                setShowDropdown(false);
+              }}
+              className="rounded-full border border-border px-4 py-2 font-semibold hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric"
             >
               {s}
             </button>

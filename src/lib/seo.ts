@@ -1,5 +1,5 @@
 import type * as React from "react";
-import { inStock, resolveProductAsset, type Product } from "@/lib/products";
+import { isProductPurchasable, resolveProductAsset, type Product } from "@/lib/products";
 
 export const SITE_NAME = "CAVENHUSRT";
 export const DEFAULT_SITE_URL = "https://www.cavenhusrt.in";
@@ -248,7 +248,7 @@ export function productJsonLd({
   const images = product.images
     .map((img) => absoluteUrl(resolveProductAsset(img) || DEFAULT_OG_IMAGE_PATH, originOverride))
     .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
-  const available = inStock(product);
+  const available = isProductPurchasable(product);
 
   const schema: JsonLdNode = {
     "@context": "https://schema.org",

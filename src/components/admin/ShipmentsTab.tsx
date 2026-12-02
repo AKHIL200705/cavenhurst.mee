@@ -46,6 +46,8 @@ export interface AdminShipmentItem {
   current_tracking_location?: string | null | undefined;
   package_weight_grams?: number | null | undefined;
   package_weight?: number | null | undefined;
+  volumetric_weight?: number | null | undefined;
+  chargeable_weight?: number | null | undefined;
   shipping_charge?: number | null | undefined;
   pickup_status?: string | null | undefined;
   status: string;
@@ -423,7 +425,10 @@ export function ShipmentsTab({ shipments, loading, authToken, onRefresh }: Shipm
                           {s.shiprocket_origin || s.pickup_pincode || "521212"} →{" "}
                           {s.shiprocket_destination || s.delivery_pincode || "—"}
                         </span>
-                        <span className="block text-muted-foreground">{weightKg} kg</span>
+                        <span className="block text-muted-foreground">
+                          Actual: {weightKg} kg
+                          {s.volumetric_weight != null ? ` · Vol: ${s.volumetric_weight} kg` : ""}
+                        </span>
                         {s.current_tracking_location && (
                           <span className="inline-flex items-center gap-1 text-[10px] text-electric">
                             <MapPin className="h-2.5 w-2.5 shrink-0" />

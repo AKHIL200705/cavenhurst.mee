@@ -7,11 +7,13 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
 import {
+  getProductPriceIntegrity,
   getProductSizeStock,
   getProductSizes,
   imageFor,
   inStock,
   resolveProductSrcSet,
+  setLiveProducts,
   type Product,
   type Size,
 } from "@/lib/products";
@@ -24,6 +26,9 @@ export const Route = createFileRoute("/wishlist")({
   loader: async (): Promise<{ products: Product[]; error: boolean }> => {
     try {
       const catalog = await getStoreCatalogServerFn();
+      if (catalog && catalog.length > 0) {
+        setLiveProducts(catalog);
+      }
       return { products: catalog || [], error: false };
     } catch {
       return { products: [], error: true };
@@ -51,9 +56,12 @@ export function WishlistProductCard({ p }: { p: Product }) {
   const [justAdded, setJustAdded] = useState(false);
 
   const imgSrc = imageFor(p, selectedColor);
-  const off = discountPercent(p.price, p.mrp);
+  const priceIntegrity = getProductPriceIntegrity(p);
+  const off = priceIntegrity.valid ? discountPercent(p.price, p.mrp) : 0;
   const productAvailable = inStock(p);
   const activeStock = selectedSize ? getProductSizeStock(p, selectedSize, selectedColor) : 0;
+  const canAddToCart =
+    productAvailable && priceIntegrity.valid && Boolean(selectedSize) && activeStock > 0;
 
   const handleColorSelect = (nextColor: string) => {
     setSelectedColor(nextColor);
@@ -67,6 +75,10 @@ export function WishlistProductCard({ p }: { p: Product }) {
   };
 
   const handleAddToCart = () => {
+    if (!priceIntegrity.valid) {
+      toast.error("This piece is temporarily unavailable pending pricing verification");
+      return;
+    }
     if (!selectedSize || activeStock <= 0) {
       toast.error("Please select an available size");
       return;
@@ -102,7 +114,7 @@ export function WishlistProductCard({ p }: { p: Product }) {
             src={imgSrc}
             srcSet={resolveProductSrcSet(imgSrc)}
             sizes="(min-width: 1280px) 25vw, (min-width: 1024px) 33vw, (min-width: 640px) 50vw, 100vw"
-            alt={`${p.name} in ${selectedColor}`}
+            alt={selectedColor ? `${p.name} in ${selectedColor}` : p.name}
             loading="lazy"
             decoding="async"
             width={800}
@@ -114,6 +126,11 @@ export function WishlistProductCard({ p }: { p: Product }) {
         {!productAvailable && (
           <span className="absolute left-2.5 top-2.5 z-10 rounded border border-red-500/85 bg-red-600 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white shadow-sm">
             Out of Stock
+          </span>
+        )}
+        {productAvailable && !priceIntegrity.valid && (
+          <span className="absolute left-2.5 top-2.5 z-10 rounded border border-border bg-background/95 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-foreground shadow-sm">
+            Price Review
           </span>
         )}
 
@@ -145,18 +162,26 @@ export function WishlistProductCard({ p }: { p: Product }) {
           </Link>
 
           <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span className="text-base sm:text-lg font-black tracking-tight text-paper-foreground">
-              {formatINR(p.price)}
-            </span>
-            {off > 0 && (
+            {priceIntegrity.valid ? (
               <>
-                <span className="text-xs font-medium text-paper-foreground/70 line-through">
-                  {formatINR(p.mrp)}
+                <span className="text-base sm:text-lg font-black tracking-tight text-paper-foreground">
+                  {formatINR(p.price)}
                 </span>
-                <span className="rounded border border-paper-foreground/15 bg-paper-foreground/10 px-1.5 py-0.5 font-heading text-[10px] font-bold uppercase tracking-wider text-paper-foreground">
-                  {off}% OFF
-                </span>
+                {off > 0 && (
+                  <>
+                    <span className="text-xs font-medium text-paper-foreground/70 line-through">
+                      {formatINR(p.mrp)}
+                    </span>
+                    <span className="rounded border border-paper-foreground/15 bg-paper-foreground/10 px-1.5 py-0.5 font-heading text-[10px] font-bold uppercase tracking-wider text-paper-foreground">
+                      {off}% OFF
+                    </span>
+                  </>
+                )}
               </>
+            ) : (
+              <span className="text-xs font-bold uppercase tracking-wider text-paper-foreground/75">
+                Pricing Under Review — Unavailable
+              </span>
             )}
           </div>
         </div>
@@ -177,7 +202,7 @@ export function WishlistProductCard({ p }: { p: Product }) {
                   title={c.name}
                   onClick={() => handleColorSelect(c.name)}
                   className={cn(
-                    "h-5 w-5 rounded-full border border-paper-foreground/25 p-0 transition-transform hover:scale-110 cursor-pointer",
+                    "h-5 w-5 rounded-full border border-paper-foreground/25 p-0 transition-transform hover:scale-110 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric focus-visible:ring-offset-1",
                     selectedColor === c.name && "ring-2 ring-electric ring-offset-1 scale-105",
                   )}
                   style={{ backgroundColor: c.hex }}
@@ -225,7 +250,7 @@ export function WishlistProductCard({ p }: { p: Product }) {
         <div className="mt-auto flex items-center gap-2 pt-1">
           <button
             type="button"
-            disabled={!productAvailable || !selectedSize || activeStock <= 0}
+            disabled={!canAddToCart}
             onClick={handleAddToCart}
             className="store-motion inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-paper-foreground px-3 py-2.5 text-xs font-bold uppercase tracking-wider text-paper transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
           >
@@ -234,6 +259,8 @@ export function WishlistProductCard({ p }: { p: Product }) {
                 <Check className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Added</span>
               </>
+            ) : !priceIntegrity.valid ? (
+              <span>Unavailable</span>
             ) : !productAvailable || activeStock <= 0 ? (
               <span>Out of Stock</span>
             ) : (

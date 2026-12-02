@@ -4,18 +4,19 @@ import { getDb } from "@/server/db";
 import { getAuthenticatedCustomerId } from "./auth-helpers";
 import { getVariantAvailableStock, parseStockMap } from "./inventory";
 import { isAllowedSizeForProduct, resolveProductAsset, type Size } from "@/lib/products";
+import { validateCatalogProductPricing } from "@/lib/pricing";
 
 export interface CartItemData {
   slug: string;
   size: Size;
   color: string;
   qty: number;
-  id?: string;
-  name?: string;
-  price?: number;
-  mrp?: number;
+  id?: string | undefined;
+  name?: string | undefined;
+  price?: number | undefined;
+  mrp?: number | undefined;
   image?: string | null | undefined;
-  maxStock?: number;
+  maxStock?: number | undefined;
   availableColors?: string[] | undefined;
   sizeStock?: Record<string, number> | undefined;
 }
@@ -262,7 +263,7 @@ async function getCartItemsFromDb(cartId: string): Promise<CartItemData[]> {
               color: row.color || "Default",
               qty,
               name: prod?.name || "Apparel Item",
-              price: row.unit_price || prod?.price || 0,
+              price: prod?.price ?? row.unit_price ?? 0,
               image: prod?.images?.[0] ? resolveProductAsset(prod.images[0]) : null,
               maxStock,
               availableColors: availableColors.length > 0 ? availableColors : undefined,
@@ -330,7 +331,7 @@ async function getCartItemsFromDb(cartId: string): Promise<CartItemData[]> {
         color: row.color || "Default",
         qty,
         name: prod?.name || "Apparel Item",
-        price: row.unit_price || prod?.price || 0,
+        price: prod?.price ?? row.unit_price ?? 0,
         image: prod?.images?.[0] ? resolveProductAsset(prod.images[0]) : null,
         maxStock,
         availableColors: availableColors.length > 0 ? availableColors : undefined,
@@ -435,7 +436,9 @@ export const syncCartServerFn = createServerFn({ method: "POST" })
                 VALUES (${cartId}, ${prod.id}, ${prod.slug}, ${item.size}, ${item.color}, ${qty}, ${prod.price}, now())
               `;
             }
-          } catch {}
+          } catch (mergeErr) {
+            console.warn("[Cart] Skipped guest item merge:", mergeErr);
+          }
         }
       }
 
@@ -452,7 +455,9 @@ export const syncCartServerFn = createServerFn({ method: "POST" })
                 ON CONFLICT (wishlist_id, product_id) DO NOTHING
               `;
             }
-          } catch {}
+          } catch (wishErr) {
+            console.warn("[Wishlist] Skipped guest wishlist item merge:", wishErr);
+          }
         }
       }
 
@@ -571,10 +576,16 @@ export const updateCartItemServerFn = createServerFn({ method: "POST" })
         if (!isAllowedSizeForProduct(item.size)) {
           throw new Error("Please choose an available size for this garment.");
         }
-        const [prod] = await sql<{ id: string; slug: string; price: number; stock: unknown }[]>`
-          SELECT id, slug, price, stock FROM public.products WHERE slug = ${item.slug} AND is_published = true LIMIT 1
+        const [prod] = await sql<
+          { id: string; slug: string; price: number; mrp: number | null; stock: unknown }[]
+        >`
+          SELECT id, slug, price, mrp, stock FROM public.products WHERE slug = ${item.slug} AND is_published = true LIMIT 1
         `;
         if (!prod) throw new Error("Product unavailable.");
+        const priceCheck = validateCatalogProductPricing({ price: prod.price, mrp: prod.mrp });
+        if (!priceCheck.valid) {
+          throw new Error("This piece is temporarily unavailable pending pricing verification.");
+        }
         const available = await resolveCartItemStock(prod.id, prod.stock, item.size, item.color);
         if (available <= 0) throw new Error("Item is out of stock in this size.");
 
@@ -676,13 +687,18 @@ export const updateCartItemServerFn = createServerFn({ method: "POST" })
       }
       const { data: prod } = await supabaseAdmin
         .from("products")
-        .select("id, slug, price, stock, is_published")
+        .select("id, slug, price, mrp, stock, is_published")
         .eq("slug", item.slug)
         .eq("is_published", true)
         .maybeSingle();
 
       if (!prod) {
         throw new Error("Product unavailable.");
+      }
+
+      const priceCheck = validateCatalogProductPricing({ price: prod.price, mrp: prod.mrp });
+      if (!priceCheck.valid) {
+        throw new Error("This piece is temporarily unavailable pending pricing verification.");
       }
 
       const available = await resolveCartItemStock(prod.id, prod.stock, item.size, item.color);
@@ -763,13 +779,18 @@ export const updateCartItemServerFn = createServerFn({ method: "POST" })
 
       const { data: prod } = await supabaseAdmin
         .from("products")
-        .select("id, slug, price, stock, is_published")
+        .select("id, slug, price, mrp, stock, is_published")
         .eq("slug", item.slug)
         .eq("is_published", true)
         .maybeSingle();
 
       if (!prod) {
         throw new Error("Product unavailable.");
+      }
+
+      const priceCheck = validateCatalogProductPricing({ price: prod.price, mrp: prod.mrp });
+      if (!priceCheck.valid) {
+        throw new Error("This piece is temporarily unavailable pending pricing verification.");
       }
 
       const available = await resolveCartItemStock(prod.id, prod.stock, item.size, item.color);
@@ -854,17 +875,14 @@ export const toggleWishlistServerFn = createServerFn({ method: "POST" })
         const [existing] = await sql<{ id: string }[]>`
           SELECT id FROM public.wishlist_items WHERE wishlist_id = ${wishlistId} AND product_id = ${prod.id} LIMIT 1
         `;
-        let inWishlist: boolean;
         if (existing) {
           await sql`DELETE FROM public.wishlist_items WHERE id = ${existing.id}`;
-          inWishlist = false;
         } else {
           await sql`
             INSERT INTO public.wishlist_items (wishlist_id, product_id)
             VALUES (${wishlistId}, ${prod.id})
             ON CONFLICT (wishlist_id, product_id) DO NOTHING
           `;
-          inWishlist = true;
         }
         const updated = await getWishlistFromDb(wishlistId);
         return { success: true, wishlist: updated };

@@ -15,11 +15,13 @@ import { ProductImageGallery } from "@/components/site/ProductImageGallery";
 import { ProductSizeSelector } from "@/components/site/ProductSizeSelector";
 import {
   getProductGalleryImages,
+  getProductPriceIntegrity,
   getProductSizeStock,
   getProductSizes,
   imageFor,
-  inStock,
+  isProductPurchasable,
   resolveProductAsset,
+  setLiveProducts,
   type Size,
   type Product,
 } from "@/lib/products";
@@ -57,6 +59,10 @@ export const Route = createFileRoute("/product/$slug")({
       ),
     ]);
 
+    if (catalog.length > 0) {
+      setLiveProducts(catalog);
+    }
+
     let p: Product | null = catalog.find((item) => item.slug === params.slug) ?? null;
     if (!p) {
       try {
@@ -82,11 +88,15 @@ export const Route = createFileRoute("/product/$slug")({
           image: resolveProductAsset(loaderData.product.images[0]) || loaderData.product.images[0],
           imageAlt: `${loaderData.product.name} — CAVENHUSRT`,
           extraMeta: [
-            { property: "product:price:amount", content: String(loaderData.product.price) },
-            { property: "product:price:currency", content: "INR" },
+            ...(getProductPriceIntegrity(loaderData.product).valid
+              ? [
+                  { property: "product:price:amount", content: String(loaderData.product.price) },
+                  { property: "product:price:currency", content: "INR" },
+                ]
+              : []),
             {
               property: "og:availability",
-              content: inStock(loaderData.product) ? "instock" : "oos",
+              content: isProductPurchasable(loaderData.product) ? "instock" : "oos",
             },
           ],
           jsonLd: [
@@ -157,7 +167,8 @@ function ProductPageContent({
     };
   }, []);
 
-  const off = discountPercent(p.price, p.mrp);
+  const priceIntegrity = getProductPriceIntegrity(p);
+  const off = priceIntegrity.valid ? discountPercent(p.price, p.mrp) : 0;
   const productSizes = getProductSizes(p);
   const stock = size ? getProductSizeStock(p, size, color) : 0;
   const allOut = productSizes.every((s) => getProductSizeStock(p, s, color) <= 0);
@@ -199,6 +210,10 @@ function ProductPageContent({
   };
 
   const addToBag = () => {
+    if (!priceIntegrity.valid) {
+      toast.error("This piece is temporarily unavailable pending pricing verification.");
+      return;
+    }
     if (!size) {
       toast.error("Please select a size");
       return;
@@ -231,6 +246,10 @@ function ProductPageContent({
 
   const buyNow = () => {
     if (buyingNow) return;
+    if (!priceIntegrity.valid) {
+      toast.error("This piece is temporarily unavailable pending pricing verification.");
+      return;
+    }
     if (!size) {
       toast.error("Please select a size");
       return;
@@ -257,7 +276,9 @@ function ProductPageContent({
       toast.error(`Only ${stock} left in ${size}`);
       return;
     }
-    void navigate({ to: "/checkout", search: { mode: "direct" } });
+    void navigate({ to: "/checkout", search: { mode: "direct" } }).finally(() => {
+      setBuyingNow(false);
+    });
   };
 
   const checkPin = async () => {
@@ -268,7 +289,11 @@ function ProductPageContent({
     setCheckingPin(true);
     try {
       const res = await checkPincodeServiceabilityFn({
-        data: { pincode: pin, paymentMode: "prepaid" },
+        data: {
+          pincode: pin,
+          paymentMode: "prepaid",
+          items: [{ slug: p.slug, name: p.name, size: size || "M", color, qty: 1 }],
+        },
       });
       if (!res.serviceable) {
         if (res.providerStatus === "pending_credentials") {
@@ -331,21 +356,34 @@ function ProductPageContent({
             {p.name}
           </h1>
           <div className="mt-4 flex flex-wrap items-baseline gap-3">
-            <span className="text-2xl sm:text-3xl font-black tracking-tight text-foreground">
-              {formatINR(p.price)}
-            </span>
-            {off > 0 && (
+            {priceIntegrity.valid ? (
               <>
-                <span className="text-base font-medium text-muted-foreground line-through">
-                  {formatINR(p.mrp)}
+                <span className="text-2xl sm:text-3xl font-black tracking-tight text-foreground">
+                  {formatINR(p.price)}
                 </span>
-                <span className="rounded border border-border bg-secondary px-2.5 py-0.5 font-heading text-xs font-bold uppercase tracking-wider text-foreground">
-                  {off}% OFF
-                </span>
+                {off > 0 && (
+                  <>
+                    <span className="text-base font-medium text-muted-foreground line-through">
+                      {formatINR(p.mrp)}
+                    </span>
+                    <span className="rounded border border-border bg-secondary px-2.5 py-0.5 font-heading text-xs font-bold uppercase tracking-wider text-foreground">
+                      {off}% OFF
+                    </span>
+                  </>
+                )}
               </>
+            ) : (
+              <div
+                role="status"
+                className="rounded-lg border border-border bg-secondary/70 px-3.5 py-2 text-xs font-bold uppercase tracking-wider text-foreground"
+              >
+                Pricing Under Review — Temporarily Unavailable for Purchase
+              </div>
             )}
           </div>
-          <p className="mt-1 text-xs text-muted-foreground">Inclusive of all taxes</p>
+          {priceIntegrity.valid && (
+            <p className="mt-1 text-xs text-muted-foreground">Inclusive of all taxes</p>
+          )}
           <p className="mt-5 text-sm sm:text-base text-silver leading-relaxed">{p.description}</p>
 
           <div className="mt-6">
@@ -355,8 +393,10 @@ function ProductPageContent({
             <div className="mt-2 flex gap-2">
               {p.colors.map((c) => (
                 <button
+                  type="button"
                   key={c.name}
                   aria-label={c.name}
+                  aria-pressed={color === c.name}
                   onClick={() => {
                     setColor(c.name);
                     if (size) {
@@ -370,7 +410,7 @@ function ProductPageContent({
                     }
                   }}
                   className={cn(
-                    "h-9 w-9 rounded-full border border-border",
+                    "h-9 w-9 rounded-full border border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                     color === c.name && "ring-2 ring-electric ring-offset-2 ring-offset-background",
                   )}
                   style={{ background: c.hex }}
@@ -405,19 +445,27 @@ function ProductPageContent({
           <div className="mt-6 flex items-center gap-3">
             <div className="flex items-center rounded-md border border-border">
               <button
+                type="button"
                 aria-label="Decrease"
+                disabled={qty <= 1 || isSelectedOut || !priceIntegrity.valid}
                 onClick={() => setQty(Math.max(1, qty - 1))}
-                className="p-3"
+                className="p-3 disabled:opacity-40"
               >
-                <Minus className="h-4 w-4" />
+                <Minus className="h-4 w-4" aria-hidden="true" />
               </button>
               <span className="w-8 text-center font-bold">{qty}</span>
               <button
+                type="button"
                 aria-label="Increase"
-                onClick={() => setQty(size ? Math.min(stock, qty + 1) : qty + 1)}
-                className="p-3"
+                disabled={
+                  isSelectedOut || !priceIntegrity.valid || (size ? qty >= stock : qty >= 10)
+                }
+                onClick={() =>
+                  setQty(size ? (stock > 0 ? Math.min(stock, qty + 1) : 1) : Math.min(10, qty + 1))
+                }
+                className="p-3 disabled:opacity-40"
               >
-                <Plus className="h-4 w-4" />
+                <Plus className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
             <button
@@ -427,7 +475,7 @@ function ProductPageContent({
                 toast(toggleWish(p.slug) ? "Saved to wishlist" : "Removed from wishlist");
                 setTimeout(() => setWishPopping(false), 380);
               }}
-              className="rounded-md border border-border p-3 transition-transform duration-150 hover:border-foreground/50 active:scale-95"
+              className="rounded-md border border-border p-3 transition-transform duration-150 hover:border-foreground/50 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric"
               aria-label="Wishlist"
               aria-pressed={wishlist.includes(p.slug)}
             >
@@ -443,7 +491,15 @@ function ProductPageContent({
             </button>
           </div>
           <div className="mt-4 grid grid-cols-2 gap-3">
-            {isSelectedOut ? (
+            {!priceIntegrity.valid ? (
+              <button
+                type="button"
+                disabled
+                className="col-span-2 cursor-not-allowed rounded-md border border-border bg-secondary py-3.5 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.16em] text-muted-foreground"
+              >
+                Temporarily Unavailable — Pricing Under Review
+              </button>
+            ) : isSelectedOut ? (
               <button
                 type="button"
                 disabled
@@ -485,29 +541,43 @@ function ProductPageContent({
             )}
           </div>
 
-          <div className="mt-6 rounded-xl border border-border p-4">
-            <p className="flex items-center gap-2 text-sm font-semibold">
-              <Truck className="h-4 w-4" /> Check delivery
-            </p>
+          <form
+            className="mt-6 rounded-xl border border-border p-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void checkPin();
+            }}
+          >
+            <label
+              htmlFor="pdp-pin-input"
+              className="flex items-center gap-2 text-sm font-semibold"
+            >
+              <Truck className="h-4 w-4" aria-hidden="true" /> Check delivery
+            </label>
             <div className="mt-3 flex gap-2">
               <input
+                id="pdp-pin-input"
                 value={pin}
                 onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
                 inputMode="numeric"
+                maxLength={6}
                 placeholder="Enter PIN code"
-                className="min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 py-2 text-sm outline-none"
+                className="min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 py-2 text-sm focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric"
               />
               <button
-                type="button"
-                onClick={checkPin}
+                type="submit"
                 disabled={checkingPin}
                 className="shrink-0 rounded-md bg-secondary px-4 text-sm font-bold disabled:opacity-50"
               >
                 {checkingPin ? "Checking..." : "Check"}
               </button>
             </div>
-            {pinMsg && <p className="mt-2 text-xs text-silver">{pinMsg}</p>}
-          </div>
+            {pinMsg && (
+              <p role="status" aria-live="polite" className="mt-2 text-xs text-silver">
+                {pinMsg}
+              </p>
+            )}
+          </form>
 
           <Accordion type="single" collapsible className="mt-6">
             <AccordionItem value="spec">
@@ -571,13 +641,26 @@ function ProductPageContent({
                 )}
 
                 {!showReviewForm ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowReviewForm(true)}
-                    className="mt-2 text-xs font-semibold text-gold underline hover:opacity-80"
-                  >
-                    + Write a Review
-                  </button>
+                  user ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowReviewForm(true)}
+                      className="mt-2 text-xs font-semibold text-gold underline hover:opacity-80"
+                    >
+                      + Write a Review
+                    </button>
+                  ) : (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      <Link
+                        to="/login"
+                        search={{ returnTo: `/product/${p.slug}` }}
+                        className="font-semibold text-electric underline hover:opacity-80"
+                      >
+                        Sign in
+                      </Link>{" "}
+                      to write a review.
+                    </p>
+                  )
                 ) : (
                   <form
                     onSubmit={handleReviewSubmit}
@@ -585,51 +668,72 @@ function ProductPageContent({
                   >
                     <div className="text-xs font-bold text-foreground">Write Your Review</div>
                     <div className="flex items-center gap-2">
-                      <span className="text-xs">Rating:</span>
-                      <div className="flex items-center gap-1">
+                      <span className="text-xs" id="pdp-rating-label">
+                        Rating:
+                      </span>
+                      <div
+                        className="flex items-center gap-1"
+                        role="group"
+                        aria-labelledby="pdp-rating-label"
+                      >
                         {[1, 2, 3, 4, 5].map((star) => (
                           <button
                             type="button"
                             key={star}
+                            aria-label={`Rate ${star} out of 5 stars`}
+                            aria-pressed={reviewRating === star}
                             onClick={() => setReviewRating(star)}
-                            className="p-0.5 text-gold"
+                            className="rounded p-0.5 text-gold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric"
                           >
                             <Star
                               className={cn(
                                 "h-4 w-4",
                                 star <= reviewRating ? "fill-current" : "text-muted-foreground",
                               )}
+                              aria-hidden="true"
                             />
                           </button>
                         ))}
                       </div>
                     </div>
                     <div>
+                      <label htmlFor="pdp-review-name" className="sr-only">
+                        Your name
+                      </label>
                       <input
+                        id="pdp-review-name"
                         type="text"
                         placeholder="Your name"
                         value={reviewName}
                         onChange={(e) => setReviewName(e.target.value)}
-                        className="w-full rounded border border-input bg-background/50 px-2.5 py-1.5 text-xs outline-none focus:border-gold"
+                        className="w-full rounded border border-input bg-background/50 px-2.5 py-1.5 text-xs focus-visible:outline-none focus-visible:border-gold focus-visible:ring-1 focus-visible:ring-gold"
                       />
                     </div>
                     <div>
+                      <label htmlFor="pdp-review-title" className="sr-only">
+                        Review title
+                      </label>
                       <input
+                        id="pdp-review-title"
                         type="text"
                         placeholder="Review title (e.g. Exceptional fabric & drape)"
                         value={reviewTitle}
                         onChange={(e) => setReviewTitle(e.target.value)}
-                        className="w-full rounded border border-input bg-background/50 px-2.5 py-1.5 text-xs outline-none focus:border-gold"
+                        className="w-full rounded border border-input bg-background/50 px-2.5 py-1.5 text-xs focus-visible:outline-none focus-visible:border-gold focus-visible:ring-1 focus-visible:ring-gold"
                       />
                     </div>
                     <div>
+                      <label htmlFor="pdp-review-text" className="sr-only">
+                        Your review
+                      </label>
                       <textarea
+                        id="pdp-review-text"
                         rows={3}
                         required
                         placeholder="Share your thoughts on the fit, quality and craftsmanship..."
                         value={reviewText}
                         onChange={(e) => setReviewText(e.target.value)}
-                        className="w-full rounded border border-input bg-background/50 px-2.5 py-1.5 text-xs outline-none focus:border-gold"
+                        className="w-full rounded border border-input bg-background/50 px-2.5 py-1.5 text-xs focus-visible:outline-none focus-visible:border-gold focus-visible:ring-1 focus-visible:ring-gold"
                       />
                     </div>
                     <div className="flex items-center justify-end gap-2">

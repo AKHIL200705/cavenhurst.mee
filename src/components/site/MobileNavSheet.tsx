@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { ShoppingBag, User } from "lucide-react";
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { Logo } from "./Logo";
 import { COLLECTIONS } from "@/lib/products";
 import { useAuth } from "@/lib/auth";
@@ -31,6 +31,9 @@ export default function MobileNavSheet({
         <SheetTitle className="mb-6">
           <Logo />
         </SheetTitle>
+        <SheetDescription className="sr-only">
+          Main store navigation links and customer support pages.
+        </SheetDescription>
 
         <nav className="flex flex-1 flex-col gap-1">
           {nav.map((n) =>
@@ -101,6 +104,8 @@ export default function MobileNavSheet({
             ["/shipping-returns", "Shipping & Returns"],
             ["/contact", "Contact"],
             ["/faqs", "FAQs"],
+            ["/privacy", "Privacy Policy"],
+            ["/terms", "Terms & Conditions"],
           ].map(([to, l]) => (
             <Link
               key={to}

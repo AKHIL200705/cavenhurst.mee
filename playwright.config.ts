@@ -62,6 +62,7 @@ export default defineConfig({
       ...(process.env as Record<string, string>),
       RAZORPAY_WEBHOOK_SECRET: webhookSecret,
       E2E_DRY_RUN_EMAILJS: "true",
+      E2E_DRY_RUN_SHIPROCKET: "true",
     },
   },
 });

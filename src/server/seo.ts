@@ -149,6 +149,8 @@ export function generateRobotsTxt(originOverride?: string): string {
     "Disallow: /checkout",
     "Disallow: /complete-profile",
     "Disallow: /login",
+    "Disallow: /search",
+    "Disallow: /track-order",
     "Disallow: /welcome",
     "Disallow: /wishlist",
     "",

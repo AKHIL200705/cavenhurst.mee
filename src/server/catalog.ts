@@ -29,6 +29,8 @@ interface DbProductRow {
   images?: string[] | null;
   description?: string | null;
   fabric?: string | null;
+  gsm?: number | null;
+  variant_weights?: Record<string, number> | null;
   fit?: string | null;
   is_new?: boolean | null;
   sold?: number | string | null;
@@ -117,6 +119,14 @@ function mapDbProductToFrontend(row: DbProductRow): Product {
     images: resolvedImages.length > 0 ? resolvedImages : ["/favicon.png"],
     description: row.description || "",
     fabric: row.fabric || "100% Cotton",
+    ...(typeof row.gsm === "number" && row.gsm > 0
+      ? { gsm: row.gsm }
+      : staticFallback?.gsm
+        ? { gsm: staticFallback.gsm }
+        : {}),
+    ...(row.variant_weights && Object.keys(row.variant_weights).length > 0
+      ? { variantWeights: row.variant_weights }
+      : {}),
     fit: row.fit || "Regular",
     isNew: Boolean(row.is_new),
     sold: Number(row.sold) || 0,
@@ -128,7 +138,7 @@ let _cachedCatalog: { data: Product[]; expiresAt: number } | null = null;
 let _inflightCatalog: Promise<Product[]> | null = null;
 let _cacheEpoch = 0;
 const CATALOG_CACHE_TTL_MS = 60_000; // 60 seconds in-memory per-instance hot cache
-const REDIS_CATALOG_KEY = "cavenhusrt:catalog:published:v3";
+const REDIS_CATALOG_KEY = "cavenhusrt:catalog:published:v4";
 const REDIS_CATALOG_TTL_SEC = 300; // 5 minutes shared cross-instance cache
 
 async function readCatalogFromRedis(): Promise<Product[] | null> {
@@ -223,16 +233,36 @@ async function fetchStoreCatalogUncached(): Promise<Product[]> {
               jsonb_object_agg(color, size_map) AS color_stock
             FROM color_maps
             GROUP BY product_id
+          ),
+          prod_variant_weights AS (
+            SELECT
+              product_id,
+              jsonb_object_agg(weight_key, weight_grams) AS variant_weights
+            FROM (
+              SELECT
+                v.product_id,
+                COALESCE(NULLIF(TRIM(v.color), ''), 'Default') || '|' || UPPER(TRIM(v.size)) AS weight_key,
+                MAX(v.weight_grams)::int AS weight_grams
+              FROM public.product_variants v
+              WHERE v.size IS NOT NULL
+                AND v.weight_grams IS NOT NULL
+                AND v.weight_grams > 0
+                AND UPPER(v.size) NOT IN ('XS', 'XXL', 'XXS', 'XXXL')
+              GROUP BY v.product_id, COALESCE(NULLIF(TRIM(v.color), ''), 'Default'), UPPER(TRIM(v.size))
+            ) w
+            GROUP BY product_id
           )
           SELECT
             p.slug, p.name, p.category_slug, p.tags, p.price, p.mrp,
-            p.colors, p.stock, p.images, p.description, p.fabric, p.fit,
+            p.colors, p.stock, p.images, p.description, p.fabric, p.gsm, p.fit,
             p.is_new, p.sold, p.rank,
             COALESCE(ps.live_stock, p.stock) AS live_stock,
-            pcs.color_stock AS color_stock
+            pcs.color_stock AS color_stock,
+            pvw.variant_weights AS variant_weights
           FROM public.products p
           LEFT JOIN prod_stock ps ON ps.product_id = p.id
           LEFT JOIN prod_color_stock pcs ON pcs.product_id = p.id
+          LEFT JOIN prod_variant_weights pvw ON pvw.product_id = p.id
           WHERE p.is_published = true
           ORDER BY p.rank ASC
         `;
@@ -260,7 +290,7 @@ async function fetchStoreCatalogUncached(): Promise<Product[]> {
     const restPromise = supabaseAdmin
       .from("products")
       .select(
-        "slug, name, category_slug, tags, price, mrp, colors, stock, images, description, fabric, fit, is_new, sold, rank",
+        "slug, name, category_slug, tags, price, mrp, colors, stock, images, description, fabric, gsm, fit, is_new, sold, rank",
       )
       .eq("is_published", true)
       .order("rank", { ascending: true });
@@ -333,8 +363,23 @@ export const getProductBySlugServerFn = createServerFn({ method: "POST" })
         const [row] = await sql<DbProductRow[]>`
           SELECT
             p.slug, p.name, p.category_slug, p.tags, p.price, p.mrp,
-            p.colors, p.stock, p.images, p.description, p.fabric, p.fit,
+            p.colors, p.stock, p.images, p.description, p.fabric, p.gsm, p.fit,
             p.is_new, p.sold, p.rank,
+            (
+              SELECT jsonb_object_agg(w.weight_key, w.weight_grams)
+              FROM (
+                SELECT
+                  COALESCE(NULLIF(TRIM(v.color), ''), 'Default') || '|' || UPPER(TRIM(v.size)) AS weight_key,
+                  MAX(v.weight_grams)::int AS weight_grams
+                FROM public.product_variants v
+                WHERE v.product_id = p.id
+                  AND v.size IS NOT NULL
+                  AND v.weight_grams IS NOT NULL
+                  AND v.weight_grams > 0
+                  AND UPPER(v.size) NOT IN ('XS', 'XXL', 'XXS', 'XXXL')
+                GROUP BY COALESCE(NULLIF(TRIM(v.color), ''), 'Default'), UPPER(TRIM(v.size))
+              ) w
+            ) AS variant_weights,
             COALESCE(
               (
                 SELECT jsonb_object_agg(sz.size, sz.avail)
@@ -394,7 +439,7 @@ export const getProductBySlugServerFn = createServerFn({ method: "POST" })
       const { data: row, error } = await supabaseAdmin
         .from("products")
         .select(
-          "slug, name, category_slug, tags, price, mrp, colors, stock, images, description, fabric, fit, is_new, sold, rank",
+          "slug, name, category_slug, tags, price, mrp, colors, stock, images, description, fabric, gsm, fit, is_new, sold, rank",
         )
         .eq("slug", data.slug)
         .eq("is_published", true)

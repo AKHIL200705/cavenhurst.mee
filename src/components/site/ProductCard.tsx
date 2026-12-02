@@ -3,10 +3,10 @@ import { Check, Eye, Heart, ShoppingBag } from "lucide-react";
 import { Suspense, lazy, memo, useEffect, useState, type ComponentType } from "react";
 import { useStore } from "@/lib/store";
 import {
+  getProductPriceIntegrity,
   getProductSizeStock,
   getProductSizes,
   imageFor,
-  inStock,
   resolveProductAsset,
   resolveProductSrcSet,
   type Product,
@@ -73,8 +73,10 @@ export const ProductCard = memo(function ProductCard({
   );
 
   const wished = wishlist.includes(p.slug);
-  const off = discountPercent(p.price, p.mrp);
-  const available = inStock(p);
+  const priceIntegrity = getProductPriceIntegrity(p);
+  const off = priceIntegrity.valid ? discountPercent(p.price, p.mrp) : 0;
+  const colorAvailable = productSizes.some((s) => getProductSizeStock(p, s, color) > 0);
+  const available = colorAvailable && priceIntegrity.valid;
 
   const primarySrc = imageFor(p, color);
   const secondaryCandidate = p.images.length > 1 ? resolveProductAsset(p.images[1]) : undefined;
@@ -90,6 +92,10 @@ export const ProductCard = memo(function ProductCard({
   };
 
   const handleAddToBag = (chosenSize: Size | null, chosenColor: string) => {
+    if (!priceIntegrity.valid) {
+      notifyToast("error", "This piece is temporarily unavailable pending pricing verification");
+      return false;
+    }
     const avail = chosenSize ? getProductSizeStock(p, chosenSize, chosenColor) : 0;
     if (!chosenSize || avail <= 0) {
       notifyToast("error", "Out of stock");
@@ -155,7 +161,7 @@ export const ProductCard = memo(function ProductCard({
                 : "(min-width: 1280px) 25vw, (min-width: 1024px) 33vw, 50vw"
             }
             key={primarySrc}
-            alt={`${p.name} in ${color}`}
+            alt={color ? `${p.name} in ${color}` : p.name}
             loading={priority ? "eager" : "lazy"}
             fetchPriority={highPriority ? "high" : undefined}
             decoding="async"
@@ -230,9 +236,14 @@ export const ProductCard = memo(function ProductCard({
         </div>
 
         {/* Out of Stock Badge (strict red-only indicator) */}
-        {!available && (
+        {!colorAvailable && (
           <span className="absolute left-2.5 top-2.5 z-20 rounded border border-red-500/85 bg-red-600 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white shadow-sm">
             Out of Stock
+          </span>
+        )}
+        {colorAvailable && !priceIntegrity.valid && (
+          <span className="absolute left-2.5 top-2.5 z-20 rounded border border-border bg-background/95 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-foreground shadow-sm">
+            Price Review
           </span>
         )}
 
@@ -247,18 +258,26 @@ export const ProductCard = memo(function ProductCard({
           </Link>
 
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-            <span className="text-base sm:text-lg font-black tracking-tight text-paper-foreground">
-              {formatINR(p.price)}
-            </span>
-            {off > 0 && (
+            {priceIntegrity.valid ? (
               <>
-                <span className="text-xs font-medium text-paper-foreground/75 line-through">
-                  {formatINR(p.mrp)}
+                <span className="text-base sm:text-lg font-black tracking-tight text-paper-foreground">
+                  {formatINR(p.price)}
                 </span>
-                <span className="rounded border border-paper-foreground/15 bg-paper-foreground/10 px-1.5 py-0.5 font-heading text-[10px] font-bold uppercase tracking-wider text-paper-foreground">
-                  {off}% OFF
-                </span>
+                {off > 0 && (
+                  <>
+                    <span className="text-xs font-medium text-paper-foreground/75 line-through">
+                      {formatINR(p.mrp)}
+                    </span>
+                    <span className="rounded border border-paper-foreground/15 bg-paper-foreground/10 px-1.5 py-0.5 font-heading text-[10px] font-bold uppercase tracking-wider text-paper-foreground">
+                      {off}% OFF
+                    </span>
+                  </>
+                )}
               </>
+            ) : (
+              <span className="text-xs font-bold uppercase tracking-wider text-paper-foreground/75">
+                Unavailable — Price Review
+              </span>
             )}
           </div>
 
@@ -272,9 +291,16 @@ export const ProductCard = memo(function ProductCard({
                   aria-label={c.name}
                   aria-pressed={color === c.name}
                   title={c.name}
-                  onClick={() => setColor(c.name)}
+                  onClick={() => {
+                    setColor(c.name);
+                    if (quickSize && getProductSizeStock(p, quickSize, c.name) <= 0) {
+                      const nextAvail =
+                        productSizes.find((s) => getProductSizeStock(p, s, c.name) > 0) ?? null;
+                      setQuickSize(nextAvail);
+                    }
+                  }}
                   className={cn(
-                    "h-5 w-5 rounded-full border border-paper-foreground/20 p-0 transition-transform hover:scale-110",
+                    "h-5 w-5 rounded-full border border-paper-foreground/20 p-0 transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric focus-visible:ring-offset-1",
                     color === c.name && "ring-2 ring-electric ring-offset-1 scale-105",
                   )}
                   style={{ backgroundColor: c.hex }}
@@ -286,17 +312,31 @@ export const ProductCard = memo(function ProductCard({
             <Button
               type="button"
               size="icon"
-              aria-label={!available ? "Out of stock" : "Quick add to bag"}
-              title={!available ? "Out of stock" : "Quick add to bag"}
+              aria-label={
+                !colorAvailable
+                  ? "Out of stock"
+                  : !priceIntegrity.valid
+                    ? "Temporarily unavailable"
+                    : "Quick add to bag"
+              }
+              title={
+                !colorAvailable
+                  ? "Out of stock"
+                  : !priceIntegrity.valid
+                    ? "Temporarily unavailable"
+                    : "Quick add to bag"
+              }
               disabled={!available}
               onClick={quickAdd}
               className={cn(
                 "rounded-lg transition-[background-color,color,transform,opacity] active:scale-95",
-                !available
+                !colorAvailable
                   ? "border border-red-500/85 bg-red-500/15 text-red-600 opacity-90"
-                  : justAdded
-                    ? "bg-electric text-white"
-                    : "bg-paper-foreground text-paper hover:bg-paper-foreground/90",
+                  : !priceIntegrity.valid
+                    ? "border border-border bg-secondary text-muted-foreground opacity-60"
+                    : justAdded
+                      ? "bg-electric text-white"
+                      : "bg-paper-foreground text-paper hover:bg-paper-foreground/90",
               )}
             >
               {justAdded ? <Check className="h-4 w-4" /> : <ShoppingBag className="h-4 w-4" />}

@@ -262,7 +262,7 @@ async function handleSeoRoute(request: Request, url: URL): Promise<Response | nu
     .replace(/\/+$/, "");
   const isCanonicalDomain = /^(www\.)?cavenhusrt\.in(:\d+)?$/i.test(host);
   const origin =
-    configuredSite || (isCanonicalDomain ? `${proto}://${host}` : "https://cavenhusrt.in");
+    configuredSite || (isCanonicalDomain ? `${proto}://${host}` : "https://www.cavenhusrt.in");
 
   if (pathname === "/sitemap.xml") {
     const xml = await generateSitemapXml(origin);

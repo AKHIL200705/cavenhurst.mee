@@ -72,6 +72,16 @@ export function Header() {
         megaHoverOpenedAtRef.current = 0;
         setMegaOpen(false);
       }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && megaOpen) {
+          setMegaOpen(false);
+        }
+      }}
+      onBlur={(e) => {
+        if (megaOpen && !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setMegaOpen(false);
+        }
+      }}
     >
       <div className="mx-auto grid h-16 max-w-7xl grid-cols-[auto_1fr_auto] items-center gap-2 px-3 sm:grid-cols-[1fr_auto_1fr] sm:px-4">
         <div className="flex items-center gap-6">

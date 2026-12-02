@@ -982,7 +982,13 @@ function AdminDashboard() {
                     variants={variants}
                     products={products
                       .filter((p): p is typeof p & { id: string } => Boolean(p.id))
-                      .map((p) => ({ id: p.id, name: p.name }))}
+                      .map((p) => ({
+                        id: p.id,
+                        name: p.name,
+                        gsm: p.gsm,
+                        fabric: p.fabric,
+                        category_slug: p.category_slug,
+                      }))}
                     loading={loading}
                     onRefresh={() => void loadActiveTabData()}
                     authToken={authToken}

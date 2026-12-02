@@ -717,7 +717,9 @@ export async function processRazorpayWebhook(
         return { processed: true, duplicate: true };
       }
       console.error("[Razorpay Webhook] Direct DB persistence failed:", err);
-      throw new Error(`Webhook event persistence error: ${pgErr?.message || "Database error"}`);
+      throw new Error(`Webhook event persistence error: ${pgErr?.message || "Database error"}`, {
+        cause: err,
+      });
     }
 
     if (eventType === "payment.captured" || eventType === "order.paid") {
@@ -1012,6 +1014,13 @@ export async function processRazorpayWebhook(
       } catch (invErr) {
         console.error("[Webhook Payment Captured] Inventory commit error:", invErr);
       }
+
+      // Dispatch Shiprocket order automatically & idempotently in REST fallback path too
+      try {
+        await dispatchShiprocketForPaidOrder(order.id);
+      } catch (shipErr) {
+        console.error("[Webhook Payment Captured] Auto Shiprocket dispatch note:", shipErr);
+      }
     }
   } else if (eventType === "payment.failed") {
     const { data: order } = await supabaseAdmin
@@ -1179,6 +1188,65 @@ export async function processCreateOrderApi(rawBody: unknown): Promise<ApiRouteR
         error: "Invalid amount. Minimum order amount is 100 paise (INR 1.00).",
       },
     };
+  }
+
+  if (currency !== "INR") {
+    return {
+      status: 400,
+      body: {
+        error: "Unsupported currency. Only INR payments are accepted.",
+      },
+    };
+  }
+
+  // If a persisted storefront order reference is attached, strictly bind payment amount to DB total
+  const linkedOrderId =
+    typeof payload["orderId"] === "string"
+      ? payload["orderId"].trim()
+      : typeof notes?.["order_id"] === "string"
+        ? notes["order_id"].trim()
+        : typeof notes?.["orderId"] === "string"
+          ? notes["orderId"].trim()
+          : "";
+  if (linkedOrderId) {
+    const sql = getDb();
+    let orderTotalRow: { total: number; payment_status: string | null } | null;
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      linkedOrderId,
+    );
+    if (sql && isUuid) {
+      const [row] = await sql<{ total: number; payment_status: string | null }[]>`
+        SELECT total, payment_status FROM public.orders WHERE id = ${linkedOrderId}::uuid LIMIT 1
+      `.catch(() => []);
+      orderTotalRow = row || null;
+    } else {
+      const { data: row } = await supabaseAdmin
+        .from("orders")
+        .select("total, payment_status")
+        .eq(isUuid ? "id" : "order_number", linkedOrderId)
+        .maybeSingle();
+      orderTotalRow = (row as { total: number; payment_status: string | null } | null) || null;
+    }
+
+    if (!orderTotalRow) {
+      return {
+        status: 404,
+        body: { error: "Referenced order could not be found." },
+      };
+    }
+    if (orderTotalRow.payment_status === "paid") {
+      return {
+        status: 400,
+        body: { error: "Referenced order is already paid." },
+      };
+    }
+    const expectedPaise = Math.round(Number(orderTotalRow.total || 0) * 100);
+    if (expectedPaise < 100 || expectedPaise !== amount) {
+      return {
+        status: 400,
+        body: { error: "Order payment amount mismatch detected." },
+      };
+    }
   }
 
   const res = await createRazorpayOrder({

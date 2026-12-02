@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
 import { InfoPage, meta } from "@/components/site/InfoPage";
@@ -67,7 +67,7 @@ function Contact() {
     }
   };
   const field =
-    "rounded-md border border-input bg-transparent px-4 py-3 text-sm text-foreground outline-none transition-colors focus:border-electric";
+    "rounded-md border border-input bg-transparent px-4 py-3 text-sm text-foreground transition-colors focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric";
   return (
     <InfoPage eyebrow="SUPPORT" title="Contact us">
       <p>Email: support@cavenhusrt.in · Mon–Sat, 10am–7pm IST</p>
@@ -76,36 +76,86 @@ function Contact() {
           Order Inquiry · #{order}
         </p>
       )}
+      {!user && (
+        <div
+          role="note"
+          className="rounded-lg border border-border bg-card/70 px-4 py-3 text-xs text-muted-foreground"
+        >
+          Please{" "}
+          <Link
+            to="/login"
+            search={{ returnTo: "/contact" }}
+            className="font-semibold text-electric underline hover:opacity-80"
+          >
+            sign in
+          </Link>{" "}
+          to send an inquiry from this form, or email{" "}
+          <a
+            href="mailto:support@cavenhusrt.in"
+            className="font-semibold text-foreground underline"
+          >
+            support@cavenhusrt.in
+          </a>{" "}
+          directly.
+        </div>
+      )}
       <form className="grid gap-3" onSubmit={submit}>
-        <input
-          name="name"
-          required
-          maxLength={100}
-          placeholder="Name"
-          value={name}
-          onChange={(e) => setNameInput(e.target.value)}
-          className={field}
-        />
-        <input
-          name="email"
-          required
-          type="email"
-          maxLength={255}
-          placeholder="Email"
-          value={email}
-          onChange={(e) => setEmailInput(e.target.value)}
-          className={field}
-        />
-        <textarea
-          name="message"
-          required
-          maxLength={2000}
-          rows={5}
-          placeholder="How can we help?"
-          value={message}
-          onChange={(e) => setMessageInput(e.target.value)}
-          className={field}
-        />
+        <div className="grid gap-1.5">
+          <label
+            htmlFor="contact-name"
+            className="text-xs font-semibold uppercase tracking-wider text-silver"
+          >
+            Name *
+          </label>
+          <input
+            id="contact-name"
+            name="name"
+            required
+            maxLength={100}
+            placeholder="Your full name"
+            value={name}
+            onChange={(e) => setNameInput(e.target.value)}
+            className={field}
+          />
+        </div>
+        <div className="grid gap-1.5">
+          <label
+            htmlFor="contact-email"
+            className="text-xs font-semibold uppercase tracking-wider text-silver"
+          >
+            Email *
+          </label>
+          <input
+            id="contact-email"
+            name="email"
+            required
+            type="email"
+            maxLength={255}
+            placeholder="you@example.com"
+            value={email}
+            onChange={(e) => setEmailInput(e.target.value)}
+            className={field}
+          />
+        </div>
+        <div className="grid gap-1.5">
+          <label
+            htmlFor="contact-message"
+            className="text-xs font-semibold uppercase tracking-wider text-silver"
+          >
+            Message *
+          </label>
+          <textarea
+            id="contact-message"
+            name="message"
+            required
+            maxLength={2000}
+            rows={5}
+            placeholder="How can we help?"
+            value={message}
+            onChange={(e) => setMessageInput(e.target.value)}
+            className={field}
+          />
+        </div>
         <LoadingButton
           type="submit"
           loading={busy}

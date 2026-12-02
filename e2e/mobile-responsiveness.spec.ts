@@ -33,9 +33,9 @@ test.describe("Mobile Responsiveness, Live PIN Serviceability & Bag Variant Upda
     await expect(page.getByRole("heading", { name: /Shop All/i })).toBeVisible();
     await assertNoHorizontalOverflow();
 
-    // 3. Product detail mobile check + server PIN serviceability
-    await page.locator('a[href^="/product/"]').first().click();
-    await page.waitForURL(/\/product\//, { timeout: 20_000 });
+    // 3. Product detail mobile check + server PIN serviceability on healthy purchasable tee
+    await page.locator('a[href="/product/fan-edition-18-tee"]').first().click();
+    await page.waitForURL(/\/product\/fan-edition-18-tee/, { timeout: 20_000 });
     await page.waitForLoadState("networkidle");
     await assertNoHorizontalOverflow();
 
@@ -327,7 +327,10 @@ test.describe("Authenticated Account Redesign & Account-Only Footer Rule", () =>
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/shop");
     await page.waitForLoadState("networkidle");
-    await page.getByRole("button", { name: "Add to wishlist" }).first().click();
+    await page
+      .locator(".product-card-surface", { hasText: "Fan Edition No.18 Tee" })
+      .getByRole("button", { name: "Add to wishlist" })
+      .click();
 
     await page.locator('a[href="/wishlist"]:visible').click();
     await page.waitForURL(/\/wishlist/, { timeout: 15_000 });

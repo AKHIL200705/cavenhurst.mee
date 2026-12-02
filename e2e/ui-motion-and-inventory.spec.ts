@@ -21,8 +21,12 @@ test.describe("UI Motion, Quick View, Empty States & Red-Only Color Compliance",
     });
     expect(animInfo.animationName).not.toBe("none");
 
-    // Open Quick View from storefront card
-    const quickViewBtn = page.locator('button[aria-label^="Quick view "]').first();
+    // Open Quick View from healthy-priced storefront card
+    const quickViewBtn = page
+      .locator(
+        'button[aria-label="Quick view Mythic Graphic Tee"], button[aria-label="Quick view Fan Edition No.18 Tee"]',
+      )
+      .first();
     await expect(quickViewBtn).toBeVisible();
     await quickViewBtn.click();
 
@@ -42,7 +46,7 @@ test.describe("UI Motion, Quick View, Empty States & Red-Only Color Compliance",
     await expect(page.getByRole("heading", { name: /No matches found/i })).toBeVisible();
 
     // Navigate to PDP, select size & verify Add to Cart confirmation without red non-OOS styling
-    await page.goto("/product/signature-oversized-tee");
+    await page.goto("/product/fan-edition-18-tee");
     await page.waitForLoadState("networkidle");
 
     await page.getByRole("button", { name: "M", exact: true }).click();

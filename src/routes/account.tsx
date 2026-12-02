@@ -65,19 +65,25 @@ export const Route = createFileRoute("/account")({
 });
 
 const STATES = [
+  "Andaman and Nicobar Islands",
   "Andhra Pradesh",
   "Arunachal Pradesh",
   "Assam",
   "Bihar",
+  "Chandigarh",
   "Chhattisgarh",
+  "Dadra and Nagar Haveli and Daman and Diu",
   "Delhi",
   "Goa",
   "Gujarat",
   "Haryana",
   "Himachal Pradesh",
+  "Jammu and Kashmir",
   "Jharkhand",
   "Karnataka",
   "Kerala",
+  "Ladakh",
+  "Lakshadweep",
   "Madhya Pradesh",
   "Maharashtra",
   "Manipur",
@@ -85,6 +91,7 @@ const STATES = [
   "Mizoram",
   "Nagaland",
   "Odisha",
+  "Puducherry",
   "Punjab",
   "Rajasthan",
   "Sikkim",
@@ -492,9 +499,9 @@ function Account() {
         <section className="stagger-reveal rounded-2xl border border-border bg-card p-6 space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border/60 pb-4">
             <div>
-              <h2 className="font-heading text-lg font-bold uppercase tracking-wider text-foreground">
+              <h1 className="font-heading text-lg font-bold uppercase tracking-wider text-foreground">
                 Personal Details
-              </h2>
+              </h1>
               <p className="mt-1 text-xs text-muted-foreground">
                 Keep your legal name, email, mobile number, and size preference up to date.
               </p>
@@ -505,7 +512,7 @@ function Account() {
                 onClick={() => setIsEditingProfile(true)}
                 className="store-motion flex items-center gap-2 rounded-lg border border-border px-4 py-2 text-xs font-semibold hover:bg-accent cursor-pointer"
               >
-                <Edit2 className="h-3.5 w-3.5" /> Edit Details
+                <Edit2 className="h-3.5 w-3.5" aria-hidden="true" /> Edit Details
               </button>
             )}
           </div>
@@ -514,35 +521,51 @@ function Account() {
             <form onSubmit={handleSaveProfile} className="space-y-4 max-w-xl">
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="text-xs font-semibold text-muted-foreground">Full Name</label>
+                  <label
+                    htmlFor="acc-profile-name"
+                    className="text-xs font-semibold text-muted-foreground"
+                  >
+                    Full Name
+                  </label>
                   <input
+                    id="acc-profile-name"
                     type="text"
                     value={profileData.fullName}
                     onChange={(e) => setProfileData({ ...profileData, fullName: e.target.value })}
                     placeholder="e.g. Rohan Sharma"
-                    className="mt-1 w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus:border-electric"
+                    className="mt-1 w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric"
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-muted-foreground">
+                  <label
+                    htmlFor="acc-profile-email"
+                    className="text-xs font-semibold text-muted-foreground"
+                  >
                     Email Address
                   </label>
                   <input
+                    id="acc-profile-email"
                     type="email"
                     value={profileData.email}
                     onChange={(e) => setProfileData({ ...profileData, email: e.target.value })}
                     placeholder="name@example.com"
-                    className="mt-1 w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus:border-electric"
+                    className="mt-1 w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric"
                   />
                 </div>
               </div>
               <div>
-                <label className="text-xs font-semibold text-muted-foreground">Mobile Phone</label>
-                <div className="mt-1 flex items-center rounded-lg border border-input bg-transparent focus-within:border-electric">
+                <label
+                  htmlFor="acc-profile-phone"
+                  className="text-xs font-semibold text-muted-foreground"
+                >
+                  Mobile Phone
+                </label>
+                <div className="mt-1 flex items-center rounded-lg border border-input bg-transparent focus-within:border-electric focus-within:ring-1 focus-within:ring-electric">
                   <span className="border-r border-border px-3 py-2 font-mono text-xs text-silver">
                     +91
                   </span>
                   <input
+                    id="acc-profile-phone"
                     type="tel"
                     inputMode="numeric"
                     maxLength={10}
@@ -658,10 +681,10 @@ function Account() {
         <section className="stagger-reveal rounded-2xl border border-border bg-card p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-4">
             <div>
-              <h2 className="flex items-center gap-2 font-heading text-lg font-bold uppercase tracking-wider text-foreground">
+              <h1 className="flex items-center gap-2 font-heading text-lg font-bold uppercase tracking-wider text-foreground">
                 <MapPin className="h-4 w-4 text-electric" aria-hidden="true" />
                 Saved Addresses ({addresses.length})
-              </h2>
+              </h1>
               <p className="mt-1 text-xs text-muted-foreground">
                 Manage your delivery addresses for rapid express checkout.
               </p>
@@ -675,7 +698,7 @@ function Account() {
                 }}
                 className="store-motion inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-xs font-bold uppercase tracking-wider text-primary-foreground hover:bg-primary/90 cursor-pointer"
               >
-                <Plus className="h-3.5 w-3.5" /> Add Address
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add Address
               </button>
             )}
           </div>
@@ -686,39 +709,49 @@ function Account() {
               className="rounded-xl border border-electric/45 bg-background/50 p-5 space-y-4"
             >
               <div className="flex items-center justify-between">
-                <h3 className="font-heading text-sm font-bold uppercase tracking-wider">
+                <h2 className="font-heading text-sm font-bold uppercase tracking-wider">
                   {editingAddressId ? "Edit Address" : "Add Delivery Address"}
-                </h3>
+                </h2>
                 <button
                   type="button"
                   onClick={resetForm}
                   aria-label="Cancel address form"
                   className="text-muted-foreground hover:text-foreground"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="text-xs font-semibold text-muted-foreground">Full Name *</label>
+                  <label
+                    htmlFor="acc-addr-name"
+                    className="text-xs font-semibold text-muted-foreground"
+                  >
+                    Full Name *
+                  </label>
                   <input
+                    id="acc-addr-name"
                     required
-                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:border-electric"
+                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric"
                     value={addressForm.fullName}
                     onChange={(e) => setAddressForm({ ...addressForm, fullName: e.target.value })}
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-muted-foreground">
+                  <label
+                    htmlFor="acc-addr-phone"
+                    className="text-xs font-semibold text-muted-foreground"
+                  >
                     Mobile Phone *
                   </label>
                   <input
+                    id="acc-addr-phone"
                     required
                     type="tel"
                     inputMode="numeric"
                     maxLength={10}
-                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:border-electric"
+                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric"
                     value={addressForm.phone}
                     onChange={(e) =>
                       setAddressForm({
@@ -729,12 +762,16 @@ function Account() {
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="text-xs font-semibold text-muted-foreground">
+                  <label
+                    htmlFor="acc-addr-line1"
+                    className="text-xs font-semibold text-muted-foreground"
+                  >
                     Address Line 1 (Flat, House, Building, Street) *
                   </label>
                   <input
+                    id="acc-addr-line1"
                     required
-                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:border-electric"
+                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric"
                     value={addressForm.addressLine1}
                     onChange={(e) =>
                       setAddressForm({ ...addressForm, addressLine1: e.target.value })
@@ -742,11 +779,15 @@ function Account() {
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="text-xs font-semibold text-muted-foreground">
+                  <label
+                    htmlFor="acc-addr-line2"
+                    className="text-xs font-semibold text-muted-foreground"
+                  >
                     Address Line 2 (Area, Landmark - Optional)
                   </label>
                   <input
-                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:border-electric"
+                    id="acc-addr-line2"
+                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric"
                     value={addressForm.addressLine2}
                     onChange={(e) =>
                       setAddressForm({ ...addressForm, addressLine2: e.target.value })
@@ -754,19 +795,31 @@ function Account() {
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-muted-foreground">City *</label>
+                  <label
+                    htmlFor="acc-addr-city"
+                    className="text-xs font-semibold text-muted-foreground"
+                  >
+                    City *
+                  </label>
                   <input
+                    id="acc-addr-city"
                     required
-                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:border-electric"
+                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric"
                     value={addressForm.city}
                     onChange={(e) => setAddressForm({ ...addressForm, city: e.target.value })}
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-muted-foreground">State *</label>
+                  <label
+                    htmlFor="acc-addr-state"
+                    className="text-xs font-semibold text-muted-foreground"
+                  >
+                    State *
+                  </label>
                   <select
+                    id="acc-addr-state"
                     required
-                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:border-electric"
+                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric"
                     value={addressForm.state}
                     onChange={(e) => setAddressForm({ ...addressForm, state: e.target.value })}
                   >
@@ -779,12 +832,18 @@ function Account() {
                   </select>
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-muted-foreground">PIN Code *</label>
+                  <label
+                    htmlFor="acc-addr-pin"
+                    className="text-xs font-semibold text-muted-foreground"
+                  >
+                    PIN Code *
+                  </label>
                   <input
+                    id="acc-addr-pin"
                     required
                     inputMode="numeric"
                     maxLength={6}
-                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:border-electric"
+                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric"
                     value={addressForm.postalCode}
                     onChange={(e) =>
                       setAddressForm({
@@ -896,9 +955,9 @@ function Account() {
         <section aria-label="My Orders" className="stagger-reveal space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="font-heading text-xl font-bold uppercase tracking-wider text-foreground">
+              <h1 className="font-heading text-xl font-bold uppercase tracking-wider text-foreground">
                 My Orders
-              </h2>
+              </h1>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 Select any order to inspect itemized billing, delivery address, and live shipment
                 milestones.

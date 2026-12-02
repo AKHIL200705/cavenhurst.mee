@@ -3,6 +3,108 @@ export const SHIPPING_FEE = 0;
 export const FREE_SHIPPING_THRESHOLD_PAISE = FREE_SHIPPING_THRESHOLD * 100;
 export const SHIPPING_FEE_PAISE = SHIPPING_FEE * 100;
 
+export const MIN_SAFE_PRODUCT_PRICE_INR = 99;
+export const MAX_SAFE_DISCOUNT_PERCENT = 85;
+export const MAX_SAFE_COUPON_PERCENT = 85;
+
+export interface CatalogPriceIntegrity {
+  valid: boolean;
+  reason: string | null;
+  normalizedPrice: number;
+  normalizedMrp: number;
+  discountPercent: number;
+}
+
+/**
+ * Guards catalog items against ₹0/₹1 test pricing, NaN/negative amounts, inverted MRP (`price > mrp`),
+ * and improbable extreme markdowns (`>= 85% OFF`, e.g. 100% OFF).
+ */
+export function validateCatalogProductPricing(params: {
+  price: unknown;
+  mrp?: unknown;
+}): CatalogPriceIntegrity {
+  const price = Number(params.price);
+  if (!Number.isFinite(price) || price <= 0) {
+    return {
+      valid: false,
+      reason: "Invalid or missing product price.",
+      normalizedPrice: 0,
+      normalizedMrp: 0,
+      discountPercent: 0,
+    };
+  }
+  if (price < MIN_SAFE_PRODUCT_PRICE_INR) {
+    return {
+      valid: false,
+      reason: `Suspiciously low item price (₹${Math.round(price)} < ₹${MIN_SAFE_PRODUCT_PRICE_INR} minimum) requires verification.`,
+      normalizedPrice: price,
+      normalizedMrp: price,
+      discountPercent: 0,
+    };
+  }
+
+  const hasExplicitMrp =
+    params.mrp !== undefined && params.mrp !== null && String(params.mrp).trim() !== "";
+  const mrp = hasExplicitMrp ? Number(params.mrp) : price;
+  if (!Number.isFinite(mrp) || mrp <= 0) {
+    return {
+      valid: false,
+      reason: "Invalid product MRP.",
+      normalizedPrice: price,
+      normalizedMrp: 0,
+      discountPercent: 0,
+    };
+  }
+  if (price > mrp) {
+    return {
+      valid: false,
+      reason: `Selling price (₹${price}) exceeds MRP (₹${mrp}).`,
+      normalizedPrice: price,
+      normalizedMrp: mrp,
+      discountPercent: 0,
+    };
+  }
+
+  const pct = mrp > price ? Math.round(((mrp - price) / mrp) * 100) : 0;
+  if (pct >= MAX_SAFE_DISCOUNT_PERCENT) {
+    return {
+      valid: false,
+      reason: `Implausible discount (${pct}% OFF >= ${MAX_SAFE_DISCOUNT_PERCENT}% limit) requires verification.`,
+      normalizedPrice: price,
+      normalizedMrp: mrp,
+      discountPercent: pct,
+    };
+  }
+
+  return {
+    valid: true,
+    reason: null,
+    normalizedPrice: price,
+    normalizedMrp: mrp,
+    discountPercent: pct,
+  };
+}
+
+/**
+ * Guards promo coupons against zero/negative rules or 90–100% test coupons that bypass checkout payment.
+ */
+export function validateCouponRuleSafety(
+  rule: Pick<CouponPricingRule, "discountType" | "discountValue"> | null | undefined,
+): { safe: boolean; reason: string | null } {
+  if (!rule) return { safe: false, reason: "Missing coupon rule." };
+  const val = Number(rule.discountValue);
+  if (!Number.isFinite(val) || val <= 0) {
+    return { safe: false, reason: "Coupon discount value must be greater than zero." };
+  }
+  if (rule.discountType === "percentage" && val > MAX_SAFE_COUPON_PERCENT) {
+    return {
+      safe: false,
+      reason: `Coupon discount (${val}%) exceeds the safe storefront limit (${MAX_SAFE_COUPON_PERCENT}%).`,
+    };
+  }
+  return { safe: true, reason: null };
+}
+
 export interface CouponPricingRule {
   code: string;
   discountType: "percentage" | "fixed";
@@ -101,8 +203,11 @@ export function calculateOrderPricingPaise(params: {
     if (!resolvedRule) {
       couponRejectionReason = `Coupon code "${normalizedCode}" is invalid or expired.`;
     } else {
+      const ruleCheck = validateCouponRuleSafety(resolvedRule);
       const minOrderPaise = toPaise(resolvedRule.minOrderValue ?? 0);
-      if (minOrderPaise > 0 && subtotalPaise < minOrderPaise) {
+      if (!ruleCheck.safe) {
+        couponRejectionReason = ruleCheck.reason || `Coupon "${resolvedRule.code}" is unavailable.`;
+      } else if (minOrderPaise > 0 && subtotalPaise < minOrderPaise) {
         couponRejectionReason = `Minimum order of ${formatINR(fromPaise(minOrderPaise))} required for ${resolvedRule.code}.`;
       } else {
         const computedPaise =
@@ -158,22 +263,39 @@ export function calculateOrderPricingPaise(params: {
 }
 
 export function formatINR(n: number) {
+  const safe = Number(n);
+  if (!Number.isFinite(safe) || safe < 0) {
+    return "₹—";
+  }
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
     maximumFractionDigits: 0,
-  }).format(n);
+  }).format(safe);
 }
 
 export function discountPercent(price: number, mrp: number) {
-  if (!mrp || mrp <= price) return 0;
-  return Math.round(((mrp - price) / mrp) * 100);
+  const cleanPrice = Number(price);
+  const cleanMrp = Number(mrp);
+  if (
+    !Number.isFinite(cleanPrice) ||
+    !Number.isFinite(cleanMrp) ||
+    cleanPrice <= 0 ||
+    cleanMrp <= cleanPrice
+  ) {
+    return 0;
+  }
+  return Math.min(99, Math.round(((cleanMrp - cleanPrice) / cleanMrp) * 100));
 }
 
 export function computeTotals(subtotal: number, couponCode?: string | null) {
+  const safeSubtotal = Number.isFinite(subtotal) && subtotal > 0 ? subtotal : 0;
   const coupon = couponCode ? COUPONS[couponCode.toUpperCase()] : undefined;
-  const discount = coupon ? Math.round((subtotal * coupon.percent) / 100) : 0;
-  const afterDiscount = subtotal - discount;
-  const shipping = subtotal === 0 || afterDiscount >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_FEE;
-  return { subtotal, discount, shipping, total: afterDiscount + shipping };
+  const eligible =
+    coupon && (!coupon.minOrderValue || safeSubtotal >= coupon.minOrderValue) ? coupon : undefined;
+  const discount = eligible ? Math.round((safeSubtotal * eligible.percent) / 100) : 0;
+  const afterDiscount = Math.max(0, safeSubtotal - discount);
+  const shipping =
+    safeSubtotal === 0 || afterDiscount >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_FEE;
+  return { subtotal: safeSubtotal, discount, shipping, total: afterDiscount + shipping };
 }
