@@ -1,6 +1,16 @@
 import { Suspense, lazy, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ChevronDown, Lock, Menu, RefreshCw, Search, ShoppingBag, Truck, User } from "lucide-react";
+import {
+  ChevronDown,
+  Heart,
+  Lock,
+  Menu,
+  RefreshCw,
+  Search,
+  ShoppingBag,
+  Truck,
+  User,
+} from "lucide-react";
 import { Logo } from "./Logo";
 import { useStore } from "@/lib/store";
 import { COLLECTIONS } from "@/lib/products";
@@ -30,7 +40,7 @@ export function AnnouncementBar() {
 }
 
 export function Header() {
-  const { count } = useStore();
+  const { count, wishlist } = useStore();
   const [menuOpen, setMenuOpen] = useState(false);
   const [mountMenu, setMountMenu] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
@@ -162,8 +172,21 @@ export function Header() {
             </Suspense>
           )}
 
-          <Link to="/account" aria-label="Account" className="hidden sm:block p-1">
+          <Link to="/account" aria-label="Account" className="hidden lg:block p-1">
             <User className="h-5 w-5" />
+          </Link>
+
+          <Link
+            to="/wishlist"
+            aria-label={wishlist.length > 0 ? `Wishlist ${wishlist.length}` : "Wishlist"}
+            className="relative hidden lg:block p-1"
+          >
+            <Heart className="h-5 w-5" />
+            {wishlist.length > 0 && (
+              <span className="pointer-events-none absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-electric px-1 text-[10px] font-bold text-white">
+                {wishlist.length}
+              </span>
+            )}
           </Link>
 
           <button

@@ -90,6 +90,7 @@ test.describe("Mobile Responsiveness, Live PIN Serviceability & Bag Variant Upda
       "/shop",
       "/product/signature-oversized-tee",
       "/cart",
+      "/wishlist",
       "/login",
       "/complete-profile",
       "/admin/login",
@@ -297,17 +298,18 @@ test.describe("Authenticated Account Redesign & Account-Only Footer Rule", () =>
       await page.goto("/shop");
       await page.waitForLoadState("networkidle");
       await expect(page.locator("footer")).toHaveCount(0);
+      await expect(page.locator('a[href="/wishlist"]:visible')).toHaveCount(1);
 
       await page.goto("/account");
       await page.waitForLoadState("networkidle");
       await expect(page.getByText("Aarav Mehta")).toBeVisible({ timeout: 15_000 });
       await expect(page.getByRole("heading", { name: /^My Profile$/i })).toBeVisible();
       await expect(page.getByRole("button", { name: /My Orders/i })).toHaveCount(1);
-      await expect(page.getByRole("button", { name: /Wishlist/i })).toHaveCount(1);
       await expect(page.getByRole("button", { name: /Personal Details/i })).toHaveCount(1);
       await expect(page.getByRole("button", { name: /Saved Addresses/i })).toHaveCount(1);
-      await expect(page.getByRole("button", { name: /Rewards & Coupons/i })).toHaveCount(1);
       await expect(page.getByRole("button", { name: /Sign Out/i })).toHaveCount(1);
+      await expect(page.getByRole("button", { name: /Wishlist/i })).toHaveCount(0);
+      await expect(page.getByText(/Rewards & Coupons|\bCoupons\b/i)).toHaveCount(0);
       await expect(page.getByText(/Private Client Dashboard/i)).toHaveCount(0);
       await expect(page.getByText(/Saved Bag/i)).toHaveCount(0);
       await expect(page.getByText(/Total Orders/i)).toHaveCount(0);
@@ -320,6 +322,40 @@ test.describe("Authenticated Account Redesign & Account-Only Footer Rule", () =>
       }));
       expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth + 1);
     }
+
+    // Authenticated dedicated Wishlist workflow: save -> access via dedicated nav -> Add to Cart -> persist on reload -> remove
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/shop");
+    await page.waitForLoadState("networkidle");
+    await page.getByRole("button", { name: "Add to wishlist" }).first().click();
+
+    await page.locator('a[href="/wishlist"]:visible').click();
+    await page.waitForURL(/\/wishlist/, { timeout: 15_000 });
+    await page.waitForLoadState("networkidle");
+
+    const wishCard = page.locator('[data-testid^="wishlist-card-"]').first();
+    await expect(wishCard).toBeVisible({ timeout: 15_000 });
+    await expect(wishCard.locator("img")).toBeVisible();
+    await expect(wishCard.locator('a[href^="/product/"]').first()).toBeVisible();
+    await expect(wishCard.getByText(/Colour:/)).toBeVisible();
+    await wishCard.getByRole("button", { name: /Add to Cart/i }).click();
+    await expect(wishCard.getByRole("button", { name: /^Added$/i })).toBeVisible();
+    await page.waitForLoadState("networkidle");
+
+    await page.reload();
+    await page.waitForLoadState("networkidle");
+    await expect(page.locator('[data-testid^="wishlist-card-"]').first()).toBeVisible({
+      timeout: 15_000,
+    });
+
+    await page
+      .locator('[data-testid^="wishlist-card-"]')
+      .first()
+      .getByRole("button", { name: /from wishlist$/i })
+      .click();
+    await expect(page.getByRole("heading", { name: /Your wishlist is empty/i })).toBeVisible({
+      timeout: 15_000,
+    });
 
     expect(pageErrors).toEqual([]);
   });

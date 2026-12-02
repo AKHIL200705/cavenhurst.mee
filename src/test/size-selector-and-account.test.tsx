@@ -5,13 +5,44 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProductSizeSelector } from "@/components/site/ProductSizeSelector";
 import { CustomerDashboardOverview } from "@/components/account/CustomerDashboardOverview";
 import { PRODUCTS, type Product } from "@/lib/products";
+import { WishlistProductCard } from "@/routes/wishlist";
+
+const mockAddToCart = vi.fn(() => true);
+const mockToggleWish = vi.fn();
 
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ to, children, className }: { to: string; children: ReactNode; className?: string }) => (
-    <a href={to} className={className}>
+  createFileRoute: () => (opts: Record<string, unknown>) => ({
+    ...opts,
+    useLoaderData: () => ({ products: [], error: false }),
+  }),
+  Link: ({
+    to,
+    params,
+    children,
+    className,
+  }: {
+    to: string;
+    params?: { slug?: string };
+    children: ReactNode;
+    className?: string;
+  }) => (
+    <a href={params?.slug ? to.replace("$slug", params.slug) : to} className={className}>
       {children}
     </a>
   ),
+  useRouter: () => ({ invalidate: vi.fn() }),
+}));
+
+vi.mock("@/lib/store", () => ({
+  useStore: () => ({
+    wishlist: [PRODUCTS[0]!.slug],
+    add: mockAddToCart,
+    toggleWish: mockToggleWish,
+  }),
+}));
+
+vi.mock("@/server/catalog", () => ({
+  getStoreCatalogServerFn: vi.fn(async () => PRODUCTS),
 }));
 
 afterEach(() => {
@@ -136,7 +167,7 @@ describe("ProductSizeSelector redesign", () => {
 });
 
 describe("CustomerDashboardOverview consolidated mobile-first Account UI", () => {
-  it("renders exactly one instance of each Account destination and removes duplicate dashboard clutter", () => {
+  it("renders strictly the 5 Account items without Wishlist, Coupons, or duplicate dashboard clutter", () => {
     const onNavigate = vi.fn();
     const onSignOut = vi.fn();
     render(
@@ -146,9 +177,7 @@ describe("CustomerDashboardOverview consolidated mobile-first Account UI", () =>
         customerPhone="9876543210"
         sizePreference="L"
         ordersCount={4}
-        wishlistCount={3}
         addressesCount={1}
-        couponsCount={2}
         onNavigateSection={onNavigate}
         onSignOut={onSignOut}
       />,
@@ -157,26 +186,96 @@ describe("CustomerDashboardOverview consolidated mobile-first Account UI", () =>
     expect(screen.getByRole("heading", { name: /^My Profile$/i })).toBeInTheDocument();
     expect(screen.getByText("Akhil Kumar")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /My Orders/i })).toHaveLength(1);
-    expect(screen.getAllByRole("button", { name: /Wishlist/i })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: /Personal Details/i })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: /Saved Addresses/i })).toHaveLength(1);
-    expect(screen.getAllByRole("button", { name: /Rewards & Coupons/i })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: /Sign Out/i })).toHaveLength(1);
 
-    // Ensure duplicate dashboard / fake financial / admin elements do not exist
+    // Ensure Wishlist, Coupons, and duplicate dashboard / fake financial / admin elements do not exist in Account
+    expect(screen.queryByRole("button", { name: /Wishlist/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Coupons|Rewards/i })).toBeNull();
     expect(
       screen.queryByText(
-        /Private Client Dashboard|Atelier Account|Total Orders|Active Orders|Total Spent|Recent Orders|Saved Bag|Admin Console|Credit Card|Pay Later|Personal Loan|Gift Cards|MynCash/i,
+        /Wishlist|Rewards & Coupons|Private Client Dashboard|Atelier Account|Total Orders|Active Orders|Total Spent|Recent Orders|Saved Bag|Admin Console|Credit Card|Pay Later|Personal Loan|Gift Cards|MynCash/i,
       ),
     ).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Personal Details/i }));
     expect(onNavigate).toHaveBeenCalledWith("profile");
 
-    fireEvent.click(screen.getByRole("button", { name: /Rewards & Coupons/i }));
-    expect(onNavigate).toHaveBeenCalledWith("coupons");
+    fireEvent.click(screen.getByRole("button", { name: /My Orders/i }));
+    expect(onNavigate).toHaveBeenCalledWith("orders");
 
     fireEvent.click(screen.getByRole("button", { name: /Sign Out/i }));
     expect(onSignOut).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("WishlistProductCard standalone Wishlist functionality", () => {
+  it("shows image, link, price, available colours & sizes, and supports Add to Cart and Remove", () => {
+    mockAddToCart.mockClear();
+    mockToggleWish.mockClear();
+
+    const productWithColors: Product = {
+      ...PRODUCTS[0]!,
+      name: "Heritage Heavyweight Tee",
+      slug: "heritage-heavyweight-tee",
+      price: 1799,
+      mrp: 2499,
+      colors: [
+        { name: "Obsidian", hex: "#141414" },
+        { name: "Ecru", hex: "#f4efe6" },
+      ],
+      colorImages: {
+        Obsidian: "/img/obsidian.jpg",
+        Ecru: "/img/ecru.jpg",
+      },
+      sizes: ["S", "M", "L", "XL"],
+      stock: { S: 0, M: 3, L: 2, XL: 1 },
+      colorStock: {
+        Obsidian: { S: 0, M: 3, L: 2, XL: 1 },
+        Ecru: { S: 0, M: 2, L: 4, XL: 1 },
+      },
+    };
+
+    render(<WishlistProductCard p={productWithColors} />);
+
+    const productLinks = screen.getAllByRole("link", { name: /Heritage Heavyweight Tee/i });
+    expect(productLinks).toHaveLength(2);
+    for (const link of productLinks) {
+      expect(link).toHaveAttribute("href", "/product/heritage-heavyweight-tee");
+    }
+    expect(
+      screen.getByRole("img", { name: /Heritage Heavyweight Tee in Obsidian/i }),
+    ).toHaveAttribute("src", "/img/obsidian.jpg");
+    expect(screen.getByText(/₹1,799/)).toBeInTheDocument();
+
+    // Out-of-stock variant is disabled cleanly
+    expect(
+      screen.getByRole("button", { name: /Heritage Heavyweight Tee size S out of stock/i }),
+    ).toBeDisabled();
+
+    // Switching colour updates preview image and chooses available size
+    fireEvent.click(screen.getByRole("button", { name: /Heritage Heavyweight Tee colour Ecru/i }));
+    expect(screen.getByRole("img", { name: /Heritage Heavyweight Tee in Ecru/i })).toHaveAttribute(
+      "src",
+      "/img/ecru.jpg",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Heritage Heavyweight Tee size L$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Add to Cart/i }));
+    expect(mockAddToCart).toHaveBeenCalledWith(
+      expect.objectContaining({
+        slug: "heritage-heavyweight-tee",
+        color: "Ecru",
+        size: "L",
+        qty: 1,
+        maxStock: 4,
+      }),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Remove Heritage Heavyweight Tee from wishlist/i }),
+    );
+    expect(mockToggleWish).toHaveBeenCalledWith("heritage-heavyweight-tee");
   });
 });

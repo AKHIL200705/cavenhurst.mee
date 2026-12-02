@@ -206,13 +206,13 @@ export function ProductSizeSelector({
         </Dialog>
       </div>
 
-      {/* Rounded Rectangular Size Buttons */}
+      {/* Rounded Squircle Size Buttons */}
       <div
         role="group"
         aria-label="Available sizes"
         className={cn(
-          "mt-3 grid gap-2.5",
-          sizes.length <= 4 ? "grid-cols-4" : "grid-cols-4 sm:grid-cols-5",
+          "flex flex-wrap items-center",
+          compact ? "mt-2.5 gap-2" : "mt-3.5 gap-2.5 sm:gap-3",
         )}
       >
         {sizes.map((s) => {
@@ -230,12 +230,12 @@ export function ProductSizeSelector({
               title={out ? `Size ${s} is out of stock` : `Select size ${s}`}
               onClick={() => onSelectSize(s)}
               className={cn(
-                "store-motion relative flex flex-col items-center justify-center border font-ui transition-all select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric",
+                "store-motion relative flex shrink-0 flex-col items-center justify-center border font-ui transition-all select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-electric",
                 compact
-                  ? "min-h-[2.6rem] rounded-xl px-2 py-1.5 text-xs font-bold"
-                  : "min-h-[3.25rem] sm:min-h-[3.5rem] rounded-2xl px-2.5 py-2 text-sm font-bold",
+                  ? "h-[44px] w-[48px] rounded-[14px] px-1.5 text-xs font-bold"
+                  : "h-[56px] w-[62px] sm:h-[60px] sm:w-[66px] rounded-[18px] sm:rounded-[20px] px-2 text-sm sm:text-[15px] font-bold",
                 isSelected
-                  ? "border-2 border-electric bg-paper text-paper-foreground ring-2 ring-electric/45 shadow-sm scale-[1.02] cursor-pointer"
+                  ? "border-2 border-electric bg-paper text-paper-foreground ring-[3px] ring-electric/45 shadow-sm scale-[1.02] cursor-pointer"
                   : out
                     ? "cursor-not-allowed border-border/50 bg-background/30 text-muted-foreground/45 opacity-60 line-through"
                     : "cursor-pointer border-border bg-card/85 text-foreground hover:border-silver hover:bg-secondary/70 active:scale-[0.98]",

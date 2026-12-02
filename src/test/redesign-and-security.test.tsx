@@ -230,7 +230,7 @@ describe("Luxury customer order UI, invoice, and Out for Delivery filter", () =>
     expect(onInspect).toHaveBeenCalledTimes(1);
   });
 
-  it("renders clean single-instance Account navigation menu without dashboard statistics or sidebars", () => {
+  it("renders strictly the 5 Account options without Wishlist, Coupons, or dashboard statistics", () => {
     const onSelectSection = vi.fn();
     const onSignOut = vi.fn();
 
@@ -239,9 +239,7 @@ describe("Luxury customer order UI, invoice, and Out for Delivery filter", () =>
         customerName="Rhea Kapoor"
         customerEmail="rhea@example.com"
         ordersCount={2}
-        wishlistCount={3}
         addressesCount={2}
-        couponsCount={1}
         onNavigateSection={onSelectSection}
         onSignOut={onSignOut}
       />,
@@ -250,13 +248,14 @@ describe("Luxury customer order UI, invoice, and Out for Delivery filter", () =>
     expect(screen.getByText("Rhea Kapoor")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /^My Profile$/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /My Orders/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Wishlist/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Personal Details/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Saved Addresses/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Rewards & Coupons/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Sign Out/i })).toBeInTheDocument();
 
-    // Ensure removed Private Client Dashboard elements do not render
+    // Ensure Wishlist, Coupons, and removed Private Client Dashboard elements do not render in Account
+    expect(screen.queryByRole("button", { name: /Wishlist/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Coupons|Rewards/i })).toBeNull();
+    expect(screen.queryByText(/Wishlist|Rewards & Coupons/i)).toBeNull();
     expect(screen.queryByText(/Private Client Dashboard/i)).toBeNull();
     expect(screen.queryByText(/Total Orders/i)).toBeNull();
     expect(screen.queryByText(/Saved Bag/i)).toBeNull();

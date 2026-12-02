@@ -97,10 +97,12 @@ describe("Navigation consolidation & Account-only Footer visibility", () => {
     expect(screen.getByRole("heading", { name: /^support$/i })).toBeInTheDocument();
   });
 
-  it("consolidates Account & Bag links cleanly in Header, MobileNavSheet, and BottomNav without duplicate Wishlist/Orders links", () => {
+  it("renders a single dedicated Wishlist nav link in Header & BottomNav and removes duplicates from MobileNavSheet and Account", () => {
     render(<Header />);
     expect(screen.getByRole("link", { name: /^account$/i })).toHaveAttribute("href", "/account");
-    expect(screen.queryByRole("link", { name: /wishlist/i })).toBeNull();
+    const headerWishlistLinks = screen.getAllByRole("link", { name: /wishlist/i });
+    expect(headerWishlistLinks).toHaveLength(1);
+    expect(headerWishlistLinks[0]).toHaveAttribute("href", "/wishlist");
     expect(screen.queryByRole("link", { name: /my orders/i })).toBeNull();
     cleanup();
 
@@ -116,7 +118,9 @@ describe("Navigation consolidation & Account-only Footer visibility", () => {
 
     render(<BottomNav />);
     expect(screen.getByRole("link", { name: /^account$/i })).toHaveAttribute("href", "/account");
-    expect(screen.queryByRole("link", { name: /wishlist/i })).toBeNull();
+    const bottomNavWishlistLinks = screen.getAllByRole("link", { name: /wishlist/i });
+    expect(bottomNavWishlistLinks).toHaveLength(1);
+    expect(bottomNavWishlistLinks[0]).toHaveAttribute("href", "/wishlist");
   });
 
   it("excludes /track-order from public XML sitemap", async () => {

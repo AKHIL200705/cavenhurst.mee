@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { Home, Layers, LayoutGrid, User } from "lucide-react";
+import { Heart, Home, Layers, LayoutGrid, User } from "lucide-react";
 import { useState } from "react";
 import { Logo } from "./Logo";
 import { useAuth } from "@/lib/auth";
@@ -173,19 +173,19 @@ export function BottomNav() {
       Icon: Layers,
       isActive: pathname.startsWith("/collections/"),
     },
+    { to: "/wishlist", label: "Wishlist", Icon: Heart, isActive: pathname === "/wishlist" },
     {
       to: "/account",
       label: "Account",
       Icon: User,
-      isActive:
-        pathname === "/account" || pathname.startsWith("/account/") || pathname === "/wishlist",
+      isActive: pathname === "/account" || pathname.startsWith("/account/"),
     },
   ] as const;
 
   return (
     <nav
       aria-label="Mobile navigation"
-      className="glass-navigation navigation-motion fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-border pb-[env(safe-area-inset-bottom)] lg:hidden font-sans"
+      className="glass-navigation navigation-motion fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border pb-[env(safe-area-inset-bottom)] lg:hidden font-sans"
     >
       {items.map(({ to, label, Icon, isActive }) => (
         <Link
