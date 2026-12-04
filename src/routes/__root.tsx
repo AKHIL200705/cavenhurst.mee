@@ -144,6 +144,16 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       .replace(/^["']|["']$/g, "")
       .trim();
 
+    const bingVerification = (
+      (import.meta.env["VITE_BING_SITE_VERIFICATION"] as string | undefined) ||
+      (typeof process !== "undefined"
+        ? process.env["BING_SITE_VERIFICATION"] || process.env["VITE_BING_SITE_VERIFICATION"]
+        : undefined) ||
+      ""
+    )
+      .replace(/^["']|["']$/g, "")
+      .trim();
+
     return {
       meta: [
         { charSet: "utf-8" },
@@ -152,6 +162,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         ...(gscVerification
           ? [{ name: "google-site-verification", content: gscVerification }]
           : []),
+        ...(bingVerification ? [{ name: "msvalidate.01", content: bingVerification }] : []),
         { title: "CAVENHUSRT — Men's T-Shirts Brand Crafted in India" },
         { name: "description", content: DEFAULT_SITE_DESCRIPTION },
         { name: "robots", content: "index, follow, max-image-preview:large" },
@@ -169,6 +180,12 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         { rel: "icon", href: "/favicon.png", type: "image/png" },
         { rel: "apple-touch-icon", href: "/favicon.png" },
         { rel: "manifest", href: "/site.webmanifest" },
+        {
+          rel: "alternate",
+          type: "text/plain",
+          title: "CAVENHUSRT Catalog & Brand Summary",
+          href: absoluteUrl("/llms.txt"),
+        },
       ],
       scripts: [
         {

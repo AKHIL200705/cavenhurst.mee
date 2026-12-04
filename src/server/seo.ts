@@ -1,5 +1,5 @@
 import { COLLECTIONS, PRODUCTS, validateApprovedProductCategory } from "@/lib/products";
-import { absoluteUrl, getSiteUrl } from "@/lib/seo";
+import { absoluteUrl, DEFAULT_SITE_DESCRIPTION, getSiteUrl, SITE_NAME } from "@/lib/seo";
 import { getDb } from "@/server/db";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
@@ -8,6 +8,15 @@ interface SitemapEntry {
   lastmod?: string | undefined;
   changefreq: "daily" | "weekly" | "monthly";
   priority: string;
+}
+
+interface SeoProductEntry {
+  slug: string;
+  name: string;
+  price?: number | string | null | undefined;
+  fabric?: string | null | undefined;
+  fit?: string | null | undefined;
+  updated_at?: string | null | undefined;
 }
 
 function escapeXml(value: string): string {
@@ -20,11 +29,10 @@ function escapeXml(value: string): string {
 }
 
 let _cachedSitemap: { xml: string; origin: string; timestamp: number } | null = null;
+let _cachedLlmsTxt: { text: string; origin: string; timestamp: number } | null = null;
 
-async function fetchPublishedProductSlugs(): Promise<
-  Array<{ slug: string; updated_at?: string | null | undefined }>
-> {
-  const fetchWithTimeout = async () => {
+async function fetchPublishedProductsForSeo(): Promise<SeoProductEntry[]> {
+  const fetchWithTimeout = async (): Promise<SeoProductEntry[] | null> => {
     const sql = getDb();
     if (sql) {
       try {
@@ -34,10 +42,13 @@ async function fetchPublishedProductSlugs(): Promise<
             name: string;
             category_slug: string | null;
             description: string | null;
+            price?: number | string | null;
+            fabric?: string | null;
+            fit?: string | null;
             updated_at?: string | null;
           }[]
         >`
-          SELECT slug, name, category_slug, description, updated_at
+          SELECT slug, name, category_slug, description, price, fabric, fit, updated_at
           FROM public.products
           WHERE is_published = true
           ORDER BY rank ASC
@@ -55,7 +66,7 @@ async function fetchPublishedProductSlugs(): Promise<
     try {
       const { data, error } = await supabaseAdmin
         .from("products")
-        .select("slug, name, category_slug, description, updated_at")
+        .select("slug, name, category_slug, description, price, fabric, fit, updated_at")
         .eq("is_published", true)
         .order("rank", { ascending: true });
       if (!error && data && data.length > 0) {
@@ -79,7 +90,14 @@ async function fetchPublishedProductSlugs(): Promise<
     // Ignore timeout race failures
   }
 
-  return PRODUCTS.map((p) => ({ slug: p.slug, updated_at: null }));
+  return PRODUCTS.map((p) => ({
+    slug: p.slug,
+    name: p.name,
+    price: p.price,
+    fabric: p.fabric,
+    fit: p.fit,
+    updated_at: null,
+  }));
 }
 
 export async function generateSitemapXml(originOverride?: string): Promise<string> {
@@ -94,7 +112,7 @@ export async function generateSitemapXml(originOverride?: string): Promise<strin
   }
 
   const today = new Date().toISOString().slice(0, 10);
-  const products = await fetchPublishedProductSlugs();
+  const products = await fetchPublishedProductsForSeo();
 
   const entries: SitemapEntry[] = [
     { loc: absoluteUrl("/", siteUrl), lastmod: today, changefreq: "daily", priority: "1.0" },
@@ -150,25 +168,110 @@ export async function generateSitemapXml(originOverride?: string): Promise<strin
   return xml;
 }
 
+const DISALLOWED_CRAWL_PATHS = [
+  "/admin",
+  "/admin/",
+  "/api/",
+  "/account",
+  "/cart",
+  "/checkout",
+  "/complete-profile",
+  "/login",
+  "/search",
+  "/track-order",
+  "/welcome",
+  "/wishlist",
+];
+
+const SEARCH_AND_AI_USER_AGENTS = [
+  "*",
+  "Googlebot",
+  "Googlebot-Image",
+  "Google-Extended",
+  "Bingbot",
+  "OAI-SearchBot",
+  "GPTBot",
+  "ChatGPT-User",
+  "PerplexityBot",
+  "ClaudeBot",
+  "Applebot",
+];
+
+/**
+ * Generates robots.txt allowing search and AI discovery crawlers across public pages while shielding private flows.
+ */
 export function generateRobotsTxt(originOverride?: string): string {
   const siteUrl = getSiteUrl(originOverride);
-  return [
-    "User-agent: *",
-    "Allow: /",
-    "Disallow: /admin",
-    "Disallow: /admin/",
-    "Disallow: /api/",
-    "Disallow: /account",
-    "Disallow: /cart",
-    "Disallow: /checkout",
-    "Disallow: /complete-profile",
-    "Disallow: /login",
-    "Disallow: /search",
-    "Disallow: /track-order",
-    "Disallow: /welcome",
-    "Disallow: /wishlist",
+  const rules = SEARCH_AND_AI_USER_AGENTS.map((agent) =>
+    [
+      `User-agent: ${agent}`,
+      "Allow: /",
+      ...DISALLOWED_CRAWL_PATHS.map((p) => `Disallow: ${p}`),
+    ].join("\n"),
+  ).join("\n\n");
+
+  return `${rules}\n\nSitemap: ${siteUrl}/sitemap.xml\n`;
+}
+
+/**
+ * Generates /llms.txt structured markdown metadata for AI search assistants and crawlers.
+ */
+export async function generateLlmsTxt(originOverride?: string): Promise<string> {
+  const siteUrl = getSiteUrl(originOverride);
+  const now = Date.now();
+  if (
+    _cachedLlmsTxt &&
+    _cachedLlmsTxt.origin === siteUrl &&
+    now - _cachedLlmsTxt.timestamp < 60_000
+  ) {
+    return _cachedLlmsTxt.text;
+  }
+
+  const products = await fetchPublishedProductsForSeo();
+  const collectionLines = Object.entries(COLLECTIONS).map(
+    ([slug, info]) =>
+      `- [${info.title}](${absoluteUrl(`/collections/${slug}`, siteUrl)}): ${info.tagline}`,
+  );
+  const productLines = products.map((p) => {
+    const priceLabel = Number(p.price) > 0 ? ` — ₹${Number(p.price)} INR` : "";
+    const metaLabel = [p.fit, p.fabric].filter(Boolean).join(", ");
+    return `- [${p.name}](${absoluteUrl(`/product/${encodeURIComponent(p.slug)}`, siteUrl)})${priceLabel}${metaLabel ? ` (${metaLabel})` : ""}`;
+  });
+
+  const text = [
+    `# ${SITE_NAME}`,
     "",
-    `Sitemap: ${siteUrl}/sitemap.xml`,
+    `> ${DEFAULT_SITE_DESCRIPTION}`,
+    "",
+    `- **Official Brand Name:** ${SITE_NAME} (alternate search spelling: CAVENHURST)`,
+    `- **Official Website:** ${siteUrl}`,
+    "- **Category:** Indian Men's T-Shirts Brand (Men's Wear Only — 200, 210 & 240 GSM Combed Cotton)",
+    "- **Market & Currency:** India only (INR ₹)",
+    "- **Shipping & Returns:** Free ₹0 standard shipping across India (3–7 business days); Prepaid (UPI/Card) and COD available; 7-day returns & exchanges.",
+    "- **Customer Support:** support@cavenhusrt.in",
+    "",
+    "## Storefront Pages",
+    "",
+    `- [Home](${absoluteUrl("/", siteUrl)})`,
+    `- [Shop All Men's T-Shirts](${absoluteUrl("/shop", siteUrl)})`,
+    `- [New Arrivals](${absoluteUrl("/new-arrivals", siteUrl)})`,
+    `- [Sale](${absoluteUrl("/sale", siteUrl)})`,
+    `- [Men's T-Shirts](${absoluteUrl("/mens", siteUrl)})`,
+    `- [About ${SITE_NAME}](${absoluteUrl("/about", siteUrl)})`,
+    `- [Shipping & Returns](${absoluteUrl("/shipping-returns", siteUrl)})`,
+    `- [FAQs](${absoluteUrl("/faqs", siteUrl)})`,
+    `- [Contact Us](${absoluteUrl("/contact", siteUrl)})`,
+    "",
+    "## Collections",
+    "",
+    ...collectionLines,
+    "",
+    "## Current Men's T-Shirt Catalog",
+    "",
+    ...productLines,
     "",
   ].join("\n");
+
+  _cachedLlmsTxt = { text, origin: siteUrl, timestamp: now };
+  return text;
 }

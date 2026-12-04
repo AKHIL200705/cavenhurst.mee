@@ -9,7 +9,7 @@ import {
   productJsonLd,
   websiteJsonLd,
 } from "@/lib/seo";
-import { generateRobotsTxt } from "@/server/seo";
+import { generateLlmsTxt, generateRobotsTxt } from "@/server/seo";
 
 describe("SEO utilities and Schema.org structured data", () => {
   it("builds canonical link, OpenGraph image, and robots directives for indexable pages", () => {
@@ -103,11 +103,23 @@ describe("SEO utilities and Schema.org structured data", () => {
     expect(faqSchema["@type"]).toBe("FAQPage");
   });
 
-  it("generates robots.txt disallowing private/admin routes and linking sitemap.xml", () => {
+  it("generates robots.txt disallowing private/admin routes, allowing AI search crawlers, and linking sitemap.xml", () => {
     const robots = generateRobotsTxt("https://cavenhusrt.in");
     expect(robots).toContain("Disallow: /admin");
     expect(robots).toContain("Disallow: /checkout");
     expect(robots).toContain("Disallow: /api/");
+    expect(robots).toContain("User-agent: OAI-SearchBot");
+    expect(robots).toContain("User-agent: GPTBot");
+    expect(robots).toContain("User-agent: Bingbot");
     expect(robots).toContain("Sitemap: https://cavenhusrt.in/sitemap.xml");
+  });
+
+  it("generates llms.txt markdown with CAVENHUSRT identity, alternateName bridge, and active men's T-shirt catalog", async () => {
+    const llms = await generateLlmsTxt("https://cavenhusrt.in");
+    expect(llms).toContain("# CAVENHUSRT");
+    expect(llms).toContain("https://cavenhusrt.in");
+    expect(llms).toContain("alternate search spelling: CAVENHURST");
+    expect(llms).toContain("Signature Oversized Tee");
+    expect(llms).not.toMatch(/hoodie/i);
   });
 });

@@ -82,10 +82,10 @@ export const verifyGoogleAuthServerFn = createServerFn({ method: "POST" })
               raw_user_meta_data = (
                 CASE WHEN pg_catalog.jsonb_typeof(raw_user_meta_data) = 'object' THEN raw_user_meta_data ELSE '{}'::jsonb END
               ) || ${sql.json({
-                sub: googleUser.sub,
-                full_name: googleUser.name || "Customer",
-                avatar_url: googleUser.picture,
-              })}
+            sub: googleUser.sub,
+            full_name: googleUser.name || "Customer",
+            avatar_url: googleUser.picture,
+          })}
             WHERE id = ${authUserId}
           `;
         } else {

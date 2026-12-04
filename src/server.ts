@@ -26,7 +26,7 @@ import {
   setSessionHintCookie,
 } from "./server/auth-helpers";
 import { toCustomerErrorMessage } from "./lib/safe-error";
-import { generateRobotsTxt, generateSitemapXml } from "./server/seo";
+import { generateLlmsTxt, generateRobotsTxt, generateSitemapXml } from "./server/seo";
 
 // h3 swallows in-handler throws into a normal 500 Response with body
 // {"unhandled":true,"message":"HTTPError"} — try/catch alone never fires for those.
@@ -311,6 +311,28 @@ async function handleSeoRoute(request: Request, url: URL): Promise<Response | nu
   if (pathname === "/robots.txt") {
     const txt = generateRobotsTxt(origin);
     return new Response(request.method === "HEAD" ? null : txt, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "public, max-age=3600, s-maxage=3600",
+      },
+    });
+  }
+
+  if (pathname === "/llms.txt") {
+    const md = await generateLlmsTxt(origin);
+    return new Response(request.method === "HEAD" ? null : md, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Cache-Control": "public, max-age=3600, s-maxage=3600",
+      },
+    });
+  }
+
+  const indexNowKey = (process.env["INDEXNOW_KEY"] || "").replace(/^["']|["']$/g, "").trim();
+  if (/^[A-Za-z0-9-]{8,128}$/.test(indexNowKey) && pathname === `/${indexNowKey}.txt`) {
+    return new Response(request.method === "HEAD" ? null : indexNowKey, {
       status: 200,
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
