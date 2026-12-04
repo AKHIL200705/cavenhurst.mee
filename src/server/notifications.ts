@@ -274,7 +274,7 @@ export async function notifyOrderShippingMilestone(
             headers: {
               "Content-Type": "application/json",
               Origin: "https://cavenhusrt.in",
-              "User-Agent": "CAVENHURST-Server/1.0",
+              "User-Agent": "CAVENHUSRT-Server/1.0",
             },
             body: JSON.stringify({
               service_id: serviceId,
@@ -286,8 +286,8 @@ export async function notifyOrderShippingMilestone(
                 email: customerEmail,
                 to_name: customerName,
                 name: customerName,
-                company_name: "CAVENHURST",
-                brand: "CAVENHURST",
+                company_name: "CAVENHUSRT",
+                brand: "CAVENHUSRT",
                 order_number: orderNumber,
                 awb_number: input.awbCode || "",
                 courier_name: input.courierName || "",
@@ -382,7 +382,7 @@ export function buildCustomerTrackingNotificationCopy(params: {
     case "order_confirmed":
       return {
         title: `Order ${params.orderNumber} Confirmed`,
-        message: `Thank you for ordering from CAVENHURST. Your order ${params.orderNumber} is confirmed and being prepared.`,
+        message: `Thank you for ordering from CAVENHUSRT. Your order ${params.orderNumber} is confirmed and being prepared.`,
       };
     case "shipment_created":
       return {
@@ -402,7 +402,7 @@ export function buildCustomerTrackingNotificationCopy(params: {
     case "in_transit":
       return {
         title: `In Transit — ${params.orderNumber}`,
-        message: `Your CAVENHURST package is in transit${locSuffix}${awbSuffix}.`,
+        message: `Your CAVENHUSRT package is in transit${locSuffix}${awbSuffix}.`,
       };
     case "reached_destination_hub":
       return {
@@ -427,7 +427,7 @@ export function buildCustomerTrackingNotificationCopy(params: {
     case "delivered":
       return {
         title: `Delivered — ${params.orderNumber}`,
-        message: `Your order ${params.orderNumber} has been delivered${locSuffix}. Thank you for choosing CAVENHURST.`,
+        message: `Your order ${params.orderNumber} has been delivered${locSuffix}. Thank you for choosing CAVENHUSRT.`,
       };
     case "pickup_failed":
       return {

@@ -3,7 +3,7 @@ export function renderErrorPage(): string {
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>CAVENHURST — Service Interrupted</title>
+    <title>CAVENHUSRT — Service Interrupted</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <style>
       body {
@@ -75,7 +75,7 @@ export function renderErrorPage(): string {
   </head>
   <body>
     <div class="card" role="alert">
-      <div class="brand">CAVENHURST</div>
+      <div class="brand">CAVENHUSRT</div>
       <h1>Unable to load this page</h1>
       <p>We are experiencing a temporary service interruption. Please refresh or return to the storefront.</p>
       <div class="actions">

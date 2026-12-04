@@ -33,7 +33,7 @@ import fabricSm from "@/assets/fabric-navy-sm.webp";
 
 export const Route = createFileRoute("/login")({
   head: () =>
-    meta("Login / Sign Up", "Sign in to CAVENHURST to shop, track orders and more.", {
+    meta("Login / Sign Up", "Sign in to CAVENHUSRT to shop, track orders and more.", {
       path: "/login",
       noIndex: true,
     }),
@@ -571,7 +571,7 @@ function Login() {
           res.user as unknown as Parameters<typeof setGoogleSession>[0],
           res.sessionToken,
         );
-        toast.success(`Welcome to CAVENHURST, ${res.user.user_metadata?.full_name || "Customer"}!`);
+        toast.success(`Welcome to CAVENHUSRT, ${res.user.user_metadata?.full_name || "Customer"}!`);
         await handlePostLoginRedirect(Boolean(res.isAdmin));
       }
     } catch (err) {
@@ -833,7 +833,7 @@ function Login() {
         {/* Brand Header */}
         <div className="flex flex-1 flex-col items-center justify-center px-6 py-10 text-center font-sans">
           <WingMark className="h-16 w-auto text-foreground drop-shadow-2xl" />
-          <h1 className="mt-5 font-logo text-2xl font-bold tracking-brand">CAVENHURST</h1>
+          <h1 className="mt-5 font-logo text-2xl font-bold tracking-brand">CAVENHUSRT</h1>
           <p className="mt-2 font-heading text-xs font-bold uppercase tracking-[0.25em] text-electric">
             MEN&apos;S T-SHIRTS ONLY
           </p>
@@ -1476,7 +1476,7 @@ function Login() {
           )}
 
           <p className="mt-6 text-center text-[11px] text-muted-foreground">
-            By continuing, you agree to CAVENHURST&apos;s{" "}
+            By continuing, you agree to CAVENHUSRT&apos;s{" "}
             <Link to="/terms" className="underline hover:text-foreground">
               Terms of Service
             </Link>{" "}

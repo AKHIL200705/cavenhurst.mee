@@ -285,7 +285,7 @@ export function validateApprovedProductCategory(
     return {
       valid: false,
       reason:
-        "CAVENHURST is exclusively a Men's T-shirts brand. Women's, kids', unisex, hoodies, sweatshirts, trousers, jeans, shirts, and jackets are not permitted.",
+        "CAVENHUSRT is exclusively a Men's T-shirts brand. Women's, kids', unisex, hoodies, sweatshirts, trousers, jeans, shirts, and jackets are not permitted.",
     };
   }
   if (!APPROVED_MENS_TSHIRT_CATEGORY_SLUGS.has(cleanCat)) {
@@ -394,7 +394,7 @@ export const PRODUCTS: Product[] = [
     stock: full,
     images: [teeNavy],
     description:
-      "Our signature men's heavyweight tee with a dropped shoulder and a boxy, relaxed silhouette.",
+      "CAVENHUSRT signature men's heavyweight tee with a dropped shoulder and a boxy, relaxed silhouette.",
     fabric: "100% combed cotton, 240 GSM",
     gsm: 240,
     fit: "Oversized",
@@ -412,7 +412,7 @@ export const PRODUCTS: Product[] = [
     colors: [C.cream, C.silver, C.navy],
     stock: full,
     images: [teeCream],
-    description: "A soft, relaxed everyday men's tee designed to be worn on repeat.",
+    description: "A soft, relaxed everyday CAVENHUSRT men's tee designed to be worn on repeat.",
     fabric: "100% combed cotton, 200 GSM",
     gsm: 200,
     fit: "Relaxed",
@@ -431,7 +431,7 @@ export const PRODUCTS: Product[] = [
     stock: full,
     images: [teeGraphic],
     description:
-      "Classical sculpture artwork screen-printed on a men's heavyweight oversized base.",
+      "Classical sculpture artwork screen-printed on a CAVENHUSRT men's heavyweight oversized base.",
     fabric: "100% cotton, 240 GSM, puff-print",
     gsm: 240,
     fit: "Oversized",
@@ -450,7 +450,8 @@ export const PRODUCTS: Product[] = [
     colorImages: { "Jet Black": fanBlack, "Pure White": fanWhite },
     stock: full,
     images: [fanBlack],
-    description: "Stadium-night men's fan edition with a bold No.18 crest in heavyweight 240 GSM.",
+    description:
+      "CAVENHUSRT stadium-night men's fan edition tee with a bold No.18 crest in heavyweight 240 GSM.",
     fabric: "100% cotton, 240 GSM",
     gsm: 240,
     fit: "Oversized",
@@ -468,7 +469,7 @@ export const PRODUCTS: Product[] = [
     colors: [C.white, C.navy],
     stock: full,
     images: [teeCream],
-    description: "Clean regular-fit men's classic tee with the CAVENHURST wordmark.",
+    description: "Clean regular-fit men's classic tee with the CAVENHUSRT wordmark.",
     fabric: "100% combed cotton, 220 GSM",
     gsm: 220,
     fit: "Regular",
@@ -486,7 +487,8 @@ export const PRODUCTS: Product[] = [
     colors: [C.navy, C.silver, C.white],
     stock: full,
     images: [teeNavy],
-    description: "Sport-inspired men's panelled tee with contrast piping along the sleeves.",
+    description:
+      "CAVENHUSRT sport-inspired men's panelled tee with contrast piping along the sleeves.",
     fabric: "Cotton-poly blend, 230 GSM",
     gsm: 230,
     fit: "Oversized",
@@ -504,7 +506,7 @@ export const PRODUCTS: Product[] = [
     colors: [C.black, C.navy],
     stock: full,
     images: [teeGraphic],
-    description: "Abstract flowing-fabric print on a premium men's heavyweight tee.",
+    description: "Abstract flowing-fabric print on a CAVENHUSRT men's heavyweight tee.",
     fabric: "100% cotton, 240 GSM",
     gsm: 240,
     fit: "Oversized",
@@ -523,7 +525,7 @@ export const PRODUCTS: Product[] = [
     colorImages: { "Jet Black": fanBlack, "Pure White": fanWhite },
     stock: full,
     images: [fanWhite],
-    description: "Men's matchday crest tee for the stands and the streets.",
+    description: "CAVENHUSRT men's matchday crest tee for the stands and the streets.",
     fabric: "100% cotton, 220 GSM",
     gsm: 220,
     fit: "Relaxed",
@@ -541,7 +543,7 @@ export const PRODUCTS: Product[] = [
     colors: [C.sky, C.white],
     stock: full,
     images: [teeCream],
-    description: "Everyday men's basic tee in a soft sky tone.",
+    description: "Everyday CAVENHUSRT men's basic tee in a soft sky tone.",
     fabric: "100% combed cotton, 200 GSM",
     gsm: 200,
     fit: "Relaxed",

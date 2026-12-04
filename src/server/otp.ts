@@ -287,8 +287,8 @@ export async function sendEmailJsOtp(params: {
     to_name: displayName,
     name: displayName,
     user_name: displayName,
-    company_name: "CAVENHURST",
-    brand: "CAVENHURST",
+    company_name: "CAVENHUSRT",
+    brand: "CAVENHUSRT",
     otp: params.otp,
     otp_code: params.otp,
     code: params.otp,
@@ -296,7 +296,7 @@ export async function sendEmailJsOtp(params: {
     verification_code: params.otp,
     expiry: expiryText,
     expiry_minutes: expiryMinutes,
-    message: `Your CAVENHURST ${purposeLabel} OTP is ${params.otp}. It expires in ${expiryText}.`,
+    message: `Your CAVENHUSRT ${purposeLabel} OTP is ${params.otp}. It expires in ${expiryText}.`,
   };
 
   const payload = {
@@ -313,7 +313,7 @@ export async function sendEmailJsOtp(params: {
       headers: {
         "Content-Type": "application/json",
         Origin: "https://cavenhusrt.in",
-        "User-Agent": "CAVENHURST-Server/1.0",
+        "User-Agent": "CAVENHUSRT-Server/1.0",
       },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(12_000),

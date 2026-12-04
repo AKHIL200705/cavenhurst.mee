@@ -15,15 +15,15 @@ describe("SEO utilities and Schema.org structured data", () => {
   it("builds canonical link, OpenGraph image, and robots directives for indexable pages", () => {
     const head = buildSeoHead({
       title: "Shop All",
-      description: "Shop all CAVENHURST men's T-shirts.",
+      description: "Shop all CAVENHUSRT men's T-shirts.",
       path: "/shop",
     });
 
     expect(head.links).toEqual([{ rel: "canonical", href: "https://cavenhusrt.in/shop" }]);
     expect(head.meta).toEqual(
       expect.arrayContaining([
-        { title: "Shop All | CAVENHURST" },
-        { name: "description", content: "Shop all CAVENHURST men's T-shirts." },
+        { title: "Shop All | CAVENHUSRT" },
+        { name: "description", content: "Shop all CAVENHUSRT men's T-shirts." },
         { name: "robots", content: "index, follow, max-image-preview:large" },
         { property: "og:url", content: "https://cavenhusrt.in/shop" },
         { property: "og:image", content: "https://cavenhusrt.in/og-cover.jpg" },
@@ -85,15 +85,19 @@ describe("SEO utilities and Schema.org structured data", () => {
     expect(bcSchema["@type"]).toBe("BreadcrumbList");
 
     const orgSchema = organizationJsonLd("https://cavenhusrt.in", [
-      "https://instagram.com/cavenhurst",
+      "https://instagram.com/cavenhusrt",
       "http://insecure.example.com",
     ]);
     expect(orgSchema["@type"]).toBe("OnlineStore");
-    expect(orgSchema["name"]).toBe("CAVENHURST");
-    expect(orgSchema["sameAs"]).toEqual(["https://instagram.com/cavenhurst"]);
+    expect(orgSchema["name"]).toBe("CAVENHUSRT");
+    expect(orgSchema["alternateName"]).toBe("CAVENHURST");
+    expect(orgSchema["url"]).toBe("https://cavenhusrt.in");
+    expect(orgSchema["sameAs"]).toEqual(["https://instagram.com/cavenhusrt"]);
 
     const webSchema = websiteJsonLd("https://cavenhusrt.in");
     expect(webSchema["@type"]).toBe("WebSite");
+    expect(webSchema["name"]).toBe("CAVENHUSRT");
+    expect(webSchema["alternateName"]).toBe("CAVENHURST");
 
     const faqSchema = faqJsonLd([["How long does delivery take?", "3-7 days"]]);
     expect(faqSchema["@type"]).toBe("FAQPage");

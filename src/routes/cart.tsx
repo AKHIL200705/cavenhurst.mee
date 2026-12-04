@@ -35,7 +35,7 @@ export const Route = createFileRoute("/cart")({
     }
   },
   head: () =>
-    meta("Shopping Bag", "Review your CAVENHURST shopping bag.", {
+    meta("Shopping Bag", "Review your CAVENHUSRT shopping bag.", {
       path: "/cart",
       noIndex: true,
     }),
@@ -59,7 +59,7 @@ function Cart() {
         <EmptyState
           icon={ShoppingBag}
           title="Your bag is empty"
-          description="Explore CAVENHURST men's T-shirts and add pieces to your shopping bag."
+          description="Explore CAVENHUSRT men's T-shirts and add pieces to your shopping bag."
           action={
             <Link
               to="/shop"
@@ -149,7 +149,7 @@ function Cart() {
                   />
                 ) : (
                   <div className="h-32 w-24 rounded-lg bg-muted flex items-center justify-center text-xs text-muted-foreground">
-                    CAVENHURST
+                    CAVENHUSRT
                   </div>
                 )}
                 <div className="flex flex-1 flex-col">

@@ -28,7 +28,7 @@ export const Route = createFileRoute("/search")({
     }
   },
   head: () =>
-    meta("Search", "Search CAVENHURST men's T-shirts catalog.", {
+    meta("Search", "Search CAVENHUSRT men's T-shirts catalog.", {
       path: "/search",
       noIndex: true,
       followLinks: true,
@@ -67,7 +67,7 @@ function SearchPage() {
       </h1>
       <div className="relative mt-6">
         <label htmlFor="store-search-input" className="sr-only">
-          Search CAVENHURST men&apos;s T-shirts catalog
+          Search CAVENHUSRT men&apos;s T-shirts catalog
         </label>
         <Search
           className="absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground"

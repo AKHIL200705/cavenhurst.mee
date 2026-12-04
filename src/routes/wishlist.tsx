@@ -35,7 +35,7 @@ export const Route = createFileRoute("/wishlist")({
     }
   },
   head: () =>
-    meta("Wishlist", "Your saved CAVENHURST men's T-shirts.", {
+    meta("Wishlist", "Your saved CAVENHUSRT men's T-shirts.", {
       path: "/wishlist",
       noIndex: true,
     }),

@@ -96,7 +96,7 @@ export function sanitizeCustomerHistoryActor(changedBy?: string | null): string 
   const val = (changedBy || "").trim();
   if (!val) return null;
   if (val.includes("@") || /admin|ops|staff/i.test(val)) {
-    return "CAVENHURST Studio";
+    return "CAVENHUSRT Studio";
   }
   if (/shiprocket|webhook|courier|tracking/i.test(val)) {
     return "Courier Updates";

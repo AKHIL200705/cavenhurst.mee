@@ -141,7 +141,7 @@ test.describe("Admin Login -> Order Status & Refund Updates", () => {
     // 1. Unauthenticated access to /admin must show Restricted Access gate
     await page.goto("/admin");
     await expect(page.getByText("RESTRICTED ACCESS")).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByRole("heading", { name: /CAVENHURST Admin Portal/i })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /CAVENHUSRT Admin Portal/i })).toBeVisible();
 
     // 2. Non-admin customer token must not grant admin access
     const nonAdminToken = signE2eSessionToken({

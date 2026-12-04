@@ -5,7 +5,7 @@ export const Route = createFileRoute("/privacy")({
   head: () =>
     meta(
       "Privacy Policy",
-      "How CAVENHURST collects, uses, and protects your personal information.",
+      "How CAVENHUSRT collects, uses, and protects your personal information.",
       {
         path: "/privacy",
       },
@@ -13,13 +13,13 @@ export const Route = createFileRoute("/privacy")({
   component: () => (
     <InfoPage eyebrow="LEGAL" title="Privacy Policy">
       <p>
-        CAVENHURST collects only the personal information required to process your account, orders,
+        CAVENHUSRT collects only the personal information required to process your account, orders,
         and nationwide Indian deliveries — such as your name, email address, phone number, and
         shipping address.
       </p>
       <h2>Payments, Shipping &amp; Authentication</h2>
       <p>
-        Online card and UPI transactions are processed securely by Razorpay; CAVENHURST never stores
+        Online card and UPI transactions are processed securely by Razorpay; CAVENHUSRT never stores
         raw card numbers or UPI PINs. Order fulfillment and courier tracking are shared with
         Shiprocket strictly to deliver your parcel. Sign-in sessions and verification emails rely on
         Supabase Auth, Google OAuth, and EmailJS.

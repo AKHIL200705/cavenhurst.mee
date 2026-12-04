@@ -1,11 +1,11 @@
 import type * as React from "react";
 import { isProductPurchasable, resolveProductAsset, type Product } from "@/lib/products";
 
-export const SITE_NAME = "CAVENHURST";
+export const SITE_NAME = "CAVENHUSRT";
 export const DEFAULT_SITE_URL = "https://cavenhusrt.in";
 export const DEFAULT_OG_IMAGE_PATH = "/og-cover.jpg";
 export const DEFAULT_SITE_DESCRIPTION =
-  "Exclusively men's T-shirts crafted in India. Shop CAVENHURST men's regular-fit, oversized, heavyweight, printed, basic, and minimal cotton T-shirts in 200, 210, and 240 GSM.";
+  "CAVENHUSRT is an Indian men's clothing brand crafted exclusively in men's T-shirts. Shop 200, 210, and 240 GSM combed cotton regular-fit, oversized, heavyweight, printed, and minimal tees at cavenhusrt.in.";
 
 export type JsonLdNode = Record<string, unknown>;
 
@@ -97,7 +97,7 @@ export function buildSeoHead({
   path,
   type = "website",
   image = DEFAULT_OG_IMAGE_PATH,
-  imageAlt = "CAVENHURST men's heavyweight cotton T-shirts",
+  imageAlt = "CAVENHUSRT men's heavyweight cotton T-shirts",
   noIndex = false,
   followLinks = !noIndex,
   rawTitle = false,
@@ -159,11 +159,13 @@ export function organizationJsonLd(originOverride?: string, sameAs?: string[]): 
     "@context": "https://schema.org",
     "@type": "OnlineStore",
     name: SITE_NAME,
+    alternateName: "CAVENHURST",
     url: siteUrl,
     logo: absoluteUrl("/favicon.png", originOverride),
     image: absoluteUrl(DEFAULT_OG_IMAGE_PATH, originOverride),
     description: DEFAULT_SITE_DESCRIPTION,
     email: "support@cavenhusrt.in",
+    areaServed: "IN",
     address: {
       "@type": "PostalAddress",
       addressCountry: "IN",
@@ -178,6 +180,7 @@ export function websiteJsonLd(originOverride?: string): JsonLdNode {
     "@context": "https://schema.org",
     "@type": "WebSite",
     name: SITE_NAME,
+    alternateName: "CAVENHURST",
     url: siteUrl,
     potentialAction: {
       "@type": "SearchAction",

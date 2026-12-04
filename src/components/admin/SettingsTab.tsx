@@ -34,7 +34,7 @@ interface SettingsTabProps {
 
 export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps) {
   const [pickupPincode, setPickupPincode] = useState("521212");
-  const [pickupAddressName, setPickupAddressName] = useState("CAVENHURST Dispatch Hub");
+  const [pickupAddressName, setPickupAddressName] = useState("CAVENHUSRT Dispatch Hub");
   const [pickupAddressLine1, setPickupAddressLine1] = useState("");
   const [pickupAddressCity, setPickupAddressCity] = useState("");
   const [pickupAddressState, setPickupAddressState] = useState("");
@@ -167,7 +167,7 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
   useEffect(() => {
     if (settings) {
       setPickupPincode(settings.pickup_pincode || "521212");
-      setPickupAddressName(settings.pickup_address_name || "CAVENHURST Dispatch Hub");
+      setPickupAddressName(settings.pickup_address_name || "CAVENHUSRT Dispatch Hub");
       setPickupAddressLine1(settings.pickup_address_line1 || "");
       setPickupAddressCity(settings.pickup_address_city || "");
       setPickupAddressState(settings.pickup_address_state || "");
@@ -262,7 +262,7 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
               required
               value={pickupAddressName}
               onChange={(e) => setPickupAddressName(e.target.value)}
-              placeholder="CAVENHURST Dispatch Hub"
+              placeholder="CAVENHUSRT Dispatch Hub"
               className="w-full rounded-md border border-input bg-background p-2 outline-none focus:border-gold"
             />
           </div>

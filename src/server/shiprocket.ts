@@ -757,7 +757,7 @@ export async function loadDispatchSettings(): Promise<DispatchSettingsSnapshot> 
   const fallback: DispatchSettingsSnapshot = {
     pickupPincode: config.pickupPincode || SHIPROCKET_DEFAULTS.PICKUP_PINCODE,
     pickupLocation: config.pickupLocation || "Primary",
-    companyName: "CAVENHURST",
+    companyName: "CAVENHUSRT",
     defaultWeightGrams: SHIPROCKET_DEFAULTS.DEFAULT_WEIGHT_GRAMS,
     packagingWeightGrams: SHIPROCKET_DEFAULTS.PACKAGING_WEIGHT_GRAMS,
     defaultLengthCm: SHIPROCKET_DEFAULTS.DEFAULT_LENGTH_CM,
@@ -1271,7 +1271,7 @@ function sanitizeTrackingItems(rawItems: unknown): NonNullable<TrackingOrderDTO[
         (rawSlug !== undefined && rawSlug !== null && p.slug === String(rawSlug)) ||
         (rawName && p.name.toLowerCase() === rawName.toLowerCase()),
     );
-    const resolvedTitle = rawName || productMeta?.name || "CAVENHURST T-Shirt";
+    const resolvedTitle = rawName || productMeta?.name || "CAVENHUSRT T-Shirt";
     const rawImage =
       typeof item["image"] === "string" && item["image"].trim()
         ? item["image"].trim()
@@ -1700,7 +1700,7 @@ export async function createShiprocketShipment(
       order_date: formatShiprocketOrderDate(),
       pickup_location: pickupLocation,
       ...(config.channelId ? { channel_id: config.channelId } : {}),
-      comment: `CAVENHURST Order ${params.orderNumber}`,
+      comment: `CAVENHUSRT Order ${params.orderNumber}`,
       billing_customer_name: firstName,
       billing_last_name: lastName,
       billing_address: shippingAddress.line1,
@@ -3765,7 +3765,7 @@ export async function updateCodRemittanceAndRtoState(params: {
 }
 
 /**
- * Safely dispatches an already-paid CAVENHURST order to Shiprocket (idempotent).
+ * Safely dispatches an already-paid CAVENHUSRT order to Shiprocket (idempotent).
  * Called cleanly from Razorpay payment confirmation and Razorpay server webhooks.
  */
 export async function dispatchShiprocketForPaidOrder(
@@ -3838,7 +3838,7 @@ export async function dispatchShiprocketForPaidOrder(
         typeof (it["slug"] ?? it["productSlug"] ?? it["product_slug"]) === "string"
           ? String(it["slug"] ?? it["productSlug"] ?? it["product_slug"])
           : undefined,
-      name: String(it["name"] || it["title"] || "CAVENHURST Tee"),
+      name: String(it["name"] || it["title"] || "CAVENHUSRT Tee"),
       size: typeof it["size"] === "string" ? it["size"] : undefined,
       color: typeof it["color"] === "string" ? it["color"] : undefined,
       qty: Math.max(1, Number(it["qty"] ?? it["quantity"] ?? 1) || 1),
@@ -4354,7 +4354,7 @@ export async function processShiprocketWebhook(
     if (!targetOrderId) {
       await updateShippingWebhookEventStatus(eventId, {
         processed: true,
-        error: "No matching CAVENHURST shipment or order found for webhook payload.",
+        error: "No matching CAVENHUSRT shipment or order found for webhook payload.",
       });
 
       console.info(

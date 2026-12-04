@@ -85,7 +85,7 @@ export function Footer({ socialLinks: initialSocialLinks }: { socialLinks?: Publ
                 await subscribeNewsletterServerFn({
                   data: { authToken: sessionToken ?? undefined, email: v },
                 });
-                toast.success("Subscribed. Welcome to private CAVENHURST releases.");
+                toast.success("Subscribed. Welcome to private CAVENHUSRT releases.");
                 setEmail("");
               } catch (err) {
                 toast.error(
@@ -154,7 +154,7 @@ export function Footer({ socialLinks: initialSocialLinks }: { socialLinks?: Publ
         <FooterCol
           title="Company"
           links={[
-            ["/about", "About CAVENHURST"],
+            ["/about", "About CAVENHUSRT"],
             ["/privacy", "Privacy Policy"],
             ["/terms", "Terms & Conditions"],
           ]}
@@ -164,7 +164,9 @@ export function Footer({ socialLinks: initialSocialLinks }: { socialLinks?: Publ
       <div className="border-t border-border">
         <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 px-4 py-5 text-xs text-muted-foreground sm:flex-row">
           <div className="flex flex-wrap items-center justify-center gap-4 sm:justify-start">
-            <span>© {new Date().getFullYear()} CAVENHURST. All rights reserved.</span>
+            <span>
+              © {new Date().getFullYear()} CAVENHUSRT (cavenhusrt.in). All rights reserved.
+            </span>
             {configuredSocialEntries.length > 0 && (
               <nav aria-label="Official social media profiles" className="flex items-center gap-3">
                 {configuredSocialEntries.map((item) => (

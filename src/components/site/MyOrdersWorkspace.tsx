@@ -625,7 +625,7 @@ export function MyOrdersWorkspace({
 
                           <div className="min-w-0 flex-1 space-y-1">
                             <p className="truncate font-heading text-sm font-bold uppercase tracking-wide text-foreground">
-                              {firstItem?.name || "CAVENHURST Order"}
+                              {firstItem?.name || "CAVENHUSRT Order"}
                             </p>
                             {firstItem && (
                               <p className="text-xs text-muted-foreground">

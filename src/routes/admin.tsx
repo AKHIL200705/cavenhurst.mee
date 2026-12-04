@@ -128,7 +128,7 @@ export const Route = createFileRoute("/admin")({
   head: () =>
     meta(
       "Operations & Fulfillment Console",
-      "CAVENHURST Admin Portal — End-to-end e-commerce management system.",
+      "CAVENHUSRT Admin Portal — End-to-end e-commerce management system.",
       { path: "/admin", noIndex: true },
     ),
   component: AdminDashboard,
@@ -207,7 +207,7 @@ function AdminTopBar({
           )}
         </div>
 
-        <Link to="/" aria-label="CAVENHURST home" className="justify-self-center">
+        <Link to="/" aria-label="CAVENHUSRT home" className="justify-self-center">
           <Logo />
         </Link>
 

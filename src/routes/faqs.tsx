@@ -10,8 +10,8 @@ import { faqJsonLd } from "@/lib/seo";
 
 const faqs: [string, string][] = [
   [
-    "Are all CAVENHURST garments men's T-shirts?",
-    "Yes. CAVENHURST focuses exclusively on men's T-shirts crafted in 200, 210, and 240 GSM combed cotton.",
+    "Are all CAVENHUSRT garments men's T-shirts?",
+    "Yes. CAVENHUSRT focuses exclusively on men's T-shirts crafted in 200, 210, and 240 GSM combed cotton.",
   ],
   [
     "How long does delivery take?",
@@ -39,7 +39,7 @@ export const Route = createFileRoute("/faqs")({
   head: () =>
     meta(
       "FAQs",
-      "Answers to common questions about CAVENHURST men's T-shirts, Indian delivery, COD, and 7-day returns.",
+      "Answers to common questions about CAVENHUSRT men's T-shirts, Indian delivery, COD, and 7-day returns.",
       {
         path: "/faqs",
         jsonLd: faqJsonLd(faqs),

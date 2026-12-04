@@ -6,7 +6,7 @@ import { breadcrumbJsonLd, buildSeoHead, collectionJsonLd } from "@/lib/seo";
 import { getStoreCatalogServerFn } from "@/server/catalog";
 
 const MENS_DESCRIPTION =
-  "Shop CAVENHURST men's T-shirts — 200, 210, and 240 GSM combed cotton oversized tees, regular-fit cuts, and graphic staples delivered across India.";
+  "Shop CAVENHUSRT men's T-shirts — 200, 210, and 240 GSM combed cotton oversized tees, regular-fit cuts, and graphic staples delivered across India.";
 
 export const Route = createFileRoute("/mens")({
   loader: async (): Promise<{ products: Product[]; error: boolean }> => {
@@ -25,7 +25,7 @@ export const Route = createFileRoute("/mens")({
       path: "/mens",
       jsonLd: [
         collectionJsonLd({
-          title: "Men's T-Shirts | CAVENHURST",
+          title: "Men's T-Shirts | CAVENHUSRT",
           description: MENS_DESCRIPTION,
           path: "/mens",
           products: loaderData?.products || [],

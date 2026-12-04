@@ -404,7 +404,7 @@ export const logoutSessionServerFn = createServerFn({ method: "POST" }).handler(
 });
 
 // -----------------------------------------------------------------------------
-// CAVENHURST OTP REGISTRATION & PHONE/EMAIL LOGIN
+// CAVENHUSRT OTP REGISTRATION & PHONE/EMAIL LOGIN
 // -----------------------------------------------------------------------------
 
 export interface SendRegistrationOtpInput {

@@ -55,7 +55,7 @@ describe("Shiprocket integration unit & workflow tests (mocked API)", () => {
               data: {
                 id: "default",
                 pickup_pincode: "521212",
-                pickup_address_name: "CAVENHURST Dispatch Hub",
+                pickup_address_name: "CAVENHUSRT Dispatch Hub",
                 shiprocket_pickup_location: "Primary",
                 default_package_weight_grams: 500,
                 default_length_cm: 30,
@@ -981,7 +981,7 @@ describe("Complete Shiprocket automation, real-time tracking, cron sync, NDR/RTO
         {
           id: "default",
           pickup_pincode: "521212",
-          pickup_address_name: "CAVENHURST Hub",
+          pickup_address_name: "CAVENHUSRT Hub",
           shiprocket_pickup_location: "Primary",
           default_package_weight_grams: 500,
           packaging_weight_grams: 20,

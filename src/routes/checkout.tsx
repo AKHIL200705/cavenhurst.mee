@@ -78,7 +78,7 @@ export const Route = createFileRoute("/checkout")({
     }
   },
   head: () =>
-    meta("Checkout", "Secure checkout for CAVENHURST orders across India.", {
+    meta("Checkout", "Secure checkout for CAVENHUSRT orders across India.", {
       path: "/checkout",
       noIndex: true,
     }),
@@ -466,7 +466,7 @@ function Checkout() {
           #{orderSuccess.orderNumber}
         </p>
         <p className="mt-4 text-sm sm:text-base text-muted-foreground leading-relaxed">
-          Thank you for choosing CAVENHURST. Your order has been placed and is being prepared for
+          Thank you for choosing CAVENHUSRT. Your order has been placed and is being prepared for
           dispatch from our logistics hub.
         </p>
 
@@ -529,7 +529,7 @@ function Checkout() {
       key: session.keyId,
       amount: session.amountInPaise,
       currency: session.currency || "INR",
-      name: "CAVENHURST",
+      name: "CAVENHUSRT",
       description: `Order #${session.orderNumber}`,
       order_id: session.razorpayOrderId,
       prefill: {
@@ -538,7 +538,7 @@ function Checkout() {
         contact: f.phone,
       },
       theme: {
-        color: "#0A1F3C", // CAVENHURST Midnight Navy
+        color: "#0A1F3C", // CAVENHUSRT Midnight Navy
       },
       modal: {
         ondismiss: () => {
@@ -807,7 +807,7 @@ function Checkout() {
               Checkout
             </h1>
             <p className="mt-2 text-xs sm:text-sm text-silver font-medium">
-              Official CAVENHURST store · Dispatched from our Andhra Pradesh Hub (521212)
+              Official CAVENHUSRT store · Dispatched from our Andhra Pradesh Hub (521212)
             </p>
           </div>
 

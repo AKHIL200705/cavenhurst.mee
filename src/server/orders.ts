@@ -1720,7 +1720,7 @@ export const getAdminOrdersServerFn = createServerFn({ method: "GET" })
 
     const isAdmin = await checkIsUserAdmin(authUser.id, authUser.email);
     if (!isAdmin) {
-      throw new Error("Forbidden: Access restricted to CAVENHURST administrators.");
+      throw new Error("Forbidden: Access restricted to CAVENHUSRT administrators.");
     }
 
     interface AdminOrderListRow {

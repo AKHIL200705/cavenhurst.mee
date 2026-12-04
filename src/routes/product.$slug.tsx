@@ -98,11 +98,11 @@ export const Route = createFileRoute("/product/$slug")({
     loaderData?.product
       ? buildSeoHead({
           title: loaderData.product.name,
-          description: `${loaderData.product.description} ${loaderData.product.fabric} — ${loaderData.product.fit} fit Men's T-shirt by CAVENHURST.`,
+          description: `${loaderData.product.description} ${loaderData.product.fabric} — ${loaderData.product.fit} fit Men's T-shirt by CAVENHUSRT.`,
           path: `/product/${loaderData.product.slug}`,
           type: "product",
           image: resolveProductAsset(loaderData.product.images[0]) || loaderData.product.images[0],
-          imageAlt: `${loaderData.product.name} — CAVENHURST`,
+          imageAlt: `${loaderData.product.name} — CAVENHUSRT`,
           extraMeta: [
             ...(getProductPriceIntegrity(loaderData.product).valid
               ? [
@@ -132,7 +132,7 @@ export const Route = createFileRoute("/product/$slug")({
         })
       : buildSeoHead({
           title: "Product Not Found",
-          description: "The requested CAVENHURST men's T-shirt could not be found.",
+          description: "The requested CAVENHUSRT men's T-shirt could not be found.",
           path: "/shop",
           noIndex: true,
         }),
@@ -404,7 +404,7 @@ function ProductPageContent({
         <div className="min-w-0 font-sans">
           <div className="flex items-center justify-between gap-3">
             <p className="font-heading text-xs uppercase tracking-brand text-electric">
-              CAVENHURST
+              CAVENHUSRT
             </p>
             <div className="flex items-center gap-1.5">
               <button
@@ -426,7 +426,7 @@ function ProductPageContent({
                 {linkCopied ? "Copied" : "Copy"}
               </button>
               <a
-                href={`https://wa.me/?text=${encodeURIComponent(`${p.name} — CAVENHURST ${absoluteUrl(`/product/${p.slug}`)}`)}`}
+                href={`https://wa.me/?text=${encodeURIComponent(`${p.name} — CAVENHUSRT ${absoluteUrl(`/product/${p.slug}`)}`)}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label={`Share ${p.name} on WhatsApp`}
@@ -435,7 +435,7 @@ function ProductPageContent({
                     e.preventDefault();
                     void navigator
                       .share({
-                        title: `${p.name} | CAVENHURST`,
+                        title: `${p.name} | CAVENHUSRT`,
                         text: p.description,
                         url: absoluteUrl(`/product/${p.slug}`),
                       })

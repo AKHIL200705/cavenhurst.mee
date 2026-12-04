@@ -152,7 +152,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         ...(gscVerification
           ? [{ name: "google-site-verification", content: gscVerification }]
           : []),
-        { title: "CAVENHURST — Men's T-Shirts Brand Crafted in India" },
+        { title: "CAVENHUSRT — Men's T-Shirts Brand Crafted in India" },
         { name: "description", content: DEFAULT_SITE_DESCRIPTION },
         { name: "robots", content: "index, follow, max-image-preview:large" },
         { property: "og:site_name", content: SITE_NAME },

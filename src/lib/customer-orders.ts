@@ -179,7 +179,7 @@ export function normalizeOrderItems(
       const qty = Math.max(1, Math.floor(asNumber(entry["qty"] ?? entry["quantity"], 1)));
       const price = Math.max(0, Math.round(asNumber(entry["price"], 0)));
       const name =
-        asNonEmptyString(entry["name"]) || asNonEmptyString(entry["title"]) || "CAVENHURST Piece";
+        asNonEmptyString(entry["name"]) || asNonEmptyString(entry["title"]) || "CAVENHUSRT Piece";
       const image = resolveOrderItemImage(asNonEmptyString(entry["image"]), productSlug, color);
 
       return {

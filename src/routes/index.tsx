@@ -29,9 +29,9 @@ export const Route = createFileRoute("/")({
   },
   head: () =>
     buildSeoHead({
-      title: "CAVENHURST — Men's T-Shirts Brand Crafted in India",
+      title: "CAVENHUSRT — Men's T-Shirts Brand Crafted in India",
       description:
-        "Exclusively men's T-shirts in 200, 210, and 240 GSM combed cotton. Shop oversized tees, structured heavyweight cuts, graphic prints, and fan edition essentials across India.",
+        "CAVENHUSRT (cavenhusrt.in) — Exclusively men's T-shirts in 200, 210, and 240 GSM combed cotton. Shop oversized tees, structured heavyweight cuts, graphic prints, and fan edition essentials across India.",
       path: "/",
       rawTitle: true,
       jsonLd: websiteJsonLd(),
@@ -59,7 +59,7 @@ function Home() {
           <source media="(max-width: 767px)" srcSet={fabricSm} width={800} height={504} />
           <img
             src={fabric}
-            alt="CAVENHURST heavyweight combed cotton fabric weave in midnight navy"
+            alt="CAVENHUSRT heavyweight combed cotton fabric weave in midnight navy"
             width={1600}
             height={1008}
             loading="eager"
@@ -71,12 +71,13 @@ function Home() {
         <div className="absolute inset-0 bg-hero-gradient" />
         <div className="relative mx-auto flex h-[78vh] min-h-[560px] max-h-[760px] max-w-7xl flex-col justify-center px-4 py-20">
           <p className="font-heading text-xs uppercase tracking-brand text-silver">
-            CAVENHURST · MEN&apos;S T-SHIRTS ONLY
+            OFFICIAL INDIA STORE · CAVENHUSRT.IN
           </p>
-          <h1 className="mt-4 font-heading text-6xl sm:text-8xl lg:text-9xl font-bold uppercase tracking-tight leading-[0.88]">
-            Engineered
-            <br />
-            Tees
+          <h1 className="mt-4 font-heading text-5xl sm:text-7xl lg:text-8xl font-bold uppercase tracking-tight leading-[0.92]">
+            CAVENHUSRT
+            <span className="mt-1 block text-3xl sm:text-5xl lg:text-6xl text-silver">
+              Engineered Men&apos;s Tees
+            </span>
           </h1>
           <div className="mt-6 h-1 w-16 bg-electric" />
           <p className="mt-6 max-w-md font-sans text-base sm:text-lg font-medium text-silver">
@@ -130,7 +131,7 @@ function Home() {
                 src={c.img}
                 srcSet={resolveProductSrcSet(c.img)}
                 sizes="(min-width: 1024px) 20vw, 50vw"
-                alt={`CAVENHURST men's ${c.title} T-shirt collection`}
+                alt={`CAVENHUSRT men's ${c.title} T-shirt collection`}
                 width={800}
                 height={1008}
                 loading="lazy"
@@ -226,7 +227,7 @@ function Home() {
             src={teeNavy}
             srcSet={`${teeNavySm} 800w, ${teeNavy} 1600w`}
             sizes="(min-width: 768px) 50vw, 100vw"
-            alt="Model wearing the CAVENHURST Midnight Navy chest-crested men's T-shirt"
+            alt="Model wearing the CAVENHUSRT Midnight Navy chest-crested men's T-shirt"
             width={1600}
             height={1008}
             loading="lazy"
@@ -238,11 +239,11 @@ function Home() {
               OUR STORY
             </p>
             <h2 className="mt-3 font-heading text-3xl sm:text-5xl font-bold uppercase tracking-tight text-paper-foreground">
-              Exclusively Men&apos;s T-Shirts Crafted Properly
+              CAVENHUSRT — Exclusively Men&apos;s T-Shirts
             </h2>
             <p className="mt-4 font-sans text-sm sm:text-base font-medium text-paper-foreground/75 leading-relaxed">
-              We focus on one garment engineered with discipline — 200, 210, and 240 GSM combed
-              cotton men&apos;s T-shirts tailored for lasting structure across India.
+              CAVENHUSRT focuses on one garment engineered with discipline — 200, 210, and 240 GSM
+              combed cotton men&apos;s T-shirts tailored for lasting structure across India.
             </p>
             <Link
               to="/about"

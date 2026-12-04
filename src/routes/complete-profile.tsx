@@ -20,8 +20,8 @@ import { toast } from "sonner";
 export const Route = createFileRoute("/complete-profile")({
   head: () =>
     meta(
-      "Complete Your Profile — CAVENHURST",
-      "Welcome to CAVENHURST. Complete your profile details to continue.",
+      "Complete Your Profile — CAVENHUSRT",
+      "Welcome to CAVENHUSRT. Complete your profile details to continue.",
       { path: "/complete-profile", noIndex: true },
     ),
   validateSearch: (search: Record<string, unknown>) => {
@@ -101,7 +101,7 @@ function CompleteProfilePage() {
 
       if (result.success) {
         setSuccess(true);
-        toast.success("Profile completed successfully. Welcome to CAVENHURST.");
+        toast.success("Profile completed successfully. Welcome to CAVENHUSRT.");
         await refreshProfile();
         const navTarget = parseReturnToTarget(search.returnTo);
         void navigate({
@@ -142,7 +142,7 @@ function CompleteProfilePage() {
               COMPLETE YOUR PROFILE
             </h1>
             <p className="mt-2 font-sans text-xs sm:text-sm text-muted-foreground leading-relaxed max-w-sm">
-              Welcome to CAVENHURST. Complete your details to continue.
+              Welcome to CAVENHUSRT. Complete your details to continue.
             </p>
           </div>
 
@@ -255,7 +255,7 @@ function CompleteProfilePage() {
           <div className="mt-6 pt-5 border-t border-border/50 flex flex-col items-center gap-3 text-center">
             <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-              <span>Protected by CAVENHURST 256-bit encryption</span>
+              <span>Protected by CAVENHUSRT 256-bit encryption</span>
             </div>
 
             <button

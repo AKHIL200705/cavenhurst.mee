@@ -70,7 +70,7 @@ export default function SearchOverlay({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="glass-panel max-w-2xl border-border p-0 gap-0 overflow-hidden top-[10%] translate-y-0 sm:top-[12%]">
-        <DialogTitle className="sr-only">Search CAVENHURST catalog</DialogTitle>
+        <DialogTitle className="sr-only">Search CAVENHUSRT catalog</DialogTitle>
         <form
           onSubmit={(e) => {
             e.preventDefault();

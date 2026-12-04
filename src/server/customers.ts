@@ -525,7 +525,7 @@ export const completeCustomerProfileServerFn = createServerFn({ method: "POST" }
         `;
         if (existingDuplicate && existingDuplicate.length > 0) {
           throw new Error(
-            "This mobile number is already registered with another CAVENHURST account. Please enter your unique 10-digit mobile number.",
+            "This mobile number is already registered with another CAVENHUSRT account. Please enter your unique 10-digit mobile number.",
           );
         }
       } catch (dupErr) {
@@ -560,7 +560,7 @@ export const completeCustomerProfileServerFn = createServerFn({ method: "POST" }
           pgErr?.message?.includes("idx_profiles_mobile_number_unique")
         ) {
           throw new Error(
-            "This mobile number is already registered with another CAVENHURST account. Please enter your unique 10-digit mobile number.",
+            "This mobile number is already registered with another CAVENHUSRT account. Please enter your unique 10-digit mobile number.",
           );
         }
         console.warn("[completeCustomerProfile] SQL profiles upsert notice:", err);
@@ -581,7 +581,7 @@ export const completeCustomerProfileServerFn = createServerFn({ method: "POST" }
       if (upsertErr) {
         if (upsertErr.code === "23505" || upsertErr.message.includes("unique")) {
           throw new Error(
-            "This mobile number is already registered with another CAVENHURST account. Please enter your unique 10-digit mobile number.",
+            "This mobile number is already registered with another CAVENHUSRT account. Please enter your unique 10-digit mobile number.",
           );
         }
         throw new Error(upsertErr.message || "Failed to save profile record.");
@@ -863,7 +863,7 @@ export const updateCustomerProfileServerFn = createServerFn({ method: "POST" })
       `;
       if (dupEmail && dupEmail.length > 0) {
         throw new Error(
-          "This email address is already associated with another CAVENHURST account.",
+          "This email address is already associated with another CAVENHUSRT account.",
         );
       }
     }
@@ -879,7 +879,7 @@ export const updateCustomerProfileServerFn = createServerFn({ method: "POST" })
       `;
       if (dup && dup.length > 0) {
         throw new Error(
-          "This mobile number is already registered with another CAVENHURST account.",
+          "This mobile number is already registered with another CAVENHUSRT account.",
         );
       }
     }

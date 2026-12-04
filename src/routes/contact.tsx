@@ -20,7 +20,7 @@ export const Route = createFileRoute("/contact")({
     const hasOrderParam = Boolean((ctx?.match?.search as { order?: string } | undefined)?.order);
     return meta(
       "Contact Us",
-      "Get in touch with CAVENHURST customer care for orders, sizing, shipping, and support.",
+      "Get in touch with CAVENHUSRT customer care for orders, sizing, shipping, and support.",
       { path: "/contact", noIndex: hasOrderParam },
     );
   },

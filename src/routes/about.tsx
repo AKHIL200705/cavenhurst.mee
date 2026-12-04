@@ -4,15 +4,16 @@ import { InfoPage, meta } from "@/components/site/InfoPage";
 export const Route = createFileRoute("/about")({
   head: () =>
     meta(
-      "About CAVENHURST",
-      "Discover CAVENHURST — an Indian men's clothing brand crafted exclusively in 200, 210, and 240 GSM combed cotton men's T-shirts.",
+      "About CAVENHUSRT",
+      "Discover CAVENHUSRT (cavenhusrt.in) — an Indian men's clothing brand crafted exclusively in 200, 210, and 240 GSM combed cotton men's T-shirts.",
       { path: "/about" },
     ),
   component: () => (
-    <InfoPage eyebrow="OUR STORY" title="Exclusively Men's T-Shirts">
+    <InfoPage eyebrow="OUR STORY" title="About CAVENHUSRT — Exclusively Men's T-Shirts">
       <p>
-        CAVENHURST is an Indian menswear brand dedicated exclusively to men&apos;s T-shirts — built
-        for clean proportion, breathable everyday comfort, and dependable repeat wear.
+        CAVENHUSRT (official website: cavenhusrt.in) is an Indian menswear brand dedicated
+        exclusively to men&apos;s T-shirts — built for clean proportion, breathable everyday
+        comfort, and dependable repeat wear.
       </p>
       <p>
         Rather than chasing disposable seasonal outerwear, every garment begins with combed cotton

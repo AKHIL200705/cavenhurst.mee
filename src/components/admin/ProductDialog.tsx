@@ -166,7 +166,7 @@ export function ProductDialog({ product, authToken, onClose, onSaved }: ProductD
       if (!catValidation.valid) {
         toast.error(
           catValidation.reason ||
-            "CAVENHURST sells exclusively Men's T-shirts. Prohibited items cannot be saved.",
+            "CAVENHUSRT sells exclusively Men's T-shirts. Prohibited items cannot be saved.",
         );
         return;
       }

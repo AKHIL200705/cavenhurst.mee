@@ -162,7 +162,7 @@ describe("Customer-facing sanitization & error safety", () => {
   });
 
   it("sanitizes staff emails and gateway refs in order history", () => {
-    expect(sanitizeCustomerHistoryActor("ops@cavenhusrt.in")).toBe("CAVENHURST Studio");
+    expect(sanitizeCustomerHistoryActor("ops@cavenhusrt.in")).toBe("CAVENHUSRT Studio");
     expect(sanitizeCustomerHistoryActor("shiprocket_webhook")).toBe("Courier Updates");
     expect(sanitizeCustomerHistoryActor("razorpay_cron")).toBe("Order System");
     expect(sanitizeCustomerHistoryComment("Razorpay webhook verified pay_123456")).toBe(

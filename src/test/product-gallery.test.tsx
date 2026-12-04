@@ -23,7 +23,7 @@ function createGalleryProduct(
   return {
     ...base,
     slug: "test-tee",
-    name: "Cavenhurst Test Tee",
+    name: "Cavenhusrt Test Tee",
     images: overrides.images ?? ["/assets/tee-navy.jpg", "/assets/tee-back.jpg"],
     colors: overrides.colors ?? [
       { name: "Midnight Navy", hex: "#0a101d" },

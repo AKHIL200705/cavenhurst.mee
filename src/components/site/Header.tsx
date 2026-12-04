@@ -160,7 +160,7 @@ export function Header() {
           </nav>
         </div>
 
-        <Link to="/" aria-label="CAVENHURST home" className="justify-self-center max-w-full">
+        <Link to="/" aria-label="CAVENHUSRT home" className="justify-self-center max-w-full">
           <Logo />
         </Link>
 

@@ -383,7 +383,7 @@ async function verifyAdminSession(providedToken?: string | undefined): Promise<A
     }
   }
 
-  throw new Error("Forbidden: Access restricted to CAVENHURST administrators.");
+  throw new Error("Forbidden: Access restricted to CAVENHUSRT administrators.");
 }
 
 /**
@@ -2137,7 +2137,7 @@ export const initiateAdminRefundServerFn = createServerFn({ method: "POST" })
       paymentId: order.razorpay_payment_id,
       amountInPaise: amountPaise,
       notes: {
-        reason: data.reason || "Customer refund initiated by CAVENHURST administration",
+        reason: data.reason || "Customer refund initiated by CAVENHUSRT administration",
       },
     });
 
@@ -2366,7 +2366,7 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
       if (!catCheck.valid) {
         throw new Error(
           catCheck.reason ||
-            "CAVENHURST strictly sells Men's T-shirts only. Other apparel categories are prohibited.",
+            "CAVENHUSRT strictly sells Men's T-shirts only. Other apparel categories are prohibited.",
         );
       }
     }
@@ -4268,7 +4268,7 @@ export const saveAdminCategoryServerFn = createServerFn({ method: "POST" })
     if (!catCheck.valid) {
       throw new Error(
         catCheck.reason ||
-          "CAVENHURST strictly sells Men's T-shirts only. Prohibited apparel categories cannot be saved.",
+          "CAVENHUSRT strictly sells Men's T-shirts only. Prohibited apparel categories cannot be saved.",
       );
     }
 
@@ -5201,7 +5201,7 @@ export const adminLoginServerFn = createServerFn({ method: "POST" })
 
       verifiedIdentity = await resolveAuthorizedAdmin(authedUserId, email);
       if (!verifiedIdentity) {
-        throw new Error("Access Denied: You do not have administrator permissions for CAVENHURST.");
+        throw new Error("Access Denied: You do not have administrator permissions for CAVENHUSRT.");
       }
     } else {
       throw new Error(
@@ -5449,7 +5449,7 @@ export const saveAdminSocialSettingsServerFn = createServerFn({ method: "POST" }
           VALUES (
             'social',
             ${sql.json(cleanLinks as Record<string, string>)},
-            'Official CAVENHURST social media profile URLs',
+            'Official CAVENHUSRT social media profile URLs',
             now()
           )
           ON CONFLICT (key) DO UPDATE SET
@@ -5471,7 +5471,7 @@ export const saveAdminSocialSettingsServerFn = createServerFn({ method: "POST" }
       {
         key: "social",
         value: cleanLinks as unknown as Json,
-        description: "Official CAVENHURST social media profile URLs",
+        description: "Official CAVENHUSRT social media profile URLs",
         updated_at: new Date().toISOString(),
       },
       { onConflict: "key" },
