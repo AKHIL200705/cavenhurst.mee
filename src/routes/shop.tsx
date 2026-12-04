@@ -6,7 +6,7 @@ import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
 import { getStoreCatalogServerFn } from "@/server/catalog";
 
 const SHOP_DESCRIPTION =
-  "Shop all CAVENHUSRT heavyweight oversized t-shirts, brushed fleece hoodies, graphic tees, and fan edition essentials in India.";
+  "Shop all CAVENHURST men's T-shirts in 200, 210, and 240 GSM combed cotton — oversized tees, regular-fit staples, graphic prints, and fan edition essentials across India.";
 
 export const Route = createFileRoute("/shop")({
   loader: async (): Promise<{ products: Product[]; error: boolean }> => {
@@ -25,7 +25,7 @@ export const Route = createFileRoute("/shop")({
       path: "/shop",
       jsonLd: [
         collectionJsonLd({
-          title: "Shop All | CAVENHUSRT",
+          title: "Shop All | CAVENHURST",
           description: SHOP_DESCRIPTION,
           path: "/shop",
           products: loaderData?.products || [],
@@ -46,7 +46,7 @@ function ShopPage() {
   return (
     <CollectionView
       title="Shop All"
-      tagline="Premium apparel for everyday movement."
+      tagline="Exclusively men's T-shirts engineered in 200, 210, and 240 GSM combed cotton."
       products={products}
       loadError={error}
       onRetry={() => void router.invalidate()}

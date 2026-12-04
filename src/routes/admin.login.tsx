@@ -11,7 +11,7 @@ import { toCustomerErrorMessage } from "@/lib/safe-error";
 
 export const Route = createFileRoute("/admin/login")({
   head: () =>
-    meta("Admin Portal Login", "Restricted access for CAVENHUSRT executive management.", {
+    meta("Admin Portal Login", "Restricted access for CAVENHURST executive management.", {
       path: "/admin/login",
       noIndex: true,
     }),
@@ -148,7 +148,7 @@ function AdminLogin() {
         throw new Error("Unauthorized: Your account does not have admin permissions.");
       }
 
-      toast.success(`Welcome to CAVENHUSRT Admin Portal, ${verification.user.name}!`);
+      toast.success(`Welcome to CAVENHURST Admin Portal, ${verification.user.name}!`);
       void navigate({ to: "/admin", replace: true });
     } catch (err) {
       toast.error(toCustomerErrorMessage(err, "auth", "Admin login failed"));
@@ -168,7 +168,7 @@ function AdminLogin() {
             Executive Portal
           </p>
           <h1 className="font-heading text-3xl font-bold uppercase tracking-tight text-foreground">
-            CAVENHUSRT Admin
+            CAVENHURST Admin
           </h1>
           <p className="text-xs text-muted-foreground">
             Restricted access for authorized operations management.
@@ -203,7 +203,7 @@ function AdminLogin() {
                 required
                 type="email"
                 className="w-full rounded-md border border-input bg-background px-3 py-2.5 pl-9 text-xs outline-none focus:border-electric"
-                placeholder="admin@cavenhusrt.com"
+                placeholder="support@cavenhusrt.in"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
               />
@@ -245,7 +245,7 @@ function AdminLogin() {
 
         <div className="border-t border-border pt-4 text-center">
           <Link to="/" className="text-xs text-muted-foreground hover:text-foreground">
-            ← Return to CAVENHUSRT Storefront
+            ← Return to CAVENHURST Storefront
           </Link>
         </div>
       </div>

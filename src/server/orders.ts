@@ -1663,7 +1663,8 @@ export const trackOrderServerFn = createServerFn({ method: "POST" })
           SELECT id FROM public.orders
           WHERE (upper(order_number) = upper(${cleanQuery}) OR awb_number = ${cleanQuery} OR awb_code = ${cleanQuery})
             AND (
-              ${isUuid ? sql`user_id = ${authUser.id}::uuid` : sql`FALSE`}
+              user_id = ${authUser.id}
+              ${isUuid ? sql`OR customer_id = ${authUser.id}::uuid` : sql``}
               ${authUser.email ? sql`OR lower(customer_email) = lower(${authUser.email})` : sql``}
             )
           LIMIT 1
@@ -1719,7 +1720,7 @@ export const getAdminOrdersServerFn = createServerFn({ method: "GET" })
 
     const isAdmin = await checkIsUserAdmin(authUser.id, authUser.email);
     if (!isAdmin) {
-      throw new Error("Forbidden: Access restricted to CAVENHUSRT administrators.");
+      throw new Error("Forbidden: Access restricted to CAVENHURST administrators.");
     }
 
     interface AdminOrderListRow {

@@ -1,11 +1,11 @@
 import type * as React from "react";
 import { isProductPurchasable, resolveProductAsset, type Product } from "@/lib/products";
 
-export const SITE_NAME = "CAVENHUSRT";
-export const DEFAULT_SITE_URL = "https://www.cavenhusrt.in";
+export const SITE_NAME = "CAVENHURST";
+export const DEFAULT_SITE_URL = "https://cavenhusrt.in";
 export const DEFAULT_OG_IMAGE_PATH = "/og-cover.jpg";
 export const DEFAULT_SITE_DESCRIPTION =
-  "Premium Indian unisex apparel crafted for everyday movement. Shop heavyweight oversized tees, brushed fleece hoodies, graphic prints, and fan edition essentials.";
+  "Exclusively men's T-shirts crafted in India. Shop CAVENHURST men's regular-fit, oversized, heavyweight, printed, basic, and minimal cotton T-shirts in 200, 210, and 240 GSM.";
 
 export type JsonLdNode = Record<string, unknown>;
 
@@ -30,7 +30,12 @@ function normalizeOrigin(raw?: string | null): string {
     .replace(/^["']|["']$/g, "")
     .replace(/\/+$/, "");
   if (!cleaned) return "";
-  if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) return cleaned;
+  if (cleaned.startsWith("https://")) return cleaned;
+  if (cleaned.startsWith("http://")) {
+    return /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleaned)
+      ? cleaned
+      : cleaned.replace(/^http:\/\//i, "https://");
+  }
   return `https://${cleaned}`;
 }
 
@@ -61,12 +66,17 @@ export function getSiteUrl(originOverride?: string): string {
 }
 
 /**
- * Resolves a route path or asset URL to an absolute canonical URL.
+ * Resolves a route path or asset URL to an absolute canonical HTTPS URL.
  */
 export function absoluteUrl(pathOrUrl: string, originOverride?: string): string {
   const trimmed = (pathOrUrl || "").trim();
   if (!trimmed) return getSiteUrl(originOverride);
-  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed;
+  if (trimmed.startsWith("https://")) return trimmed;
+  if (trimmed.startsWith("http://")) {
+    return /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(trimmed)
+      ? trimmed
+      : trimmed.replace(/^http:\/\//i, "https://");
+  }
   if (trimmed.startsWith("data:") || trimmed.startsWith("blob:")) {
     return `${getSiteUrl(originOverride)}${DEFAULT_OG_IMAGE_PATH}`;
   }
@@ -87,7 +97,7 @@ export function buildSeoHead({
   path,
   type = "website",
   image = DEFAULT_OG_IMAGE_PATH,
-  imageAlt = "CAVENHUSRT heavyweight streetwear and everyday essentials",
+  imageAlt = "CAVENHURST men's heavyweight cotton T-shirts",
   noIndex = false,
   followLinks = !noIndex,
   rawTitle = false,
@@ -142,8 +152,9 @@ export function buildSeoHead({
   };
 }
 
-export function organizationJsonLd(originOverride?: string): JsonLdNode {
+export function organizationJsonLd(originOverride?: string, sameAs?: string[]): JsonLdNode {
   const siteUrl = getSiteUrl(originOverride);
+  const validSameAs = (sameAs || []).filter((u) => /^https:\/\/[^\s]+$/i.test(u));
   return {
     "@context": "https://schema.org",
     "@type": "OnlineStore",
@@ -157,6 +168,7 @@ export function organizationJsonLd(originOverride?: string): JsonLdNode {
       "@type": "PostalAddress",
       addressCountry: "IN",
     },
+    ...(validSameAs.length > 0 ? { sameAs: validSameAs } : {}),
   };
 }
 
@@ -256,8 +268,12 @@ export function productJsonLd({
     name: product.name,
     description: product.description,
     sku: product.slug,
-    category: product.category === "hoodies" ? "Hoodies" : "T-Shirts",
+    category: "Men's T-Shirts",
     material: product.fabric,
+    audience: {
+      "@type": "PeopleAudience",
+      suggestedGender: "male",
+    },
     image: images.length > 0 ? images : [absoluteUrl(DEFAULT_OG_IMAGE_PATH, originOverride)],
     brand: {
       "@type": "Brand",
@@ -273,6 +289,12 @@ export function productJsonLd({
       seller: {
         "@type": "Organization",
         name: SITE_NAME,
+      },
+      hasMerchantReturnPolicy: {
+        "@type": "MerchantReturnPolicy",
+        applicableCountry: "IN",
+        returnPolicyCategory: "https://schema.org/MerchantReturnFiniteReturnWindow",
+        merchantReturnDays: 7,
       },
     },
   };

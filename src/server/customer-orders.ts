@@ -1002,43 +1002,15 @@ export async function cancelAuthenticatedCustomerOrder(
     }
   }
 
-  // 1. Restore inventory reservation or committed stock cleanly
-  if (cleanStatus === "pending_payment") {
-    await releaseOrderInventoryReservations(order.id);
-  } else {
-    await restockOrderInventory(order, auth.id, "customer_order_cancelled");
-  }
-
-  // 2. Cancel pre-dispatch courier order if one was staged (non-blocking if local/uncreated)
-  await cancelShiprocketShipment({
-    orderId: order.id,
-    reason: params.reason?.trim() || "Cancelled by customer before dispatch",
-  }).catch((shipErr) => {
-    console.warn("[Customer Cancel] Pre-dispatch courier cleanup notice:", shipErr);
-  });
-
-  // 3. Release coupon redemption if applicable and update order status + history
   const cleanReason =
     params.reason?.trim().slice(0, 300) || "Cancelled by customer prior to dispatch.";
   const isPaidOnline =
     (order.payment_method || "").toLowerCase() === "online" &&
     (order.payment_status || "").toLowerCase() === "paid";
 
+  // 1. Atomically claim and transition the order to cancelled before any restock side effects
   if (sql) {
-    const [redemption] = await sql<{ id: string; coupon_id: string }[]>`
-      SELECT id, coupon_id FROM public.coupon_redemptions WHERE order_id = ${order.id}::uuid LIMIT 1
-    `.catch(() => []);
-    if (redemption) {
-      await sql`
-        UPDATE public.coupons SET times_used = GREATEST(0, COALESCE(times_used, 0) - 1)
-        WHERE id = ${redemption.coupon_id}::uuid
-      `.catch(() => {});
-      await sql`
-        DELETE FROM public.coupon_redemptions WHERE id = ${redemption.id}::uuid
-      `.catch(() => {});
-    }
-
-    await sql`
+    const [cancelledOrder] = await sql<{ id: string }[]>`
       UPDATE public.orders
       SET status = 'cancelled',
           shipment_status = CASE
@@ -1052,13 +1024,69 @@ export async function cancelAuthenticatedCustomerOrder(
           END,
           updated_at = now()
       WHERE id = ${order.id}::uuid
+        AND lower(status) = ${cleanStatus}
+        AND lower(status) <> 'cancelled'
+      RETURNING id
     `;
+
+    if (!cancelledOrder) {
+      throw new Error(
+        "Order cancellation is already in progress or the order is already cancelled.",
+      );
+    }
 
     await sql`
       INSERT INTO public.order_status_history (order_id, status, comment, changed_by)
       VALUES (${order.id}::uuid, 'cancelled', ${cleanReason}, 'customer')
     `.catch(() => {});
+
+    const [redemption] = await sql<{ id: string; coupon_id: string }[]>`
+      SELECT id, coupon_id FROM public.coupon_redemptions WHERE order_id = ${order.id}::uuid LIMIT 1
+    `.catch(() => []);
+    if (redemption) {
+      await sql`
+        UPDATE public.coupons SET times_used = GREATEST(0, COALESCE(times_used, 0) - 1)
+        WHERE id = ${redemption.coupon_id}::uuid
+      `.catch(() => {});
+      await sql`
+        DELETE FROM public.coupon_redemptions WHERE id = ${redemption.id}::uuid
+      `.catch(() => {});
+    }
   } else {
+    const { data: cancelledOrder, error: updErr } = await dbAdmin
+      .from("orders")
+      .update({
+        status: "cancelled",
+        ...(order.shipment_status ? { shipment_status: "cancelled" } : {}),
+        ...(order.payment_status === "cod_pending" ? { payment_status: "cancelled" } : {}),
+        ...(order.payment_status === "pending" && order.payment_method === "online"
+          ? { payment_status: "failed" }
+          : {}),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", order.id)
+      .ilike("status", cleanStatus)
+      .neq("status", "cancelled")
+      .select("id")
+      .maybeSingle();
+
+    if (updErr) {
+      console.error("[Customer Order Cancel] Update failed:", updErr);
+      throw new Error("Unable to cancel this order right now. Please try again.");
+    }
+    if (!cancelledOrder) {
+      throw new Error(
+        "Order cancellation is already in progress or the order is already cancelled.",
+      );
+    }
+
+    await dbAdmin.from("order_status_history").insert({
+      order_id: order.id,
+      status: "cancelled",
+      comment: cleanReason,
+      changed_by: "customer",
+    });
+
     const { data: redemption } = await dbAdmin
       .from("coupon_redemptions")
       .select("id, coupon_id")
@@ -1078,29 +1106,22 @@ export async function cancelAuthenticatedCustomerOrder(
       }
       await dbAdmin.from("coupon_redemptions").delete().eq("id", redemption.id);
     }
-
-    const { error: updErr } = await dbAdmin
-      .from("orders")
-      .update({
-        status: "cancelled",
-        ...(order.shipment_status ? { shipment_status: "cancelled" } : {}),
-        ...(order.payment_status === "cod_pending" ? { payment_status: "cancelled" } : {}),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", order.id);
-
-    if (updErr) {
-      console.error("[Customer Order Cancel] Update failed:", updErr);
-      throw new Error("Unable to cancel this order right now. Please try again.");
-    }
-
-    await dbAdmin.from("order_status_history").insert({
-      order_id: order.id,
-      status: "cancelled",
-      comment: cleanReason,
-      changed_by: "customer",
-    });
   }
+
+  // 2. Restore inventory reservation or committed stock cleanly (runs once after atomic claim)
+  if (cleanStatus === "pending_payment") {
+    await releaseOrderInventoryReservations(order.id);
+  } else {
+    await restockOrderInventory(order, auth.id, "customer_order_cancelled");
+  }
+
+  // 3. Cancel pre-dispatch courier order if one was staged (non-blocking if local/uncreated)
+  await cancelShiprocketShipment({
+    orderId: order.id,
+    reason: params.reason?.trim() || "Cancelled by customer before dispatch",
+  }).catch((shipErr) => {
+    console.warn("[Customer Cancel] Pre-dispatch courier cleanup notice:", shipErr);
+  });
 
   // 4. Send idempotent customer cancellation notification
   await notifyOrderShippingMilestone({

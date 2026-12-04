@@ -6,13 +6,13 @@ import {
   validateCouponRuleSafety,
   type CouponPricingRule,
 } from "@/lib/pricing";
-import { validateAllowedOrderSizes, type Size } from "@/lib/products";
-import { getDb } from "@/server/db";
 import {
-  getVariantAvailableStock,
-  parseStockMap,
-  releaseExpiredInventoryReservations,
-} from "./inventory";
+  validateAllowedOrderSizes,
+  validateApprovedProductCategory,
+  type Size,
+} from "@/lib/products";
+import { getDb } from "@/server/db";
+import { parseStockMap, releaseExpiredInventoryReservations } from "./inventory";
 import { logStructuredServerError } from "./logger";
 
 export interface OrderTotalsCartItemInput {
@@ -61,6 +61,8 @@ export async function calculateOrderTotals(
     id: string;
     slug: string;
     name: string;
+    category_slug: string | null;
+    description: string | null;
     price: number;
     mrp: number | null;
     stock: Json;
@@ -69,7 +71,13 @@ export async function calculateOrderTotals(
   }> = [];
   const variantsByProductId = new Map<
     string,
-    Array<{ id: string; size: string; color: string | null; stock_quantity: number | null }>
+    Array<{
+      id: string;
+      size: string;
+      color: string | null;
+      stock_quantity: number | null;
+      additional_price: number | null;
+    }>
   >();
   const inventoryByVariantId = new Map<
     string,
@@ -81,7 +89,7 @@ export async function calculateOrderTotals(
     try {
       const prods = uniqueSlugs.length
         ? await sql<typeof dbProducts>`
-            SELECT id, slug, name, price, mrp, stock, is_published, images
+            SELECT id, slug, name, category_slug, description, price, mrp, stock, is_published, images
             FROM public.products
             WHERE slug = ANY(${uniqueSlugs}) AND is_published = true
           `
@@ -97,9 +105,10 @@ export async function calculateOrderTotals(
               size: string;
               color: string | null;
               stock_quantity: number | null;
+              additional_price: number | null;
             }>
           >`
-            SELECT id, product_id, size, color, stock_quantity
+            SELECT id, product_id, size, color, stock_quantity, additional_price
             FROM public.product_variants
             WHERE product_id = ANY(${productIds})
           `,
@@ -143,7 +152,7 @@ export async function calculateOrderTotals(
   if (dbProducts.length === 0 && shouldFallbackToRest) {
     const { data: restProducts, error: prodBatchErr } = await supabaseAdmin
       .from("products")
-      .select("id, slug, name, price, mrp, stock, is_published, images")
+      .select("id, slug, name, category_slug, description, price, mrp, stock, is_published, images")
       .in("slug", uniqueSlugs)
       .eq("is_published", true);
 
@@ -158,7 +167,7 @@ export async function calculateOrderTotals(
       const [{ data: allVariants }, { data: allInv }] = await Promise.all([
         supabaseAdmin
           .from("product_variants")
-          .select("id, product_id, size, color, stock_quantity")
+          .select("id, product_id, size, color, stock_quantity, additional_price")
           .in("product_id", productIds),
         supabaseAdmin
           .from("inventory")
@@ -191,17 +200,32 @@ export async function calculateOrderTotals(
       throw new Error(`Product "${item.slug}" is no longer available in the store catalog.`);
     }
 
-    const prodVariants = (variantsByProductId.get(dbProd.id) || []).filter(
-      (v) => v.size === item.size,
+    const categoryCheck = validateApprovedProductCategory(
+      dbProd.category_slug || "t-shirts",
+      dbProd.name,
+      dbProd.description,
     );
+    if (!categoryCheck.valid) {
+      throw new Error(
+        `"${dbProd.name}" is unavailable (${categoryCheck.reason || "Men's T-shirts only"}).`,
+      );
+    }
+
+    const allProductVariants = variantsByProductId.get(dbProd.id) || [];
+    const prodVariants = allProductVariants.filter((v) => v.size === item.size);
     const cleanColor = item.color?.trim().toLowerCase() || "";
-    const matchedVariant =
-      (cleanColor
-        ? prodVariants.find((v) => (v.color || "").trim().toLowerCase() === cleanColor)
-        : undefined) ?? prodVariants[0];
+    const matchedVariant = cleanColor
+      ? prodVariants.find((v) => (v.color || "").trim().toLowerCase() === cleanColor)
+      : prodVariants[0];
+
+    if (allProductVariants.length > 0 && !matchedVariant) {
+      throw new Error(
+        `Requested variant (${item.size}${item.color ? `, ${item.color}` : ""}) for "${dbProd.name}" is not available.`,
+      );
+    }
 
     let available: number;
-    let variantId: string | null = matchedVariant?.id ?? null;
+    const variantId: string | null = matchedVariant?.id ?? null;
 
     if (matchedVariant) {
       const inv = inventoryByVariantId.get(matchedVariant.id);
@@ -210,11 +234,6 @@ export async function calculateOrderTotals(
         : Number(matchedVariant.stock_quantity) || 0;
       const reserved = inv ? Number(inv.reserved_quantity) || 0 : 0;
       available = Math.max(0, totalStock - reserved);
-    } else if (variantsByProductId.get(dbProd.id)?.length) {
-      // Fallback helper if variant lookup needs exact DB resolution
-      const stockInfo = await getVariantAvailableStock(dbProd.id, item.size, item.color);
-      variantId = stockInfo.variantId;
-      available = variantId ? stockInfo.available : (parseStockMap(dbProd.stock)[item.size] ?? 0);
     } else {
       available = parseStockMap(dbProd.stock)[item.size] ?? 0;
     }
@@ -235,7 +254,26 @@ export async function calculateOrderTotals(
       );
     }
 
-    const price = priceCheck.normalizedPrice;
+    const variantAddon = Number(matchedVariant?.additional_price) || 0;
+    if (variantAddon < 0) {
+      throw new Error(
+        `"${dbProd.name}" variant pricing is temporarily unavailable due to a verification check.`,
+      );
+    }
+    const effectivePriceCheck =
+      variantAddon > 0
+        ? validateCatalogProductPricing({
+            price: priceCheck.normalizedPrice + variantAddon,
+            mrp: dbProd.mrp ? dbProd.mrp + variantAddon : dbProd.mrp,
+          })
+        : priceCheck;
+    if (!effectivePriceCheck.valid) {
+      throw new Error(
+        `"${dbProd.name}" is temporarily unavailable due to a pricing verification check.`,
+      );
+    }
+
+    const price = effectivePriceCheck.normalizedPrice;
 
     itemsWithDetails.push({
       productId: dbProd.id,

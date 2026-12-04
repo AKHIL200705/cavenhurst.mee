@@ -21,8 +21,10 @@ import {
 import {
   getProductPriceIntegrity,
   inStock,
+  isApprovedMensTShirtProduct,
   isProductPurchasable,
   PRODUCTS,
+  validateApprovedProductCategory,
   type Product,
 } from "@/lib/products";
 import { ProductCard } from "@/components/site/ProductCard";
@@ -283,5 +285,118 @@ describe("Server Order, Payment & Admin Price Safeguards", () => {
     });
     expect(tampered.status).toBe(400);
     expect(String(tampered.body["error"])).toContain("mismatch");
+  });
+
+  it("enforces Men's T-Shirts Only across catalog items and rejects prohibited categories", () => {
+    for (const prod of PRODUCTS) {
+      expect(isApprovedMensTShirtProduct(prod)).toBe(true);
+    }
+
+    expect(validateApprovedProductCategory("t-shirts", "Classic Tee").valid).toBe(true);
+    expect(validateApprovedProductCategory("oversized", "Boxy Oversized Tee").valid).toBe(true);
+    expect(validateApprovedProductCategory("heavyweight", "240 GSM Heavyweight Tee").valid).toBe(
+      true,
+    );
+    expect(validateApprovedProductCategory("hoodies", "Classic Hoodie").valid).toBe(false);
+    expect(validateApprovedProductCategory("t-shirts", "Women's Cropped Tee").valid).toBe(false);
+    expect(validateApprovedProductCategory("t-shirts", "Unisex Boxy Tee").valid).toBe(false);
+    expect(validateApprovedProductCategory("jackets", "Bomber Jacket").valid).toBe(false);
+    expect(validateApprovedProductCategory("shirts", "Formal Linen Shirt").valid).toBe(false);
+  });
+
+  it("blocks non-T-shirt products and mismatched variant colors in calculateOrderTotals", async () => {
+    const restProducts = [
+      {
+        id: "prod-hoodie-uuid",
+        slug: "classic-hoodie",
+        name: "Classic Hoodie",
+        category_slug: "hoodies",
+        description: "Legacy hoodie",
+        price: 1899,
+        mrp: 2499,
+        stock: { M: 10 },
+        is_published: true,
+        images: [],
+      },
+      {
+        id: "prod-tee-uuid",
+        slug: "signature-oversized-tee",
+        name: "Signature Oversized Tee",
+        category_slug: "t-shirts",
+        description: "240 GSM men's tee",
+        price: 899,
+        mrp: 1099,
+        stock: { M: 5 },
+        is_published: true,
+        images: [],
+      },
+    ];
+    const restVariants = [
+      {
+        id: "var-tee-navy-m",
+        product_id: "prod-tee-uuid",
+        size: "M",
+        color: "Midnight Navy",
+        stock_quantity: 5,
+        additional_price: 0,
+      },
+    ];
+
+    vi.doMock("@/server/db", () => ({ getDb: () => null }));
+    vi.doMock("@/integrations/supabase/client.server", () => ({
+      supabaseAdmin: {
+        from: (table: string) => ({
+          select: () => ({
+            in: (_col: string) => ({
+              eq: async () => ({
+                data: table === "products" ? restProducts : [],
+                error: null,
+              }),
+              then: (resolve: (val: unknown) => void) =>
+                resolve({
+                  data: table === "product_variants" ? restVariants : [],
+                  error: null,
+                }),
+            }),
+            lt: () => ({
+              eq: () => Promise.resolve({ data: [], error: null }),
+            }),
+          }),
+        }),
+      },
+    }));
+
+    const { calculateOrderTotals } = await import("@/server/order-totals");
+
+    await expect(
+      calculateOrderTotals(
+        [{ slug: "classic-hoodie", size: "M", color: "Jet Black", qty: 1 }],
+        null,
+        0,
+      ),
+    ).rejects.toThrow(/Men's T-shirts/i);
+
+    await expect(
+      calculateOrderTotals(
+        [{ slug: "signature-oversized-tee", size: "M", color: "NonExistent Color", qty: 1 }],
+        null,
+        0,
+      ),
+    ).rejects.toThrow(/not available/i);
+  });
+
+  it("sanitizes social links to HTTPS only and strips insecure URLs", async () => {
+    const { normalizePublicSocialLinks } = await import("@/server/catalog");
+    expect(
+      normalizePublicSocialLinks({
+        instagram: "https://instagram.com/cavenhurst",
+        facebook: "http://facebook.com/insecure",
+        youtube: "javascript:alert(1)",
+        x: "https://x.com/cavenhurst",
+      }),
+    ).toEqual({
+      instagram: "https://instagram.com/cavenhurst",
+      x: "https://x.com/cavenhurst",
+    });
   });
 });

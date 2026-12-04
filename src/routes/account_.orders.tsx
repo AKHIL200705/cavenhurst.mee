@@ -15,7 +15,7 @@ export const Route = createFileRoute("/account_/orders")({
     order: typeof search["order"] === "string" ? search["order"] : undefined,
   }),
   head: () =>
-    meta("My Orders", "View your CAVENHUSRT orders, receipts, and real-time delivery milestones.", {
+    meta("My Orders", "View your CAVENHURST orders, receipts, and real-time delivery milestones.", {
       path: "/account/orders",
       noIndex: true,
     }),

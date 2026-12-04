@@ -2,10 +2,24 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getDb } from "@/server/db";
-import { PRODUCTS, SIZES, isSupportedCatalogSize } from "@/lib/products";
+import {
+  APPROVED_MENS_TSHIRT_GSMS,
+  PRODUCTS,
+  SIZES,
+  isSupportedCatalogSize,
+  resolveProductAsset,
+  validateApprovedProductCategory,
+} from "@/lib/products";
 import { validateCatalogProductPricing, validateCouponRuleSafety } from "@/lib/pricing";
 import { resolveEstimatedGarmentWeightGrams, resolveProductGsm } from "@/lib/weights";
-import { invalidateCatalogCache, invalidateProductReviewsCache } from "./catalog";
+import {
+  invalidateCatalogCache,
+  invalidateProductReviewsCache,
+  invalidateSocialSettingsCache,
+  normalizePublicSocialLinks,
+  sanitizePublicSocialUrl,
+  type PublicSocialLinks,
+} from "./catalog";
 import { resolveServerOrderParcelWeight } from "./parcel-weight";
 import { refundRazorpayPayment } from "./razorpay";
 import {
@@ -319,9 +333,19 @@ async function verifyAdminSession(providedToken?: string | undefined): Promise<A
   try {
     const { data: claimsData, error: claimsErr } = await supabaseAdmin.auth.getClaims(token);
     const claims = claimsData?.claims as
-      { sub?: string; email?: string; app_metadata?: { provider?: string } } | undefined;
+      | {
+          sub?: string;
+          email?: string;
+          email_verified?: boolean;
+          is_anonymous?: boolean;
+          app_metadata?: { provider?: string };
+        }
+      | undefined;
 
     if (!claimsErr && claims?.sub) {
+      if (claims.is_anonymous === true || claims.email_verified === false) {
+        throw new Error("Forbidden: Verified email required for administrator access.");
+      }
       const verifiedFromClaims = await resolveAuthorizedAdmin(claims.sub, claims.email || null);
       if (verifiedFromClaims) return verifiedFromClaims;
     }
@@ -359,7 +383,7 @@ async function verifyAdminSession(providedToken?: string | undefined): Promise<A
     }
   }
 
-  throw new Error("Forbidden: Access restricted to CAVENHUSRT administrators.");
+  throw new Error("Forbidden: Access restricted to CAVENHURST administrators.");
 }
 
 /**
@@ -2113,7 +2137,7 @@ export const initiateAdminRefundServerFn = createServerFn({ method: "POST" })
       paymentId: order.razorpay_payment_id,
       amountInPaise: amountPaise,
       notes: {
-        reason: data.reason || "Customer refund initiated by CAVENHUSRT administration",
+        reason: data.reason || "Customer refund initiated by CAVENHURST administration",
       },
     });
 
@@ -2336,16 +2360,43 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const admin = await verifyAdminSession(data.authToken);
     const p = data.product;
+    const isPublishingOrCreating = !p.id || p.is_published !== false;
+    if (isPublishingOrCreating) {
+      const catCheck = validateApprovedProductCategory(p.category_slug, p.name, p.description);
+      if (!catCheck.valid) {
+        throw new Error(
+          catCheck.reason ||
+            "CAVENHURST strictly sells Men's T-shirts only. Other apparel categories are prohibited.",
+        );
+      }
+    }
     const priceCheck = validateCatalogProductPricing({ price: p.price, mrp: p.mrp });
     if (!priceCheck.valid) {
       throw new Error(priceCheck.reason || "Invalid product price or MRP configuration.");
     }
-    const resolvedGsm = resolveProductGsm({
-      gsm: p.gsm,
-      fabric: p.fabric,
-      category: p.category_slug,
-      fit: p.fit,
-    });
+    const explicitGsm = Number(p.gsm);
+    const resolvedGsm =
+      Number.isFinite(explicitGsm) && explicitGsm > 0
+        ? Math.round(explicitGsm)
+        : resolveProductGsm({
+            gsm: p.gsm,
+            fabric: p.fabric,
+            category: p.category_slug,
+            fit: p.fit,
+          }) || 200;
+    if (
+      (!p.id && !(APPROVED_MENS_TSHIRT_GSMS as readonly number[]).includes(resolvedGsm)) ||
+      (p.is_published !== false && resolvedGsm > 280)
+    ) {
+      throw new Error(
+        `Approved Men's T-shirts must use a valid T-shirt GSM (${APPROVED_MENS_TSHIRT_GSMS.join(", ")} GSM).`,
+      );
+    }
+    const sanitizedImages = (p.images || [])
+      .map((img) => resolveProductAsset(img))
+      .filter(
+        (img): img is string => Boolean(img) && (img.startsWith("https://") || img.startsWith("/")),
+      );
     const sanitizedStock: Record<string, number> = {};
     for (const sz of SIZES) {
       sanitizedStock[sz] = Math.max(0, Number(p.stock?.[sz]) || 0);
@@ -2369,7 +2420,7 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
                 description = ${p.description || null},
                 colors = ${sql.json(p.colors || [])},
                 stock = ${sql.json(sanitizedStock)},
-                images = ${p.images || []},
+                images = ${sanitizedImages},
                 is_new = ${p.is_new ?? true},
                 is_published = ${p.is_published ?? true},
                 is_featured = ${p.is_featured ?? false},
@@ -2391,7 +2442,7 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
               colors, stock, images, is_new, is_published, is_featured, rank, updated_at
             ) VALUES (
               ${p.slug}, ${p.name}, ${p.category_slug}, ${p.price}, ${p.mrp}, ${p.fabric || null}, ${resolvedGsm}, ${p.fit || null}, ${p.description || null},
-              ${sql.json(p.colors || [])}, ${sql.json(sanitizedStock)}, ${p.images || []}, ${p.is_new ?? true}, ${p.is_published ?? true}, ${p.is_featured ?? false}, ${p.rank ?? 100}, now()
+              ${sql.json(p.colors || [])}, ${sql.json(sanitizedStock)}, ${sanitizedImages}, ${p.is_new ?? true}, ${p.is_published ?? true}, ${p.is_featured ?? false}, ${p.rank ?? 100}, now()
             ) RETURNING *
           `;
           if (!created) throw new Error("Failed to create product");
@@ -2421,7 +2472,7 @@ export const saveAdminProductServerFn = createServerFn({ method: "POST" })
       description: p.description || null,
       colors: p.colors as unknown as Json,
       stock: sanitizedStock as unknown as Json,
-      images: p.images,
+      images: sanitizedImages,
       is_new: p.is_new ?? true,
       is_published: p.is_published ?? true,
       is_featured: p.is_featured ?? false,
@@ -4209,6 +4260,17 @@ export const saveAdminCategoryServerFn = createServerFn({ method: "POST" })
       name: data.name.trim(),
       description: data.description?.trim() || null,
     };
+    const catCheck = validateApprovedProductCategory(
+      categoryData.slug,
+      categoryData.name,
+      categoryData.description,
+    );
+    if (!catCheck.valid) {
+      throw new Error(
+        catCheck.reason ||
+          "CAVENHURST strictly sells Men's T-shirts only. Prohibited apparel categories cannot be saved.",
+      );
+    }
 
     const sql = getDb();
     if (sql) {
@@ -4788,6 +4850,7 @@ export const updateAdminReviewStatusServerFn = createServerFn({ method: "POST" }
         } else {
           invalidateProductReviewsCache();
         }
+        invalidateCatalogCache();
 
         await recordAdminAuditLog(admin, "review_status_update", "review", data.reviewId, {
           status: data.status,
@@ -4818,6 +4881,7 @@ export const updateAdminReviewStatusServerFn = createServerFn({ method: "POST" }
     } else {
       invalidateProductReviewsCache();
     }
+    invalidateCatalogCache();
     await recordAdminAuditLog(admin, "review_status_update", "review", data.reviewId, {
       status: data.status,
     });
@@ -4843,6 +4907,7 @@ export const deleteAdminReviewServerFn = createServerFn({ method: "POST" })
         } else {
           invalidateProductReviewsCache();
         }
+        invalidateCatalogCache();
 
         await recordAdminAuditLog(admin, "review_delete", "review", data.reviewId, {});
         return { success: true };
@@ -4868,6 +4933,7 @@ export const deleteAdminReviewServerFn = createServerFn({ method: "POST" })
     } else {
       invalidateProductReviewsCache();
     }
+    invalidateCatalogCache();
     await recordAdminAuditLog(admin, "review_delete", "review", data.reviewId, {});
     return { success: true };
   });
@@ -5135,7 +5201,7 @@ export const adminLoginServerFn = createServerFn({ method: "POST" })
 
       verifiedIdentity = await resolveAuthorizedAdmin(authedUserId, email);
       if (!verifiedIdentity) {
-        throw new Error("Access Denied: You do not have administrator permissions for CAVENHUSRT.");
+        throw new Error("Access Denied: You do not have administrator permissions for CAVENHURST.");
       }
     } else {
       throw new Error(
@@ -5319,4 +5385,101 @@ export const testAdminEmailDeliveryServerFn = createServerFn({ method: "POST" })
         ? "Test email successfully accepted by EmailJS API (HTTP 200)."
         : `Email delivery test failed: ${result.error}`,
     };
+  });
+
+export const getAdminSocialSettingsServerFn = createServerFn({ method: "POST" })
+  .validator((params?: AdminAuthParams | undefined) => params || {})
+  .handler(async ({ data }): Promise<PublicSocialLinks> => {
+    await verifyAdminSession(data.authToken);
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        const [row] = await sql<{ value: unknown }[]>`
+          SELECT value FROM public.site_settings WHERE key = 'social' LIMIT 1
+        `;
+        return normalizePublicSocialLinks(row?.value);
+      } catch {
+        // Fallback to REST
+      }
+    }
+
+    const { data: row } = await supabaseAdmin
+      .from("site_settings")
+      .select("value")
+      .eq("key", "social")
+      .maybeSingle();
+    return normalizePublicSocialLinks(row?.value);
+  });
+
+export const saveAdminSocialSettingsServerFn = createServerFn({ method: "POST" })
+  .validator(
+    (params: {
+      authToken?: string | undefined;
+      links: {
+        instagram?: string | undefined;
+        facebook?: string | undefined;
+        youtube?: string | undefined;
+        x?: string | undefined;
+      };
+    }) => params,
+  )
+  .handler(async ({ data }) => {
+    const admin = await verifyAdminSession(data.authToken);
+
+    const cleanLinks: PublicSocialLinks = {};
+    const fields: Array<keyof PublicSocialLinks> = ["instagram", "facebook", "youtube", "x"];
+    for (const key of fields) {
+      const raw = data.links[key]?.trim() || "";
+      if (!raw) continue;
+      const sanitized = sanitizePublicSocialUrl(raw);
+      if (!sanitized) {
+        throw new Error(
+          `Please enter a valid https:// URL for ${key.toUpperCase()} (or leave it empty).`,
+        );
+      }
+      cleanLinks[key] = sanitized;
+    }
+
+    const sql = getDb();
+    if (sql) {
+      try {
+        await sql`
+          INSERT INTO public.site_settings (key, value, description, updated_at)
+          VALUES (
+            'social',
+            ${sql.json(cleanLinks as Record<string, string>)},
+            'Official CAVENHURST social media profile URLs',
+            now()
+          )
+          ON CONFLICT (key) DO UPDATE SET
+            value = EXCLUDED.value,
+            description = EXCLUDED.description,
+            updated_at = now()
+        `;
+        invalidateSocialSettingsCache();
+        await recordAdminAuditLog(admin, "social_settings_update", "site_settings", "social", {
+          configured: Object.keys(cleanLinks),
+        });
+        return { success: true, links: cleanLinks };
+      } catch (dbErr) {
+        handleDirectDbWriteError(dbErr, "Admin Save Social Settings");
+      }
+    }
+
+    const { error } = await supabaseAdmin.from("site_settings").upsert(
+      {
+        key: "social",
+        value: cleanLinks as unknown as Json,
+        description: "Official CAVENHURST social media profile URLs",
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "key" },
+    );
+    if (error) throw new Error(error.message);
+    invalidateSocialSettingsCache();
+    await recordAdminAuditLog(admin, "social_settings_update", "site_settings", "social", {
+      configured: Object.keys(cleanLinks),
+    });
+    return { success: true, links: cleanLinks };
   });

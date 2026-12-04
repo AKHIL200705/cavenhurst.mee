@@ -55,7 +55,7 @@ export const Route = createFileRoute("/account")({
   head: () =>
     meta(
       "My Account",
-      "Your CAVENHUSRT account, orders, personal details, and delivery addresses.",
+      "Your CAVENHURST account, orders, personal details, and delivery addresses.",
       {
         path: "/account",
         noIndex: true,

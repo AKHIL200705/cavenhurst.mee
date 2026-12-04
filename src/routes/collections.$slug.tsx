@@ -44,13 +44,13 @@ export const Route = createFileRoute("/collections/$slug")({
     loaderData
       ? buildSeoHead({
           title: loaderData.title,
-          description: `${loaderData.tagline} Shop CAVENHUSRT ${loaderData.title} in premium heavyweight fits across India.`,
+          description: `${loaderData.tagline} Shop CAVENHURST ${loaderData.title} in 200, 210, and 240 GSM combed cotton across India.`,
           path: `/collections/${loaderData.slug}`,
           image: loaderData.products[0]?.images[0],
-          imageAlt: `CAVENHUSRT ${loaderData.title} collection`,
+          imageAlt: `CAVENHURST men's ${loaderData.title} collection`,
           jsonLd: [
             collectionJsonLd({
-              title: `${loaderData.title} | CAVENHUSRT`,
+              title: `${loaderData.title} | CAVENHURST`,
               description: loaderData.tagline,
               path: `/collections/${loaderData.slug}`,
               products: loaderData.products,
@@ -63,9 +63,10 @@ export const Route = createFileRoute("/collections/$slug")({
           ],
         })
       : buildSeoHead({
-          title: "Collection",
-          description: "Explore CAVENHUSRT premium apparel collections.",
+          title: "Collection Not Found",
+          description: "The requested CAVENHURST men's T-shirt collection could not be found.",
           path: "/shop",
+          noIndex: true,
         }),
   pendingComponent: () => <RouteLoadingSkeleton variant="collection" />,
   component: Collection,

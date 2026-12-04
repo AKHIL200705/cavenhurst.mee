@@ -2,13 +2,19 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowRight, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { COLLECTIONS, PRODUCTS, imageFor, type Product } from "@/lib/products";
+import {
+  COLLECTIONS,
+  PRODUCTS,
+  formatMensTShirtCategoryLabel,
+  imageFor,
+  type Product,
+} from "@/lib/products";
 import { formatINR } from "@/lib/pricing";
 
 const POPULAR_TAGS = [
   { label: "Oversized Tees", query: "oversized" },
-  { label: "Heavyweight", query: "heavyweight" },
-  { label: "Hoodies", query: "hoodie" },
+  { label: "Heavyweight 240 GSM", query: "heavyweight" },
+  { label: "Printed & Graphic", query: "graphic" },
   { label: "Essentials", query: "essential" },
   { label: "Fan Edition", query: "fan" },
 ];
@@ -64,7 +70,7 @@ export default function SearchOverlay({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="glass-panel max-w-2xl border-border p-0 gap-0 overflow-hidden top-[10%] translate-y-0 sm:top-[12%]">
-        <DialogTitle className="sr-only">Search CAVENHUSRT catalog</DialogTitle>
+        <DialogTitle className="sr-only">Search CAVENHURST catalog</DialogTitle>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -77,8 +83,8 @@ export default function SearchOverlay({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search oversized tees, hoodies, fleece..."
-            aria-label="Search garments"
+            placeholder="Search oversized, heavyweight, graphic tees..."
+            aria-label="Search men's T-shirts"
             className="w-full min-w-0 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
           />
           {query && (
@@ -139,7 +145,7 @@ export default function SearchOverlay({
                   No pieces match &ldquo;{query}&rdquo;.
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Try searching for tees, hoodies, navy, or cream.
+                  Try searching for oversized, heavyweight, graphic, navy, or cream.
                 </p>
               </div>
             ) : (
@@ -169,7 +175,8 @@ export default function SearchOverlay({
                           {p.name}
                         </p>
                         <p className="mt-0.5 text-[11px] text-muted-foreground">
-                          {COLLECTIONS[p.category]?.title ?? p.category}
+                          {(COLLECTIONS as Record<string, { title: string }>)[p.category]?.title ??
+                            formatMensTShirtCategoryLabel(p.category)}
                         </p>
                         <p className="mt-0.5 font-mono text-xs font-semibold text-silver">
                           {formatINR(p.price)}

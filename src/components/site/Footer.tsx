@@ -1,22 +1,61 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import { Heart, Home, Layers, LayoutGrid, User } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Logo } from "./Logo";
 import { useAuth } from "@/lib/auth";
 import { subscribeNewsletterServerFn } from "@/server/customers";
+import { getPublicSiteSocialConfigServerFn, type PublicSocialLinks } from "@/server/catalog";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { toCustomerErrorMessage } from "@/lib/safe-error";
+
+const FOOTER_HIDDEN_EXACT_ROUTES = new Set([
+  "/checkout",
+  "/cart",
+  "/login",
+  "/welcome",
+  "/complete-profile",
+]);
 
 export function shouldShowStorefrontFooter(pathname: string): boolean {
   const normalized =
     pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
-  return normalized === "/account";
+  if (FOOTER_HIDDEN_EXACT_ROUTES.has(normalized)) return false;
+  if (normalized === "/admin" || normalized.startsWith("/admin/")) return false;
+  return true;
 }
 
-export function Footer() {
+export function Footer({ socialLinks: initialSocialLinks }: { socialLinks?: PublicSocialLinks }) {
   const [email, setEmail] = useState("");
   const [subscribing, setSubscribing] = useState(false);
+  const [socialLinks, setSocialLinks] = useState<PublicSocialLinks>(initialSocialLinks || {});
   const { user, sessionToken } = useAuth();
+
+  useEffect(() => {
+    if (initialSocialLinks) {
+      setSocialLinks(initialSocialLinks);
+      return;
+    }
+    let active = true;
+    Promise.resolve(getPublicSiteSocialConfigServerFn())
+      .then((res) => {
+        if (active && res && typeof res === "object") {
+          setSocialLinks(res);
+        }
+      })
+      .catch(() => {
+        // Safe ignore in offline/unit-test environments
+      });
+    return () => {
+      active = false;
+    };
+  }, [initialSocialLinks]);
+
+  const configuredSocialEntries = [
+    { key: "instagram", label: "Instagram", href: socialLinks.instagram },
+    { key: "facebook", label: "Facebook", href: socialLinks.facebook },
+    { key: "youtube", label: "YouTube", href: socialLinks.youtube },
+    { key: "x", label: "X", href: socialLinks.x },
+  ].filter((item): item is { key: string; label: string; href: string } => Boolean(item.href));
 
   return (
     <footer className="border-t border-border bg-navy-deep pb-24 lg:pb-0">
@@ -24,8 +63,8 @@ export function Footer() {
         <div className="col-span-2 min-w-0 md:col-span-3 lg:col-span-2">
           <Logo />
           <p className="mt-4 max-w-sm text-sm text-muted-foreground">
-            Premium apparel for everyday movement. Modern, versatile and long-lasting wardrobe
-            essentials, designed in India.
+            Exclusively men&apos;s T-shirts in 200, 210, and 240 GSM combed cotton, tailored and
+            dispatched across India.
           </p>
           <form
             className="mt-6 flex w-full max-w-sm gap-2"
@@ -46,7 +85,7 @@ export function Footer() {
                 await subscribeNewsletterServerFn({
                   data: { authToken: sessionToken ?? undefined, email: v },
                 });
-                toast.success("Subscribed. Welcome to private CAVENHUSRT releases.");
+                toast.success("Subscribed. Welcome to private CAVENHURST releases.");
                 setEmail("");
               } catch (err) {
                 toast.error(
@@ -57,7 +96,11 @@ export function Footer() {
               }
             }}
           >
+            <label htmlFor="footer-newsletter-email" className="sr-only">
+              Newsletter email address
+            </label>
             <input
+              id="footer-newsletter-email"
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -79,21 +122,22 @@ export function Footer() {
         <FooterCol
           title="Shop"
           links={[
-            ["/shop", "Shop All"],
+            ["/shop", "Shop All Tees"],
             ["/new-arrivals", "New Arrivals"],
             ["/sale", "Sale"],
-            ["/mens", "Men's Collection"],
+            ["/mens", "Men's T-Shirts"],
           ]}
         />
 
         <FooterCol
           title="Collections"
           links={[
-            ["/collections/t-shirts", "T-Shirts"],
-            ["/collections/hoodies", "Hoodies"],
-            ["/collections/oversized", "Oversized"],
-            ["/collections/graphic", "Graphic"],
-            ["/collections/fan-edition", "Fan Edition"],
+            ["/collections/t-shirts", "All Men's Tees"],
+            ["/collections/oversized", "Oversized Tees"],
+            ["/collections/heavyweight", "Heavyweight 240 GSM"],
+            ["/collections/graphic", "Printed & Graphic Tees"],
+            ["/collections/essentials", "Basic & Minimal Tees"],
+            ["/collections/fan-edition", "Fan Edition Tees"],
           ]}
         />
 
@@ -102,6 +146,7 @@ export function Footer() {
           links={[
             ["/shipping-returns", "Shipping & Returns"],
             ["/faqs", "FAQs"],
+            ["/track-order", "Track Order"],
             ["/contact", "Contact Us"],
           ]}
         />
@@ -109,7 +154,7 @@ export function Footer() {
         <FooterCol
           title="Company"
           links={[
-            ["/about", "About CAVENHUSRT"],
+            ["/about", "About CAVENHURST"],
             ["/privacy", "Privacy Policy"],
             ["/terms", "Terms & Conditions"],
           ]}
@@ -118,7 +163,24 @@ export function Footer() {
 
       <div className="border-t border-border">
         <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 px-4 py-5 text-xs text-muted-foreground sm:flex-row">
-          <span>© {new Date().getFullYear()} CAVENHUSRT. All rights reserved.</span>
+          <div className="flex flex-wrap items-center justify-center gap-4 sm:justify-start">
+            <span>© {new Date().getFullYear()} CAVENHURST. All rights reserved.</span>
+            {configuredSocialEntries.length > 0 && (
+              <nav aria-label="Official social media profiles" className="flex items-center gap-3">
+                {configuredSocialEntries.map((item) => (
+                  <a
+                    key={item.key}
+                    href={item.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-silver underline-offset-4 hover:text-foreground hover:underline"
+                  >
+                    {item.label}
+                  </a>
+                ))}
+              </nav>
+            )}
+          </div>
           <span className="flex flex-wrap justify-center gap-2">
             {["UPI", "VISA", "Mastercard", "RuPay", "COD"].map((p) => (
               <span key={p} className="rounded border border-border px-2 py-1 font-semibold">

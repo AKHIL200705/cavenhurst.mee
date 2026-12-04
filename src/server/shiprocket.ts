@@ -1271,7 +1271,7 @@ function sanitizeTrackingItems(rawItems: unknown): NonNullable<TrackingOrderDTO[
         (rawSlug !== undefined && rawSlug !== null && p.slug === String(rawSlug)) ||
         (rawName && p.name.toLowerCase() === rawName.toLowerCase()),
     );
-    const resolvedTitle = rawName || productMeta?.name || "CAVENHUSRT Piece";
+    const resolvedTitle = rawName || productMeta?.name || "CAVENHURST T-Shirt";
     const rawImage =
       typeof item["image"] === "string" && item["image"].trim()
         ? item["image"].trim()
@@ -3765,7 +3765,7 @@ export async function updateCodRemittanceAndRtoState(params: {
 }
 
 /**
- * Safely dispatches an already-paid CAVENHUSRT order to Shiprocket (idempotent).
+ * Safely dispatches an already-paid CAVENHURST order to Shiprocket (idempotent).
  * Called cleanly from Razorpay payment confirmation and Razorpay server webhooks.
  */
 export async function dispatchShiprocketForPaidOrder(
@@ -3838,7 +3838,7 @@ export async function dispatchShiprocketForPaidOrder(
         typeof (it["slug"] ?? it["productSlug"] ?? it["product_slug"]) === "string"
           ? String(it["slug"] ?? it["productSlug"] ?? it["product_slug"])
           : undefined,
-      name: String(it["name"] || it["title"] || "CAVENHUSRT Tee"),
+      name: String(it["name"] || it["title"] || "CAVENHURST Tee"),
       size: typeof it["size"] === "string" ? it["size"] : undefined,
       color: typeof it["color"] === "string" ? it["color"] : undefined,
       qty: Math.max(1, Number(it["qty"] ?? it["quantity"] ?? 1) || 1),

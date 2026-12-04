@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
-import { Check, Eye, Heart, ShoppingBag } from "lucide-react";
-import { Suspense, lazy, memo, useEffect, useState, type ComponentType } from "react";
+import { Check, Eye, Heart, ShoppingBag, Star } from "lucide-react";
+import { Suspense, lazy, memo, useState, type ComponentType } from "react";
 import { useStore } from "@/lib/store";
 import {
   getProductPriceIntegrity,
@@ -57,13 +57,6 @@ export const ProductCard = memo(function ProductCard({
   const [justAdded, setJustAdded] = useState(false);
   const [quickViewOpen, setQuickViewOpen] = useState(false);
   const [mountQuickView, setMountQuickView] = useState(false);
-
-  useEffect(() => {
-    const id = setTimeout(() => {
-      void preloadQuickView();
-    }, 50);
-    return () => clearTimeout(id);
-  }, []);
   const productSizes = getProductSizes(p);
   const [quickSize, setQuickSize] = useState<Size | null>(
     () =>
@@ -229,6 +222,9 @@ export const ProductCard = memo(function ProductCard({
             onMouseEnter={() => {
               void preloadQuickView();
             }}
+            onFocus={() => {
+              void preloadQuickView();
+            }}
             className="h-8 w-8 rounded-full border border-border bg-paper/95 text-paper-foreground opacity-90 shadow-sm hover:bg-paper sm:h-9 sm:w-9 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
           >
             <Eye className="h-4 w-4" />
@@ -256,6 +252,14 @@ export const ProductCard = memo(function ProductCard({
           >
             {p.name}
           </Link>
+
+          {p.ratingSummary && p.ratingSummary.reviewCount > 0 && (
+            <div className="flex items-center gap-1 text-[11px] font-semibold text-paper-foreground/80">
+              <Star className="h-3 w-3 fill-amber-400 text-amber-500" aria-hidden="true" />
+              <span>{p.ratingSummary.averageRating.toFixed(1)}</span>
+              <span className="text-paper-foreground/60">({p.ratingSummary.reviewCount})</span>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             {priceIntegrity.valid ? (

@@ -4,14 +4,8 @@ import teeCream from "@/assets/tee-cream.webp";
 import teeCreamSm from "@/assets/tee-cream-sm.webp";
 import teeGraphic from "@/assets/tee-graphic.webp";
 import teeGraphicSm from "@/assets/tee-graphic-sm.webp";
-import hoodieNavy from "@/assets/hoodie-navy.webp";
-import { resolveEstimatedGarmentWeightGrams, resolveProductGsm } from "./weights";
-import hoodieNavySm from "@/assets/hoodie-navy-sm.webp";
-import jacketNavy from "@/assets/jacket-navy.webp";
-import jacketNavySm from "@/assets/jacket-navy-sm.webp";
 import { validateCatalogProductPricing } from "@/lib/pricing";
-import hero from "@/assets/hero-urban-motion.webp";
-import heroSm from "@/assets/hero-urban-motion-sm.webp";
+import { resolveEstimatedGarmentWeightGrams, resolveProductGsm } from "./weights";
 import fabricNavy from "@/assets/fabric-navy.webp";
 import fabricNavySm from "@/assets/fabric-navy-sm.webp";
 import teeSilver from "@/assets/tee-silver.webp";
@@ -22,10 +16,6 @@ import teeBlack from "@/assets/tee-black.webp";
 import teeBlackSm from "@/assets/tee-black-sm.webp";
 import teeSky from "@/assets/tee-sky.webp";
 import teeSkySm from "@/assets/tee-sky-sm.webp";
-import hoodieBlack from "@/assets/hoodie-black.webp";
-import hoodieBlackSm from "@/assets/hoodie-black-sm.webp";
-import hoodieSilver from "@/assets/hoodie-silver.webp";
-import hoodieSilverSm from "@/assets/hoodie-silver-sm.webp";
 import graphicNavy from "@/assets/tee-graphic-navy.webp";
 import graphicNavySm from "@/assets/tee-graphic-navy-sm.webp";
 import fanBlack from "@/assets/tee-fan-black.webp";
@@ -36,16 +26,6 @@ import fanWhiteSm from "@/assets/tee-fan-white-sm.webp";
 const PRODUCT_ASSET_BY_FILENAME: Record<string, string> = {
   "fabric-navy.jpg": fabricNavy,
   "fabric-navy.webp": fabricNavy,
-  "hero-urban-motion.jpg": hero,
-  "hero-urban-motion.webp": hero,
-  "hoodie-black.jpg": hoodieBlack,
-  "hoodie-black.webp": hoodieBlack,
-  "hoodie-navy.jpg": hoodieNavy,
-  "hoodie-navy.webp": hoodieNavy,
-  "hoodie-silver.jpg": hoodieSilver,
-  "hoodie-silver.webp": hoodieSilver,
-  "jacket-navy.jpg": jacketNavy,
-  "jacket-navy.webp": jacketNavy,
   "tee-black.jpg": teeBlack,
   "tee-black.webp": teeBlack,
   "tee-cream.jpg": teeCream,
@@ -70,11 +50,6 @@ const PRODUCT_ASSET_BY_FILENAME: Record<string, string> = {
 
 const SRCSET_BY_ASSET_URL: Record<string, string> = {
   [fabricNavy]: `${fabricNavySm} 800w, ${fabricNavy} 1600w`,
-  [hero]: `${heroSm} 800w, ${hero} 1600w`,
-  [hoodieBlack]: `${hoodieBlackSm} 480w, ${hoodieBlack} 800w`,
-  [hoodieNavy]: `${hoodieNavySm} 480w, ${hoodieNavy} 800w`,
-  [hoodieSilver]: `${hoodieSilverSm} 480w, ${hoodieSilver} 800w`,
-  [jacketNavy]: `${jacketNavySm} 480w, ${jacketNavy} 800w`,
   [teeBlack]: `${teeBlackSm} 480w, ${teeBlack} 800w`,
   [teeCream]: `${teeCreamSm} 480w, ${teeCream} 800w`,
   [fanBlack]: `${fanBlackSm} 480w, ${fanBlack} 800w`,
@@ -89,17 +64,16 @@ const SRCSET_BY_ASSET_URL: Record<string, string> = {
 
 /**
  * Resolves raw `/src/assets/...` paths persisted in Supabase into Vite-bundled asset URLs
- * so images load cleanly in both dev mode and production builds.
+ * and rejects insecure `http://` external image URLs to prevent mixed-content warnings.
  */
 export function resolveProductAsset(src?: string | null): string {
   if (!src) return "";
   const trimmed = src.trim();
   if (!trimmed) return "";
-  if (
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("https://") ||
-    trimmed.startsWith("data:")
-  ) {
+  if (trimmed.startsWith("http://")) {
+    return trimmed.replace(/^http:\/\//i, "https://");
+  }
+  if (trimmed.startsWith("https://") || trimmed.startsWith("data:image/")) {
     return trimmed;
   }
   if (trimmed.includes("/assets/") && !trimmed.includes("/src/assets/")) {
@@ -107,7 +81,9 @@ export function resolveProductAsset(src?: string | null): string {
   }
   const cleanPath = trimmed.split("?")[0] || trimmed;
   const filename = cleanPath.split("/").pop() || cleanPath;
-  return PRODUCT_ASSET_BY_FILENAME[filename] || trimmed;
+  return (
+    PRODUCT_ASSET_BY_FILENAME[filename] || (trimmed.startsWith("/src/assets/") ? teeNavy : trimmed)
+  );
 }
 
 export function resolveProductSrcSet(src?: string | null): string | undefined {
@@ -252,11 +228,121 @@ export function validateAllowedOrderSizes(items: ReadonlyArray<{ size: string }>
   }
 }
 
+export const APPROVED_MENS_TSHIRT_CATEGORY_OPTIONS = [
+  { slug: "t-shirts", label: "Men's T-Shirts" },
+  { slug: "regular-fit", label: "Men's Regular-Fit T-Shirts" },
+  { slug: "oversized", label: "Men's Oversized T-Shirts" },
+  { slug: "heavyweight", label: "Men's Heavyweight T-Shirts" },
+  { slug: "graphic", label: "Men's Printed T-Shirts" },
+  { slug: "essentials", label: "Men's Basic T-Shirts" },
+  { slug: "minimal", label: "Men's Minimal T-Shirts" },
+  { slug: "fan-edition", label: "Men's Fan Edition Tees" },
+] as const;
+
+export const APPROVED_MENS_TSHIRT_CATEGORY_SLUGS = new Set<string>([
+  "t-shirts",
+  "mens-t-shirts",
+  "regular-fit",
+  "regular-fit-t-shirts",
+  "oversized",
+  "oversized-t-shirts",
+  "heavyweight",
+  "heavyweight-t-shirts",
+  "graphic",
+  "printed-t-shirts",
+  "essentials",
+  "basic-t-shirts",
+  "minimal",
+  "minimal-t-shirts",
+  "fan-edition",
+]);
+
+export const APPROVED_MENS_TSHIRT_GSMS = [200, 210, 240] as const;
+
+const PROHIBITED_APPAREL_TERM_RE =
+  /\b(women|woman|womens|ladies|lady|girl|girls|kids|kid|child|children|unisex|hoodies?|sweatshirts?|trousers?|jeans|chinos?|jackets?|coats?|outerwear|sweaters?|cardigans?|joggers?|tracksuits?|polos?|kurtas?|shorts?|blazers?)\b/i;
+
+export function hasProhibitedApparelTerms(...texts: Array<string | null | undefined>): boolean {
+  for (const raw of texts) {
+    if (!raw) continue;
+    if (PROHIBITED_APPAREL_TERM_RE.test(raw)) return true;
+    const withoutTees = raw.replace(/\bt[-\s]?shirts?\b/gi, " ");
+    if (/\bshirts?\b/i.test(withoutTees)) return true;
+  }
+  return false;
+}
+
+export function validateApprovedProductCategory(
+  categorySlug: string | null | undefined,
+  name?: string | null,
+  description?: string | null,
+): { valid: boolean; reason?: string } {
+  const cleanCat = (categorySlug || "").trim().toLowerCase();
+  if (!cleanCat) {
+    return { valid: false, reason: "Product category is required (Men's T-shirts only)." };
+  }
+  if (hasProhibitedApparelTerms(cleanCat, name, description)) {
+    return {
+      valid: false,
+      reason:
+        "CAVENHURST is exclusively a Men's T-shirts brand. Women's, kids', unisex, hoodies, sweatshirts, trousers, jeans, shirts, and jackets are not permitted.",
+    };
+  }
+  if (!APPROVED_MENS_TSHIRT_CATEGORY_SLUGS.has(cleanCat)) {
+    return {
+      valid: false,
+      reason: `Category "${categorySlug}" is not an approved Men's T-shirts category.`,
+    };
+  }
+  return { valid: true };
+}
+
+export function isApprovedMensTShirtProduct(
+  p: Pick<Product, "category" | "name" | "description">,
+): boolean {
+  return validateApprovedProductCategory(p.category, p.name, p.description).valid;
+}
+
+export function formatMensTShirtCategoryLabel(categorySlug?: string | null): string {
+  const clean = (categorySlug || "t-shirts").trim().toLowerCase();
+  const match = APPROVED_MENS_TSHIRT_CATEGORY_OPTIONS.find((opt) => opt.slug === clean);
+  if (match) return match.label;
+  if (clean === "regular-fit-t-shirts") return "Men's Regular-Fit T-Shirts";
+  if (clean === "oversized-t-shirts") return "Men's Oversized T-Shirts";
+  if (clean === "heavyweight-t-shirts") return "Men's Heavyweight T-Shirts";
+  if (clean === "printed-t-shirts") return "Men's Printed T-Shirts";
+  if (clean === "basic-t-shirts") return "Men's Basic T-Shirts";
+  if (clean === "minimal-t-shirts") return "Men's Minimal T-Shirts";
+  return "Men's T-Shirts";
+}
+
+export type ProductRatingSummary = {
+  averageRating: number;
+  reviewCount: number;
+};
+
 export type Product = {
   slug: string;
   name: string;
-  category: "t-shirts" | "hoodies";
-  tags: ("oversized" | "essentials" | "graphic" | "fan-edition")[];
+  category:
+    | "t-shirts"
+    | "regular-fit"
+    | "oversized"
+    | "heavyweight"
+    | "graphic"
+    | "essentials"
+    | "minimal"
+    | "fan-edition"
+    | (string & {});
+  tags: (
+    | "oversized"
+    | "heavyweight"
+    | "essentials"
+    | "minimal"
+    | "graphic"
+    | "fan-edition"
+    | "regular-fit"
+  )[];
   /** photo per colour name */
   colorImages?: Record<string, string> | undefined;
   price: number;
@@ -274,7 +360,7 @@ export type Product = {
   images: string[];
   description: string;
   fabric: string;
-  /** Fabric GSM density (e.g. 200 or 240) */
+  /** Fabric GSM density (e.g. 200, 210, or 240) */
   gsm?: number | undefined;
   /** Optional per-variant or per-size weight overrides in grams (`Color|Size` or `Size` -> grams) */
   variantWeights?: Record<string, number> | undefined;
@@ -282,6 +368,7 @@ export type Product = {
   isNew: boolean;
   sold: number;
   rank: number;
+  ratingSummary?: ProductRatingSummary | undefined;
 };
 
 const C = {
@@ -300,14 +387,14 @@ export const PRODUCTS: Product[] = [
     slug: "signature-oversized-tee",
     name: "Signature Oversized Tee",
     category: "t-shirts",
-    tags: ["oversized", "essentials"],
+    tags: ["oversized", "heavyweight", "essentials"],
     price: 879,
     mrp: 1099,
     colors: [C.navy, C.silver, C.white],
     stock: full,
-    images: [teeNavy, hero],
+    images: [teeNavy],
     description:
-      "Our signature heavyweight tee with a dropped shoulder and a boxy, relaxed silhouette.",
+      "Our signature men's heavyweight tee with a dropped shoulder and a boxy, relaxed silhouette.",
     fabric: "100% combed cotton, 240 GSM",
     gsm: 240,
     fit: "Oversized",
@@ -319,13 +406,13 @@ export const PRODUCTS: Product[] = [
     slug: "relaxed-essential-tee",
     name: "Relaxed Essential Tee",
     category: "t-shirts",
-    tags: ["essentials"],
+    tags: ["essentials", "minimal"],
     price: 749,
     mrp: 999,
     colors: [C.cream, C.silver, C.navy],
     stock: full,
     images: [teeCream],
-    description: "A soft, relaxed everyday tee designed to be worn on repeat.",
+    description: "A soft, relaxed everyday men's tee designed to be worn on repeat.",
     fabric: "100% combed cotton, 200 GSM",
     gsm: 200,
     fit: "Relaxed",
@@ -337,13 +424,14 @@ export const PRODUCTS: Product[] = [
     slug: "mythic-graphic-tee",
     name: "Mythic Graphic Tee",
     category: "t-shirts",
-    tags: ["graphic", "oversized"],
+    tags: ["graphic", "oversized", "heavyweight"],
     price: 839,
     mrp: 1199,
     colors: [C.black, C.silver, C.navy],
     stock: full,
     images: [teeGraphic],
-    description: "Classical sculpture artwork screen-printed on a heavyweight oversized base.",
+    description:
+      "Classical sculpture artwork screen-printed on a men's heavyweight oversized base.",
     fabric: "100% cotton, 240 GSM, puff-print",
     gsm: 240,
     fit: "Oversized",
@@ -352,54 +440,17 @@ export const PRODUCTS: Product[] = [
     rank: 3,
   },
   {
-    slug: "classic-hoodie",
-    name: "Classic Hoodie",
-    category: "hoodies",
-    tags: ["essentials"],
-    price: 2299,
-    mrp: 2299,
-    colors: [C.navy, C.silver, C.black],
-    stock: full,
-    images: [hoodieNavy, hero],
-    description: "Brushed-back fleece hoodie with a double-layer hood and kangaroo pocket.",
-    fabric: "80% cotton / 20% polyester, 360 GSM fleece",
-    gsm: 360,
-    fit: "Regular",
-    isNew: true,
-    sold: 650,
-    rank: 4,
-  },
-  {
-    slug: "urban-motion-hoodie",
-    name: "Urban Motion Hoodie",
-    category: "hoodies",
-    tags: ["oversized"],
-    price: 2499,
-    mrp: 2999,
-    colors: [C.navy, C.black],
-    stock: { S: 5, M: 9, L: 7, XL: 3 },
-    images: [hero, hoodieNavy],
-    description:
-      "The campaign hoodie. Heavyweight, oversized and finished with a silver wing emblem.",
-    fabric: "100% cotton French terry, 400 GSM",
-    gsm: 400,
-    fit: "Oversized",
-    isNew: false,
-    sold: 820,
-    rank: 5,
-  },
-  {
     slug: "fan-edition-18-tee",
     name: "Fan Edition No.18 Tee",
     category: "t-shirts",
-    tags: ["fan-edition", "oversized", "graphic"],
+    tags: ["fan-edition", "oversized", "heavyweight", "graphic"],
     price: 1199,
     mrp: 1499,
     colors: [C.black, C.white],
     colorImages: { "Jet Black": fanBlack, "Pure White": fanWhite },
     stock: full,
     images: [fanBlack],
-    description: "Stadium-night fan edition with a bold No.18 crest. Heavyweight oversized fit.",
+    description: "Stadium-night men's fan edition with a bold No.18 crest in heavyweight 240 GSM.",
     fabric: "100% cotton, 240 GSM",
     gsm: 240,
     fit: "Oversized",
@@ -411,13 +462,13 @@ export const PRODUCTS: Product[] = [
     slug: "logo-classic-tee",
     name: "Logo Classic Tee",
     category: "t-shirts",
-    tags: ["essentials", "graphic"],
+    tags: ["essentials", "minimal", "regular-fit"],
     price: 959,
     mrp: 1199,
     colors: [C.white, C.navy],
     stock: full,
     images: [teeCream],
-    description: "Clean classic tee with the CAVENHUSRT wordmark.",
+    description: "Clean regular-fit men's classic tee with the CAVENHURST wordmark.",
     fabric: "100% combed cotton, 220 GSM",
     gsm: 220,
     fit: "Regular",
@@ -435,7 +486,7 @@ export const PRODUCTS: Product[] = [
     colors: [C.navy, C.silver, C.white],
     stock: full,
     images: [teeNavy],
-    description: "Sport-inspired panelled tee with contrast piping along the sleeves.",
+    description: "Sport-inspired men's panelled tee with contrast piping along the sleeves.",
     fabric: "Cotton-poly blend, 230 GSM",
     gsm: 230,
     fit: "Oversized",
@@ -447,37 +498,19 @@ export const PRODUCTS: Product[] = [
     slug: "flow-print-tee",
     name: "Flow Print Tee",
     category: "t-shirts",
-    tags: ["graphic"],
+    tags: ["graphic", "heavyweight"],
     price: 1039,
     mrp: 1299,
     colors: [C.black, C.navy],
     stock: full,
     images: [teeGraphic],
-    description: "Abstract flowing-fabric print on a premium heavyweight tee.",
+    description: "Abstract flowing-fabric print on a premium men's heavyweight tee.",
     fabric: "100% cotton, 240 GSM",
     gsm: 240,
     fit: "Oversized",
     isNew: false,
     sold: 390,
     rank: 9,
-  },
-  {
-    slug: "midnight-zip-hoodie",
-    name: "Midnight Zip Hoodie",
-    category: "hoodies",
-    tags: ["essentials"],
-    price: 2599,
-    mrp: 2999,
-    colors: [C.navy, C.silver],
-    stock: {},
-    images: [hoodieNavy],
-    description: "Full-zip fleece hoodie for layering through the city.",
-    fabric: "80% cotton / 20% polyester fleece",
-    gsm: 360,
-    fit: "Regular",
-    isNew: false,
-    sold: 280,
-    rank: 10,
   },
   {
     slug: "fan-edition-crest-tee",
@@ -490,7 +523,7 @@ export const PRODUCTS: Product[] = [
     colorImages: { "Jet Black": fanBlack, "Pure White": fanWhite },
     stock: full,
     images: [fanWhite],
-    description: "Matchday crest tee for the stands and the streets.",
+    description: "Men's matchday crest tee for the stands and the streets.",
     fabric: "100% cotton, 220 GSM",
     gsm: 220,
     fit: "Relaxed",
@@ -502,13 +535,13 @@ export const PRODUCTS: Product[] = [
     slug: "sky-essential-tee",
     name: "Sky Essential Tee",
     category: "t-shirts",
-    tags: ["essentials"],
+    tags: ["essentials", "minimal"],
     price: 749,
     mrp: 999,
     colors: [C.sky, C.white],
     stock: full,
     images: [teeCream],
-    description: "Your everyday essential in a soft sky tone.",
+    description: "Everyday men's basic tee in a soft sky tone.",
     fabric: "100% combed cotton, 200 GSM",
     gsm: 200,
     fit: "Relaxed",
@@ -520,29 +553,53 @@ export const PRODUCTS: Product[] = [
 
 export const COLLECTIONS = {
   "t-shirts": {
-    title: "T-Shirts",
-    tagline: "Premium tees for everyday movement.",
-    filter: (p: Product) => p.category === "t-shirts",
-  },
-  hoodies: {
-    title: "Hoodies",
-    tagline: "Heavyweight comfort, built for the city.",
-    filter: (p: Product) => p.category === "hoodies",
+    title: "Men's T-Shirts",
+    tagline: "Tailored exclusively for men — 200, 210 & 240 GSM cotton silhouettes.",
+    filter: (p: Product) => isApprovedMensTShirtProduct(p),
   },
   oversized: {
-    title: "Oversized",
-    tagline: "Boxy silhouettes. Effortless drape.",
-    filter: (p: Product) => p.tags.includes("oversized"),
+    title: "Oversized Tees",
+    tagline: "Dropped shoulders, boxy men's cuts, and effortless drape.",
+    filter: (p: Product) =>
+      isApprovedMensTShirtProduct(p) &&
+      (p.tags.includes("oversized") ||
+        p.category === "oversized" ||
+        p.fit.toLowerCase().includes("oversized")),
+  },
+  heavyweight: {
+    title: "Heavyweight Tees",
+    tagline: "Structured 240 GSM combed cotton built for everyday shape retention.",
+    filter: (p: Product) =>
+      isApprovedMensTShirtProduct(p) &&
+      (p.tags.includes("heavyweight") ||
+        p.category === "heavyweight" ||
+        (resolveProductGsm({ gsm: p.gsm, fabric: p.fabric, category: p.category, fit: p.fit }) ??
+          0) >= 240),
   },
   graphic: {
-    title: "Graphics",
-    tagline: "Art you can wear.",
-    filter: (p: Product) => p.tags.includes("graphic"),
+    title: "Printed & Graphic Tees",
+    tagline: "Statement men's back prints and crisp puff-ink artwork.",
+    filter: (p: Product) =>
+      isApprovedMensTShirtProduct(p) && (p.tags.includes("graphic") || p.category === "graphic"),
+  },
+  essentials: {
+    title: "Basic & Minimal Tees",
+    tagline: "Clean regular and relaxed men's essentials made to wear on repeat.",
+    filter: (p: Product) =>
+      isApprovedMensTShirtProduct(p) &&
+      (p.tags.includes("essentials") ||
+        p.tags.includes("minimal") ||
+        p.tags.includes("regular-fit") ||
+        p.category === "essentials" ||
+        p.category === "minimal" ||
+        p.category === "regular-fit"),
   },
   "fan-edition": {
-    title: "Fan Edition",
-    tagline: "Wear your game.",
-    filter: (p: Product) => p.tags.includes("fan-edition"),
+    title: "Fan Edition Tees",
+    tagline: "Limited men's matchday crest tees crafted in breathable combed cotton.",
+    filter: (p: Product) =>
+      isApprovedMensTShirtProduct(p) &&
+      (p.tags.includes("fan-edition") || p.category === "fan-edition"),
   },
 } as const;
 export type CollectionSlug = keyof typeof COLLECTIONS;
@@ -601,7 +658,6 @@ export const COLOR_PHOTOS: Record<string, Record<string, string>> = {
     "Jet Black": teeBlack,
     "Sky Blue": teeSky,
   },
-  hoodies: { "Midnight Navy": hoodieNavy, "Silver Grey": hoodieSilver, "Jet Black": hoodieBlack },
   graphic: { "Jet Black": teeGraphic, "Midnight Navy": graphicNavy, "Silver Grey": teeGraphic },
 };
 /** The photo to show for a product in the chosen colour. */
@@ -612,7 +668,7 @@ export const imageFor = (p: Product, color?: string) => {
     p.colorImages ??
     (p.slug === "mythic-graphic-tee" || p.slug === "flow-print-tee"
       ? COLOR_PHOTOS["graphic"]
-      : COLOR_PHOTOS[p.category]);
+      : COLOR_PHOTOS[p.category] || COLOR_PHOTOS["t-shirts"]);
   const mapped = map?.[color];
   return (mapped ? resolveProductAsset(mapped) : "") || primary;
 };

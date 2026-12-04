@@ -54,12 +54,9 @@ afterEach(() => {
   cleanup();
 });
 
-describe("Navigation consolidation & Account-only Footer visibility", () => {
-  it("shows storefront footer strictly on /account and hides it across shopping & browsing routes", () => {
-    expect(shouldShowStorefrontFooter("/account")).toBe(true);
-    expect(shouldShowStorefrontFooter("/account/")).toBe(true);
-
-    const hiddenRoutes = [
+describe("Navigation consolidation & Footer visibility", () => {
+  it("shows storefront footer on public storefront & account pages while hiding on utility/admin flows", () => {
+    const visibleRoutes = [
       "/",
       "/shop",
       "/collections/t-shirts",
@@ -68,8 +65,6 @@ describe("Navigation consolidation & Account-only Footer visibility", () => {
       "/sale",
       "/mens",
       "/product/signature-oversized-tee",
-      "/cart",
-      "/checkout",
       "/wishlist",
       "/search",
       "/contact",
@@ -78,23 +73,47 @@ describe("Navigation consolidation & Account-only Footer visibility", () => {
       "/shipping-returns",
       "/privacy",
       "/terms",
-      "/login",
-      "/complete-profile",
+      "/account",
+      "/account/",
       "/account/orders",
+    ];
+    for (const route of visibleRoutes) {
+      expect(shouldShowStorefrontFooter(route)).toBe(true);
+    }
+
+    const hiddenRoutes = [
+      "/cart",
+      "/checkout",
+      "/login",
+      "/welcome",
+      "/complete-profile",
+      "/admin",
+      "/admin/login",
     ];
     for (const route of hiddenRoutes) {
       expect(shouldShowStorefrontFooter(route)).toBe(false);
     }
   });
 
-  it("removes duplicate My Orders & Account columns from Footer", () => {
-    render(<Footer />);
+  it("renders Men's T-shirt navigation links without hoodies or unconfigured social handles", () => {
+    render(<Footer socialLinks={{}} />);
 
     expect(screen.queryByRole("heading", { name: /my orders/i })).toBeNull();
-    expect(screen.queryByRole("link", { name: /^my orders$/i })).toBeNull();
-    expect(screen.queryByRole("link", { name: /track order/i })).toBeNull();
+    expect(screen.queryByRole("link", { name: /hoodies/i })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: /official social media/i })).toBeNull();
+    expect(screen.getByRole("link", { name: /track order/i })).toHaveAttribute(
+      "href",
+      "/track-order",
+    );
     expect(screen.getByRole("heading", { name: /^shop$/i })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /^support$/i })).toBeInTheDocument();
+
+    cleanup();
+    render(<Footer socialLinks={{ instagram: "https://instagram.com/cavenhurst" }} />);
+    expect(screen.getByRole("link", { name: "Instagram" })).toHaveAttribute(
+      "href",
+      "https://instagram.com/cavenhurst",
+    );
   });
 
   it("renders a single dedicated Wishlist nav link in Header & BottomNav and removes duplicates from MobileNavSheet and Account", () => {
@@ -123,9 +142,11 @@ describe("Navigation consolidation & Account-only Footer visibility", () => {
     expect(bottomNavWishlistLinks[0]).toHaveAttribute("href", "/wishlist");
   });
 
-  it("excludes /track-order from public XML sitemap", async () => {
-    const xml = await generateSitemapXml("https://www.cavenhusrt.in");
+  it("excludes /track-order and legacy hoodies from public XML sitemap", async () => {
+    const xml = await generateSitemapXml("https://cavenhusrt.in");
     expect(xml).not.toContain("/track-order");
-    expect(xml).toContain("https://www.cavenhusrt.in/shop");
+    expect(xml).not.toContain("/collections/hoodies");
+    expect(xml).toContain("https://cavenhusrt.in/shop");
+    expect(xml).toContain("https://cavenhusrt.in/collections/t-shirts");
   });
 });

@@ -13,4 +13,4 @@ Disallow: /track-order
 Disallow: /welcome
 Disallow: /wishlist
 
-Sitemap: https://www.cavenhusrt.in/sitemap.xml
+Sitemap: https://cavenhusrt.in/sitemap.xml

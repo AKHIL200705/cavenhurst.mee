@@ -1152,12 +1152,24 @@ export interface ApiRouteResult {
   body: Record<string, unknown>;
 }
 
+export interface CreateOrderApiContext {
+  authUser?: {
+    id: string;
+    email?: string | null | undefined;
+    customerUuid?: string | null | undefined;
+  };
+  requireLinkedOrder?: boolean | undefined;
+}
+
 /**
  * REST handler logic for POST /api/create-order.
  * Validates minimum 100 paise amount, delegates order creation to Razorpay SDK,
- * and returns 400/401/500 error codes cleanly.
+ * and returns 400/401/403/500 error codes cleanly.
  */
-export async function processCreateOrderApi(rawBody: unknown): Promise<ApiRouteResult> {
+export async function processCreateOrderApi(
+  rawBody: unknown,
+  context?: CreateOrderApiContext,
+): Promise<ApiRouteResult> {
   const payload = (rawBody && typeof rawBody === "object" ? rawBody : {}) as Record<
     string,
     unknown
@@ -1208,24 +1220,53 @@ export async function processCreateOrderApi(rawBody: unknown): Promise<ApiRouteR
         : typeof notes?.["orderId"] === "string"
           ? notes["orderId"].trim()
           : "";
+
+  if (context?.requireLinkedOrder && !linkedOrderId) {
+    return {
+      status: 400,
+      body: { error: "A valid order reference (orderId) is required." },
+    };
+  }
+
   if (linkedOrderId) {
     const sql = getDb();
-    let orderTotalRow: { total: number; payment_status: string | null } | null;
+    let orderTotalRow: {
+      total: number;
+      payment_status: string | null;
+      user_id?: string | null;
+      customer_id?: string | null;
+      customer_email?: string | null;
+    } | null;
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
       linkedOrderId,
     );
     if (sql && isUuid) {
-      const [row] = await sql<{ total: number; payment_status: string | null }[]>`
-        SELECT total, payment_status FROM public.orders WHERE id = ${linkedOrderId}::uuid LIMIT 1
+      const [row] = await sql<
+        {
+          total: number;
+          payment_status: string | null;
+          user_id: string | null;
+          customer_id: string | null;
+          customer_email: string | null;
+        }[]
+      >`
+        SELECT total, payment_status, user_id, customer_id, customer_email FROM public.orders WHERE id = ${linkedOrderId}::uuid LIMIT 1
       `.catch(() => []);
       orderTotalRow = row || null;
     } else {
       const { data: row } = await supabaseAdmin
         .from("orders")
-        .select("total, payment_status")
+        .select("total, payment_status, user_id, customer_id, customer_email")
         .eq(isUuid ? "id" : "order_number", linkedOrderId)
         .maybeSingle();
-      orderTotalRow = (row as { total: number; payment_status: string | null } | null) || null;
+      orderTotalRow =
+        (row as {
+          total: number;
+          payment_status: string | null;
+          user_id: string | null;
+          customer_id: string | null;
+          customer_email: string | null;
+        } | null) || null;
     }
 
     if (!orderTotalRow) {
@@ -1234,6 +1275,27 @@ export async function processCreateOrderApi(rawBody: unknown): Promise<ApiRouteR
         body: { error: "Referenced order could not be found." },
       };
     }
+
+    if (context?.authUser) {
+      const caller = context.authUser;
+      const callerEmail = caller.email?.toLowerCase().trim() || "";
+      const ownsOrder =
+        (orderTotalRow.user_id && orderTotalRow.user_id === caller.id) ||
+        (caller.customerUuid &&
+          orderTotalRow.customer_id &&
+          orderTotalRow.customer_id === caller.customerUuid) ||
+        (!orderTotalRow.user_id &&
+          !orderTotalRow.customer_id &&
+          callerEmail &&
+          orderTotalRow.customer_email?.toLowerCase().trim() === callerEmail);
+      if (!ownsOrder) {
+        return {
+          status: 403,
+          body: { error: "Forbidden: This order belongs to another account." },
+        };
+      }
+    }
+
     if (orderTotalRow.payment_status === "paid") {
       return {
         status: 400,

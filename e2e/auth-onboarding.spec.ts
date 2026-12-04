@@ -70,9 +70,9 @@ test.describe("Customer Registration, OTP Verification, Welcome & Profile Comple
     // 3. First-time authenticated session must route directly to /welcome
     await page.waitForURL(/\/welcome/, { timeout: 25_000 });
     await expect(page.getByRole("heading", { name: /WELCOME/i })).toBeVisible();
-    await expect(page.getByText("TO CAVENHUSRT", { exact: true })).toBeVisible();
+    await expect(page.getByText("TO CAVENHURST", { exact: true })).toBeVisible();
 
-    const exploreBtn = page.getByRole("button", { name: /EXPLORE CAVENHUSRT/i });
+    const exploreBtn = page.getByRole("button", { name: /EXPLORE CAVENHURST/i });
     await exploreBtn.click();
 
     await page.waitForURL((u) => u.pathname === "/", { timeout: 20_000 });

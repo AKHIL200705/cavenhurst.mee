@@ -115,14 +115,7 @@ export function Header() {
               params={{ slug: "t-shirts" }}
               className="nav-link-underline hover:text-foreground transition-colors"
             >
-              Tees
-            </Link>
-            <Link
-              to="/collections/$slug"
-              params={{ slug: "hoodies" }}
-              className="nav-link-underline hover:text-foreground transition-colors"
-            >
-              Hoodies
+              All Tees
             </Link>
             <Link
               to="/collections/$slug"
@@ -130,6 +123,13 @@ export function Header() {
               className="nav-link-underline hover:text-foreground transition-colors"
             >
               Oversized
+            </Link>
+            <Link
+              to="/collections/$slug"
+              params={{ slug: "heavyweight" }}
+              className="nav-link-underline hover:text-foreground transition-colors"
+            >
+              240 GSM
             </Link>
             <button
               type="button"
@@ -160,7 +160,7 @@ export function Header() {
           </nav>
         </div>
 
-        <Link to="/" aria-label="CAVENHUSRT home" className="justify-self-center max-w-full">
+        <Link to="/" aria-label="CAVENHURST home" className="justify-self-center max-w-full">
           <Logo />
         </Link>
 
@@ -236,8 +236,8 @@ export function Header() {
                 {[
                   { to: "/new-arrivals", label: "New Arrivals" },
                   { to: "/sale", label: "Archive Offer" },
-                  { to: "/mens", label: "Men's Wardrobe" },
-                  { to: "/shop", label: "All Silhouettes" },
+                  { to: "/mens", label: "Men's T-Shirts" },
+                  { to: "/shop", label: "All Men's Tees" },
                 ].map((item) => (
                   <Link
                     key={item.to}
@@ -251,7 +251,7 @@ export function Header() {
               </div>
             </div>
 
-            <div className="col-span-9 grid grid-cols-5 gap-3">
+            <div className="col-span-9 grid grid-cols-3 gap-3">
               {Object.entries(COLLECTIONS).map(([slug, c]) => (
                 <Link
                   key={slug}

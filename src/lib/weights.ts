@@ -20,6 +20,17 @@ export const WEIGHT_ESTIMATES_200_GSM_GRAMS: Readonly<Record<GarmentWeightSize, 
 };
 
 /**
+ * Initial estimated garment-only weights (grams) for 210 GSM Men's T-shirts.
+ * Kept strictly independent from 200 GSM and 240 GSM until verified manufacturer weights override.
+ */
+export const WEIGHT_ESTIMATES_210_GSM_GRAMS: Readonly<Record<GarmentWeightSize, number>> = {
+  S: 235,
+  M: 265,
+  L: 295,
+  XL: 325,
+};
+
+/**
  * Initial estimated garment-only weights (grams) for 240 GSM oversized T-shirts.
  * Kept strictly independent from 200 GSM weights.
  */
@@ -32,11 +43,10 @@ export const WEIGHT_ESTIMATES_240_GSM_GRAMS: Readonly<Record<GarmentWeightSize, 
 
 const WEIGHT_TABLE_BY_GSM: Readonly<Record<number, Readonly<Record<GarmentWeightSize, number>>>> = {
   200: WEIGHT_ESTIMATES_200_GSM_GRAMS,
+  210: WEIGHT_ESTIMATES_210_GSM_GRAMS,
   220: { S: 250, M: 280, L: 310, XL: 340 },
   230: { S: 265, M: 295, L: 325, XL: 355 },
   240: WEIGHT_ESTIMATES_240_GSM_GRAMS,
-  360: { S: 520, M: 560, L: 610, XL: 660 },
-  400: { S: 580, M: 630, L: 680, XL: 730 },
 };
 
 const SIZE_ORDINAL_SCALE: Readonly<Record<GarmentWeightSize, number>> = {
@@ -91,9 +101,9 @@ export function resolveProductGsm(input: {
   }
   const cat = (input.category || "").trim().toLowerCase();
   const fit = (input.fit || "").trim().toLowerCase();
-  if (cat === "hoodies") return 360;
-  if (cat === "t-shirts") {
+  if (cat === "t-shirts" || cat.includes("tee") || cat.includes("t-shirt")) {
     if (fit.includes("oversized")) return 240;
+    if (fit.includes("heavyweight")) return 240;
     if (fit.includes("relaxed") || fit.includes("regular")) return 200;
   }
   return null;
@@ -159,14 +169,7 @@ export function resolveEstimatedGarmentWeightGrams(input: {
   }
 
   const cat = (input.category || "").trim().toLowerCase();
-  if (cat === "hoodies") {
-    return {
-      weightGrams: WEIGHT_TABLE_BY_GSM[360]![sizeKey ?? "M"],
-      gsm: 360,
-      source: "category_fallback",
-    };
-  }
-  if (cat === "t-shirts") {
+  if (cat === "t-shirts" || cat.includes("tee") || cat.includes("t-shirt")) {
     const inferredGsm = (input.fit || "").toLowerCase().includes("oversized") ? 240 : 200;
     return {
       weightGrams: WEIGHT_TABLE_BY_GSM[inferredGsm]![sizeKey ?? "M"],
@@ -257,17 +260,14 @@ export function calculateParcelDimensionsCm(
   const baseHeight = Math.max(1, Number(base.heightCm) || DEFAULT_PARCEL_DIMENSIONS_CM.heightCm);
 
   let stackUnits = 0;
-  let hasHoodie = false;
   for (const item of items) {
     const qty = Math.max(1, Math.round(Number(item.qty) || 1));
-    const isHoodie = (item.category || "").toLowerCase() === "hoodies";
-    if (isHoodie) hasHoodie = true;
-    stackUnits += qty * (isHoodie ? 2 : 1);
+    stackUnits += qty;
   }
   const effectiveUnits = Math.max(1, stackUnits);
 
-  const lengthCm = hasHoodie || effectiveUnits >= 5 ? Math.max(baseLength, 34) : baseLength;
-  const breadthCm = hasHoodie || effectiveUnits >= 5 ? Math.max(baseBreadth, 28) : baseBreadth;
+  const lengthCm = effectiveUnits >= 5 ? Math.max(baseLength, 34) : baseLength;
+  const breadthCm = effectiveUnits >= 5 ? Math.max(baseBreadth, 28) : baseBreadth;
   const heightCm = Math.min(28, baseHeight * Math.max(1, Math.ceil(effectiveUnits / 2)));
 
   return {

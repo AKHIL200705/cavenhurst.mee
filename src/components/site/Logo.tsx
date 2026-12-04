@@ -29,7 +29,7 @@ export function Logo({ compact = false }: { compact?: boolean }) {
       <WingMark className="h-7 w-auto shrink-0 sm:h-9" />
       {!compact && (
         <span className="whitespace-nowrap font-logo text-sm font-medium tracking-[0.12em] sm:text-xl sm:tracking-brand">
-          CAVENHUSRT
+          CAVENHURST
         </span>
       )}
     </span>

@@ -7,6 +7,7 @@ import {
 import {
   DEFAULT_PACKAGING_WEIGHT_GRAMS,
   WEIGHT_ESTIMATES_200_GSM_GRAMS,
+  WEIGHT_ESTIMATES_210_GSM_GRAMS,
   WEIGHT_ESTIMATES_240_GSM_GRAMS,
   applyCourierMinimumSlab,
   calculateParcelWeightBreakdown,
@@ -24,12 +25,23 @@ describe("200 GSM & 240 GSM initial garment weights & strict separation", () => 
       L: 280,
       XL: 310,
     });
+    expect(WEIGHT_ESTIMATES_210_GSM_GRAMS).toEqual({
+      S: 235,
+      M: 265,
+      L: 295,
+      XL: 325,
+    });
     expect(WEIGHT_ESTIMATES_240_GSM_GRAMS).toEqual({
       S: 280,
       M: 310,
       L: 340,
       XL: 370,
     });
+
+    expect(resolveEstimatedGarmentWeightGrams({ gsm: 210, size: "S" }).weightGrams).toBe(235);
+    expect(resolveEstimatedGarmentWeightGrams({ gsm: 210, size: "M" }).weightGrams).toBe(265);
+    expect(resolveEstimatedGarmentWeightGrams({ gsm: 210, size: "L" }).weightGrams).toBe(295);
+    expect(resolveEstimatedGarmentWeightGrams({ gsm: 210, size: "XL" }).weightGrams).toBe(325);
 
     // Automatic selection examples
     expect(resolveEstimatedGarmentWeightGrams({ gsm: 200, size: "S" }).weightGrams).toBe(220);

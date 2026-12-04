@@ -87,13 +87,21 @@ async function handleWebhookRoute(request: Request, url: URL): Promise<Response 
 
       return new Response(JSON.stringify({ status: "success" }), {
         status: 200,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
       });
     } catch (err) {
       console.error("[Razorpay Webhook] Error processing event:", err);
       return new Response(JSON.stringify({ error: "Internal webhook handler error" }), {
         status: 500,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
       });
     }
   }
@@ -132,13 +140,21 @@ async function handleAuthApiRoute(request: Request, url: URL): Promise<Response 
       const result = await processSendOtpApi(body);
       return new Response(JSON.stringify(result), {
         status: 200,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
       });
     } catch (err: unknown) {
       const msg = toCustomerErrorMessage(err, "auth", "Failed to send verification code.");
       return new Response(JSON.stringify({ success: false, error: msg }), {
         status: 400,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
       });
     }
   }
@@ -153,7 +169,11 @@ async function handleAuthApiRoute(request: Request, url: URL): Promise<Response 
       }
       return new Response(JSON.stringify(result), {
         status: 200,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
       });
     } catch (err: unknown) {
       const msg = toCustomerErrorMessage(
@@ -163,7 +183,11 @@ async function handleAuthApiRoute(request: Request, url: URL): Promise<Response 
       );
       return new Response(JSON.stringify({ success: false, error: msg }), {
         status: 400,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
       });
     }
   }
@@ -174,13 +198,21 @@ async function handleAuthApiRoute(request: Request, url: URL): Promise<Response 
       const result = await processResendOtpApi(body);
       return new Response(JSON.stringify(result), {
         status: 200,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
       });
     } catch (err: unknown) {
       const msg = toCustomerErrorMessage(err, "auth", "Failed to resend verification code.");
       return new Response(JSON.stringify({ success: false, error: msg }), {
         status: 400,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
       });
     }
   }
@@ -218,12 +250,18 @@ async function handleRazorpayApiRoute(request: Request, url: URL): Promise<Respo
     return null;
   }
 
+  const jsonPrivateHeaders = {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+    "X-Robots-Tag": "noindex, nofollow",
+  };
+
   const passedToken = extractRequestAuthToken(request);
   const authUser = await getAuthenticatedCustomerId(passedToken);
   if (!authUser) {
     return new Response(JSON.stringify({ error: "Please sign in to continue with payment." }), {
       status: 401,
-      headers: { "Content-Type": "application/json" },
+      headers: jsonPrivateHeaders,
     });
   }
 
@@ -233,36 +271,31 @@ async function handleRazorpayApiRoute(request: Request, url: URL): Promise<Respo
   } catch {
     return new Response(JSON.stringify({ error: "Invalid JSON request body." }), {
       status: 400,
-      headers: { "Content-Type": "application/json" },
+      headers: jsonPrivateHeaders,
     });
   }
 
   const result =
     pathname === "/api/create-order"
-      ? await processCreateOrderApi(body)
+      ? await processCreateOrderApi(body, { authUser, requireLinkedOrder: true })
       : processVerifyPaymentApi(body);
 
   return new Response(JSON.stringify(result.body), {
     status: result.status,
-    headers: { "Content-Type": "application/json" },
+    headers: jsonPrivateHeaders,
   });
 }
 
 async function handleSeoRoute(request: Request, url: URL): Promise<Response | null> {
   if (request.method !== "GET" && request.method !== "HEAD") return null;
   const pathname = url.pathname.replace(/\/+$/, "") || "/";
-  const proto =
-    request.headers.get("x-forwarded-proto") || url.protocol.replace(":", "") || "https";
-  const host = (request.headers.get("x-forwarded-host") || request.headers.get("host") || url.host)
-    .trim()
-    .toLowerCase();
-  const configuredSite = (process.env["SITE_URL"] || process.env["VITE_SITE_URL"] || "")
+  const rawConfigured = (process.env["SITE_URL"] || process.env["VITE_SITE_URL"] || "")
     .replace(/^["']|["']$/g, "")
     .trim()
     .replace(/\/+$/, "");
-  const isCanonicalDomain = /^(www\.)?cavenhusrt\.in(:\d+)?$/i.test(host);
-  const origin =
-    configuredSite || (isCanonicalDomain ? `${proto}://${host}` : "https://www.cavenhusrt.in");
+  const origin = rawConfigured
+    ? rawConfigured.replace(/^http:\/\/(?!localhost|127\.0\.0\.1)/i, "https://")
+    : "https://cavenhusrt.in";
 
   if (pathname === "/sitemap.xml") {
     const xml = await generateSitemapXml(origin);
@@ -319,19 +352,38 @@ function isPrivateNoStorePath(pathname: string): boolean {
     clean === "/wishlist" ||
     clean === "/welcome" ||
     clean === "/complete-profile" ||
-    clean === "/login"
+    clean === "/login" ||
+    clean === "/track-order" ||
+    clean === "/search"
   );
 }
 
 function applyDocumentCacheHeaders(request: Request, url: URL, response: Response): Response {
+  const headers = new Headers(response.headers);
+  if (!headers.has("X-Content-Type-Options")) headers.set("X-Content-Type-Options", "nosniff");
+  if (!headers.has("X-Frame-Options")) headers.set("X-Frame-Options", "SAMEORIGIN");
+  if (!headers.has("Referrer-Policy")) {
+    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  }
+
   if (request.method !== "GET" && request.method !== "HEAD") return response;
-  if (response.status !== 200) return response;
-  const contentType = response.headers.get("content-type") || "";
+  const contentType = headers.get("content-type") || "";
   if (!contentType.includes("text/html")) return response;
 
-  const headers = new Headers(response.headers);
-  if (isPrivateNoStorePath(url.pathname) || headers.has("set-cookie")) {
+  const cleanPath = url.pathname.replace(/\/+$/, "") || "/";
+  const isSearchPath = cleanPath === "/search";
+  const isContactOrderQuery = cleanPath === "/contact" && url.searchParams.has("order");
+
+  if (response.status === 404 || response.status >= 500) {
     headers.set("Cache-Control", "private, no-store, max-age=0");
+    headers.set("X-Robots-Tag", "noindex, nofollow");
+  } else if (
+    isPrivateNoStorePath(url.pathname) ||
+    headers.has("set-cookie") ||
+    isContactOrderQuery
+  ) {
+    headers.set("Cache-Control", "private, no-store, max-age=0");
+    headers.set("X-Robots-Tag", isSearchPath ? "noindex, follow" : "noindex, nofollow");
   } else if (isPublicCacheableHtmlPath(url.pathname)) {
     // Cache strictly non-personalized public storefront HTML on CDN while forcing browser revalidation.
     headers.set("Cache-Control", "public, max-age=0, s-maxage=60, stale-while-revalidate=300");

@@ -6,7 +6,7 @@ import { breadcrumbJsonLd, buildSeoHead, collectionJsonLd } from "@/lib/seo";
 import { getStoreCatalogServerFn } from "@/server/catalog";
 
 const NEW_ARRIVALS_DESCRIPTION =
-  "Shop the latest CAVENHUSRT new arrivals in India — heavyweight oversized tees, brushed fleece hoodies, and limited streetwear drops.";
+  "Shop the latest CAVENHURST men's T-shirt releases in India — 200, 210, and 240 GSM oversized tees, graphic prints, and essential fits.";
 
 export const Route = createFileRoute("/new-arrivals")({
   loader: async (): Promise<{ products: Product[]; error: boolean }> => {
@@ -25,7 +25,7 @@ export const Route = createFileRoute("/new-arrivals")({
       path: "/new-arrivals",
       jsonLd: [
         collectionJsonLd({
-          title: "New Arrivals | CAVENHUSRT",
+          title: "New Arrivals | CAVENHURST",
           description: NEW_ARRIVALS_DESCRIPTION,
           path: "/new-arrivals",
           products: loaderData?.products || [],

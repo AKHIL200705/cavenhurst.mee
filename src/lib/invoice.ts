@@ -51,7 +51,7 @@ export function buildOrderInvoiceHtml(order: CustomerOrderSummaryDTO): string {
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>CAVENHUSRT Invoice #${orderRef}</title>
+    <title>CAVENHURST Invoice #${orderRef}</title>
     <style>
       body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #031323; background: #fff; margin: 0; padding: 32px; }
       .sheet { max-width: 720px; margin: 0 auto; border: 1px solid #d7dfe8; border-radius: 12px; padding: 32px; }
@@ -72,7 +72,7 @@ export function buildOrderInvoiceHtml(order: CustomerOrderSummaryDTO): string {
     <div class="sheet">
       <div class="header">
         <div>
-          <div class="brand">CAVENHUSRT</div>
+          <div class="brand">CAVENHURST</div>
           <div class="muted" style="margin-top:4px;">Official Order Receipt &amp; Summary</div>
         </div>
         <div style="text-align:right;">
@@ -125,7 +125,7 @@ export function buildOrderInvoiceHtml(order: CustomerOrderSummaryDTO): string {
       </div>
 
       <p class="muted" style="margin-top:28px;border-top:1px solid #e5e7eb;padding-top:14px;">
-        Thank you for wearing CAVENHUSRT. For support, visit www.cavenhusrt.in/contact with reference #${orderRef}.
+        Thank you for wearing CAVENHURST. For support, visit cavenhusrt.in/contact with reference #${orderRef}.
       </p>
     </div>
   </body>
@@ -143,7 +143,7 @@ export function downloadOrderInvoice(order: CustomerOrderSummaryDTO): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `CAVENHUSRT-Receipt-${orderRef}.html`;
+  link.download = `CAVENHURST-Receipt-${orderRef}.html`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

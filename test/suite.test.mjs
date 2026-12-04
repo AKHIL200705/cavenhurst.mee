@@ -425,7 +425,7 @@ test("Shopping Cart: Guest merge and inventory clamping", () => {
   const inventory = {
     "classic-tee:M": 5,
     "classic-tee:L": 0, // out of stock
-    "urban-hoodie:XL": 3,
+    "urban-heavyweight-tee:XL": 3,
   };
 
   const dbCart = [{ slug: "classic-tee", size: "M", color: "Navy", qty: 2 }];
@@ -433,7 +433,7 @@ test("Shopping Cart: Guest merge and inventory clamping", () => {
   const guestCart = [
     { slug: "classic-tee", size: "M", color: "Navy", qty: 4 }, // 2 + 4 = 6, clamped to 5
     { slug: "classic-tee", size: "L", color: "Navy", qty: 1 }, // out of stock -> excluded
-    { slug: "urban-hoodie", size: "XL", color: "Black", qty: 5 }, // 5 requested, clamped to 3
+    { slug: "urban-heavyweight-tee", size: "XL", color: "Black", qty: 5 }, // 5 requested, clamped to 3
   ];
 
   const result = mergeCartItems(dbCart, guestCart, inventory);
@@ -441,8 +441,8 @@ test("Shopping Cart: Guest merge and inventory clamping", () => {
   assert.equal(result.length, 2, "Only in-stock items preserved");
   const tee = result.find((i) => i.slug === "classic-tee");
   assert.equal(tee.qty, 5, "Quantity clamped to available stock of 5");
-  const hoodie = result.find((i) => i.slug === "urban-hoodie");
-  assert.equal(hoodie.qty, 3, "Quantity clamped to available stock of 3");
+  const heavyweightTee = result.find((i) => i.slug === "urban-heavyweight-tee");
+  assert.equal(heavyweightTee.qty, 3, "Quantity clamped to available stock of 3");
 });
 
 // ==============================================================================

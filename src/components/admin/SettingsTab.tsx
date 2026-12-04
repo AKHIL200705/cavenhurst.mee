@@ -1,10 +1,12 @@
 import { useState, useEffect, useCallback } from "react";
-import { Save, RefreshCw, Mail, Send, CheckCircle2, AlertTriangle } from "lucide-react";
+import { Save, RefreshCw, Mail, Send, CheckCircle2, AlertTriangle, Globe } from "lucide-react";
 import { toast } from "sonner";
 import {
   updateAdminSettingsServerFn,
   getAdminEmailDiagnosticsServerFn,
   testAdminEmailDeliveryServerFn,
+  getAdminSocialSettingsServerFn,
+  saveAdminSocialSettingsServerFn,
 } from "@/server/admin";
 
 export interface AdminSettingsData {
@@ -32,7 +34,7 @@ interface SettingsTabProps {
 
 export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps) {
   const [pickupPincode, setPickupPincode] = useState("521212");
-  const [pickupAddressName, setPickupAddressName] = useState("CAVENHUSRT Dispatch Hub");
+  const [pickupAddressName, setPickupAddressName] = useState("CAVENHURST Dispatch Hub");
   const [pickupAddressLine1, setPickupAddressLine1] = useState("");
   const [pickupAddressCity, setPickupAddressCity] = useState("");
   const [pickupAddressState, setPickupAddressState] = useState("");
@@ -46,6 +48,12 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
   const [packageType, setPackageType] = useState("One packed T-shirt");
   const [codEnabled, setCodEnabled] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+
+  const [socialInstagram, setSocialInstagram] = useState("");
+  const [socialFacebook, setSocialFacebook] = useState("");
+  const [socialYoutube, setSocialYoutube] = useState("");
+  const [socialX, setSocialX] = useState("");
+  const [savingSocial, setSavingSocial] = useState(false);
 
   const [testEmail, setTestEmail] = useState("");
   const [testingEmail, setTestingEmail] = useState(false);
@@ -85,6 +93,49 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
     void loadEmailDiagnostics();
   }, [loadEmailDiagnostics]);
 
+  useEffect(() => {
+    let active = true;
+    Promise.resolve(getAdminSocialSettingsServerFn({ data: { authToken } }))
+      .then((res) => {
+        if (!active || !res) return;
+        setSocialInstagram(res.instagram || "");
+        setSocialFacebook(res.facebook || "");
+        setSocialYoutube(res.youtube || "");
+        setSocialX(res.x || "");
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [authToken]);
+
+  const handleSaveSocial = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSocial(true);
+    try {
+      const res = await saveAdminSocialSettingsServerFn({
+        data: {
+          authToken,
+          links: {
+            instagram: socialInstagram,
+            facebook: socialFacebook,
+            youtube: socialYoutube,
+            x: socialX,
+          },
+        },
+      });
+      setSocialInstagram(res.links.instagram || "");
+      setSocialFacebook(res.links.facebook || "");
+      setSocialYoutube(res.links.youtube || "");
+      setSocialX(res.links.x || "");
+      toast.success("Official social media links saved.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save social settings");
+    } finally {
+      setSavingSocial(false);
+    }
+  };
+
   const handleTestEmail = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!testEmail.trim()) {
@@ -116,7 +167,7 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
   useEffect(() => {
     if (settings) {
       setPickupPincode(settings.pickup_pincode || "521212");
-      setPickupAddressName(settings.pickup_address_name || "CAVENHUSRT Dispatch Hub");
+      setPickupAddressName(settings.pickup_address_name || "CAVENHURST Dispatch Hub");
       setPickupAddressLine1(settings.pickup_address_line1 || "");
       setPickupAddressCity(settings.pickup_address_city || "");
       setPickupAddressState(settings.pickup_address_state || "");
@@ -211,7 +262,7 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
               required
               value={pickupAddressName}
               onChange={(e) => setPickupAddressName(e.target.value)}
-              placeholder="CAVENHUSRT Dispatch Hub"
+              placeholder="CAVENHURST Dispatch Hub"
               className="w-full rounded-md border border-input bg-background p-2 outline-none focus:border-gold"
             />
           </div>
@@ -223,7 +274,7 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
             type="text"
             value={pickupAddressLine1}
             onChange={(e) => setPickupAddressLine1(e.target.value)}
-            placeholder="Plot 4, Heritage Industrial Park, Textile Hub"
+            placeholder="Enter verified warehouse or dispatch street address"
             className="w-full rounded-md border border-input bg-background p-2 outline-none focus:border-gold"
           />
         </div>
@@ -235,7 +286,7 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
               type="text"
               value={pickupAddressCity}
               onChange={(e) => setPickupAddressCity(e.target.value)}
-              placeholder="Vijayawada"
+              placeholder="City"
               className="w-full rounded-md border border-input bg-background p-2 outline-none"
             />
           </div>
@@ -255,7 +306,7 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
               type="text"
               value={pickupPhone}
               onChange={(e) => setPickupPhone(e.target.value)}
-              placeholder="+91 9876543210"
+              placeholder="+91 9XXXXXXXXX"
               className="w-full rounded-md border border-input bg-background p-2 font-mono outline-none"
             />
           </div>
@@ -502,6 +553,81 @@ export function SettingsTab({ settings, authToken, onRefresh }: SettingsTabProps
           </table>
         </div>
       </div>
+
+      {/* Official Social Media Profiles Card */}
+      <form
+        onSubmit={handleSaveSocial}
+        className="rounded-xl border border-border bg-card p-6 shadow-sm space-y-4 text-xs"
+      >
+        <div className="flex items-start justify-between gap-4 border-b border-border pb-4">
+          <div className="flex items-center gap-2.5">
+            <Globe className="h-4 w-4 text-electric" />
+            <div>
+              <h3 className="font-heading text-base font-bold uppercase tracking-wider text-foreground">
+                Official Social Media Profiles
+              </h3>
+              <p className="text-muted-foreground font-sans mt-0.5">
+                Only verified https:// URLs entered here appear in the storefront footer and Contact
+                page. Blank fields stay hidden cleanly.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label className="block font-semibold text-silver mb-1.5">Instagram URL</label>
+            <input
+              type="url"
+              value={socialInstagram}
+              onChange={(e) => setSocialInstagram(e.target.value)}
+              placeholder="https://instagram.com/..."
+              className="w-full rounded-md border border-input bg-background p-2 outline-none focus:border-gold"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-silver mb-1.5">Facebook URL</label>
+            <input
+              type="url"
+              value={socialFacebook}
+              onChange={(e) => setSocialFacebook(e.target.value)}
+              placeholder="https://facebook.com/..."
+              className="w-full rounded-md border border-input bg-background p-2 outline-none focus:border-gold"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-silver mb-1.5">YouTube URL</label>
+            <input
+              type="url"
+              value={socialYoutube}
+              onChange={(e) => setSocialYoutube(e.target.value)}
+              placeholder="https://youtube.com/..."
+              className="w-full rounded-md border border-input bg-background p-2 outline-none focus:border-gold"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-silver mb-1.5">X (Twitter) URL</label>
+            <input
+              type="url"
+              value={socialX}
+              onChange={(e) => setSocialX(e.target.value)}
+              placeholder="https://x.com/..."
+              className="w-full rounded-md border border-input bg-background p-2 outline-none focus:border-gold"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end pt-2">
+          <button
+            type="submit"
+            disabled={savingSocial}
+            className="flex items-center gap-2 rounded-md bg-primary px-5 py-2.5 font-bold text-primary-foreground hover:opacity-90 disabled:opacity-50 transition shadow"
+          >
+            <Save className="h-4 w-4" />
+            {savingSocial ? "Saving..." : "Save Social Links"}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

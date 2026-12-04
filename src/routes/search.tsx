@@ -28,7 +28,7 @@ export const Route = createFileRoute("/search")({
     }
   },
   head: () =>
-    meta("Search", "Search CAVENHUSRT premium apparel.", {
+    meta("Search", "Search CAVENHURST men's T-shirts catalog.", {
       path: "/search",
       noIndex: true,
       followLinks: true,
@@ -67,7 +67,7 @@ function SearchPage() {
       </h1>
       <div className="relative mt-6">
         <label htmlFor="store-search-input" className="sr-only">
-          Search CAVENHUSRT catalog
+          Search CAVENHURST men&apos;s T-shirts catalog
         </label>
         <Search
           className="absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground"
@@ -88,7 +88,7 @@ function SearchPage() {
             setQ(e.target.value);
             setShowDropdown(true);
           }}
-          placeholder="Search tees, hoodies, colors…"
+          placeholder="Search oversized, 240 GSM, graphic tees, colors…"
           className="w-full rounded-xl border border-input bg-transparent py-4 pl-12 pr-4 text-lg focus-visible:outline-none focus-visible:border-electric focus-visible:ring-1 focus-visible:ring-electric"
         />
         {showDropdown && term && results.length > 0 && (
@@ -128,7 +128,7 @@ function SearchPage() {
       </div>
       {!term && (
         <div className="mt-6 flex flex-wrap gap-2 text-sm">
-          {["Oversized", "Hoodie", "Graphic", "Navy", "Cream"].map((s) => (
+          {["Oversized", "Heavyweight", "Graphic", "Fan Edition", "Navy", "Cream"].map((s) => (
             <button
               type="button"
               key={s}
@@ -152,7 +152,7 @@ function SearchPage() {
         <EmptyState
           icon={Search}
           title="No matches found"
-          description={`No apparel matched "${q}". Try searching tees, hoodies, oversized, or navy.`}
+          description={`No men's T-shirts matched "${q}". Try searching oversized, heavyweight, graphic, or navy.`}
           className="mt-8"
           action={
             <button

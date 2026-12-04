@@ -525,7 +525,7 @@ export const completeCustomerProfileServerFn = createServerFn({ method: "POST" }
         `;
         if (existingDuplicate && existingDuplicate.length > 0) {
           throw new Error(
-            "This mobile number is already registered with another CAVENHUSRT account. Please enter your unique 10-digit mobile number.",
+            "This mobile number is already registered with another CAVENHURST account. Please enter your unique 10-digit mobile number.",
           );
         }
       } catch (dupErr) {
@@ -560,7 +560,7 @@ export const completeCustomerProfileServerFn = createServerFn({ method: "POST" }
           pgErr?.message?.includes("idx_profiles_mobile_number_unique")
         ) {
           throw new Error(
-            "This mobile number is already registered with another CAVENHUSRT account. Please enter your unique 10-digit mobile number.",
+            "This mobile number is already registered with another CAVENHURST account. Please enter your unique 10-digit mobile number.",
           );
         }
         console.warn("[completeCustomerProfile] SQL profiles upsert notice:", err);
@@ -581,7 +581,7 @@ export const completeCustomerProfileServerFn = createServerFn({ method: "POST" }
       if (upsertErr) {
         if (upsertErr.code === "23505" || upsertErr.message.includes("unique")) {
           throw new Error(
-            "This mobile number is already registered with another CAVENHUSRT account. Please enter your unique 10-digit mobile number.",
+            "This mobile number is already registered with another CAVENHURST account. Please enter your unique 10-digit mobile number.",
           );
         }
         throw new Error(upsertErr.message || "Failed to save profile record.");
@@ -825,8 +825,15 @@ export const updateCustomerProfileServerFn = createServerFn({ method: "POST" })
 
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(auth.id);
     const authUuid = isUuid ? auth.id : null;
+    const currentAuthEmail = auth.email?.toLowerCase().trim() || null;
     const requestedEmail = data.email?.toLowerCase().trim() || null;
-    const cleanEmail = requestedEmail || auth.email?.toLowerCase().trim() || null;
+    if (requestedEmail && !/^\S+@\S+\.\S+$/.test(requestedEmail)) {
+      throw new Error("Please enter a valid email address.");
+    }
+    if (requestedEmail && currentAuthEmail && requestedEmail !== currentAuthEmail) {
+      throw new Error("Your verified account email cannot be replaced without re-verification.");
+    }
+    const cleanEmail = currentAuthEmail || requestedEmail || null;
     const cleanName = data.fullName?.trim() || null;
     const rawPhone = data.mobileNumber || data.phone;
     const cleanPhone = rawPhone ? rawPhone.replace(/\D/g, "").slice(-10) : null;
@@ -846,12 +853,8 @@ export const updateCustomerProfileServerFn = createServerFn({ method: "POST" })
       );
     }
 
-    if (requestedEmail && !/^\S+@\S+\.\S+$/.test(requestedEmail)) {
-      throw new Error("Please enter a valid email address.");
-    }
-
     // Prevent binding an email that already belongs to another customer account
-    if (requestedEmail && requestedEmail !== auth.email?.toLowerCase().trim()) {
+    if (requestedEmail && requestedEmail !== currentAuthEmail) {
       const dupEmail = await sql<{ id: string }[]>`
         SELECT id FROM public.profiles
         WHERE lower(email) = ${requestedEmail}
@@ -876,7 +879,7 @@ export const updateCustomerProfileServerFn = createServerFn({ method: "POST" })
       `;
       if (dup && dup.length > 0) {
         throw new Error(
-          "This mobile number is already registered with another CAVENHUSRT account.",
+          "This mobile number is already registered with another CAVENHURST account.",
         );
       }
     }
@@ -940,15 +943,16 @@ export const updateCustomerProfileServerFn = createServerFn({ method: "POST" })
       console.warn("[updateProfile] customers update note:", err);
     }
 
-    // 3. Update auth.users if cleanEmail is provided and authUuid is valid
+    // 3. Update auth.users metadata (never reassign an existing verified auth email here)
     try {
-      if (authUuid && (cleanEmail || cleanName || cleanPhone)) {
+      const emailToAssignOnAuth = !currentAuthEmail && cleanEmail ? cleanEmail : null;
+      if (authUuid && (emailToAssignOnAuth || cleanName || cleanPhone)) {
         await sql`
           UPDATE auth.users SET
-            email = COALESCE(${cleanEmail}, email),
+            email = COALESCE(${emailToAssignOnAuth}, email),
             updated_at = now(),
             raw_user_meta_data = raw_user_meta_data || ${sql.json({
-              ...(cleanEmail ? { email: cleanEmail } : {}),
+              ...(emailToAssignOnAuth ? { email: emailToAssignOnAuth } : {}),
               ...(cleanName ? { full_name: cleanName, name: cleanName } : {}),
               ...(cleanPhone ? { phone: cleanPhone, mobile_number: cleanPhone } : {}),
             })}

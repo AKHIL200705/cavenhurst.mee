@@ -134,11 +134,13 @@ export function ProductsTab({ products, loading, authToken, onRefresh }: Product
             onChange={(e) => setCategoryFilter(e.target.value)}
             className="rounded-md border border-input bg-card px-3 py-2 text-xs outline-none focus:border-gold"
           >
-            <option value="all">All Categories</option>
-            <option value="t-shirts">T-Shirts</option>
-            <option value="hoodies">Hoodies</option>
+            <option value="all">All Men&apos;s T-Shirt Categories</option>
+            <option value="t-shirts">Men&apos;s T-Shirts</option>
+            <option value="regular-fit">Regular-Fit</option>
             <option value="oversized">Oversized</option>
-            <option value="graphic">Graphics</option>
+            <option value="heavyweight">Heavyweight</option>
+            <option value="graphic">Printed &amp; Graphic</option>
+            <option value="essentials">Essentials / Minimal</option>
             <option value="fan-edition">Fan Edition</option>
           </select>
         </div>

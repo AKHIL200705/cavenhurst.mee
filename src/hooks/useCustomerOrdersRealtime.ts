@@ -1,5 +1,4 @@
 import { useEffect, useRef } from "react";
-import { supabase } from "@/integrations/supabase/client";
 
 /**
  * Subscribes to Supabase Realtime updates across orders, shipments, and
@@ -29,6 +28,8 @@ export function useCustomerOrdersRealtime(options: {
 
   useEffect(() => {
     if (!userId) return;
+    let cancelled = false;
+    let cleanupRealtime: (() => void) | null = null;
 
     const triggerIfRelevant = (payload: {
       new?: Record<string, unknown> | null;
@@ -41,46 +42,6 @@ export function useCustomerOrdersRealtime(options: {
       }
       onUpdateRef.current();
     };
-
-    const channel = supabase
-      .channel(`customer-orders-live-${userId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "orders",
-          filter: `user_id=eq.${userId}`,
-        },
-        () => {
-          onUpdateRef.current();
-        },
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "shipments",
-        },
-        triggerIfRelevant,
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "shipment_tracking_events",
-        },
-        triggerIfRelevant,
-      )
-      .subscribe();
-
-    const { data: authSub } = supabase.auth.onAuthStateChange((event) => {
-      if (event === "SIGNED_OUT") {
-        onSessionExpiredRef.current?.();
-      }
-    });
 
     const handleRevisitRefetch = () => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
@@ -97,9 +58,61 @@ export function useCustomerOrdersRealtime(options: {
       document.addEventListener("visibilitychange", handleRevisitRefetch);
     }
 
+    void import("@/integrations/supabase/client")
+      .then(({ supabase }) => {
+        if (cancelled) return;
+        const channel = supabase
+          .channel(`customer-orders-live-${userId}`)
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "orders",
+              filter: `user_id=eq.${userId}`,
+            },
+            () => {
+              onUpdateRef.current();
+            },
+          )
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "shipments",
+            },
+            triggerIfRelevant,
+          )
+          .on(
+            "postgres_changes",
+            {
+              event: "INSERT",
+              schema: "public",
+              table: "shipment_tracking_events",
+            },
+            triggerIfRelevant,
+          )
+          .subscribe();
+
+        const { data: authSub } = supabase.auth.onAuthStateChange((event) => {
+          if (event === "SIGNED_OUT") {
+            onSessionExpiredRef.current?.();
+          }
+        });
+
+        cleanupRealtime = () => {
+          void supabase.removeChannel(channel);
+          authSub.subscription.unsubscribe();
+        };
+      })
+      .catch(() => {
+        // Non-fatal if realtime client cannot initialize
+      });
+
     return () => {
-      void supabase.removeChannel(channel);
-      authSub.subscription.unsubscribe();
+      cancelled = true;
+      cleanupRealtime?.();
       if (typeof window !== "undefined") {
         window.removeEventListener("focus", handleRevisitRefetch);
       }

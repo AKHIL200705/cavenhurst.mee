@@ -1267,6 +1267,8 @@ export type Database = {
           customer_id: string | null;
           customer_auth_uid: string | null;
           customer_name: string;
+          order_id: string | null;
+          order_item_id: string | null;
           rating: number;
           title: string | null;
           review_text: string;
@@ -1282,6 +1284,8 @@ export type Database = {
           customer_id?: string | null;
           customer_auth_uid?: string | null;
           customer_name: string;
+          order_id?: string | null;
+          order_item_id?: string | null;
           rating: number;
           title?: string | null;
           review_text: string;
@@ -1297,6 +1301,8 @@ export type Database = {
           customer_id?: string | null;
           customer_auth_uid?: string | null;
           customer_name?: string | null;
+          order_id?: string | null;
+          order_item_id?: string | null;
           rating?: number | null;
           title?: string | null;
           review_text?: string | null;

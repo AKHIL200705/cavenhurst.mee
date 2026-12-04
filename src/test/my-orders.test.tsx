@@ -215,7 +215,7 @@ describe("MyOrdersWorkspace UI & Instant Shipment Timeline (Scenarios 1–16)", 
       items: [
         {
           productSlug: "p2",
-          name: "In Transit Hoodie",
+          name: "In Transit Heavyweight Tee",
           size: "XL",
           color: "Jet Black",
           qty: 2,
@@ -282,7 +282,7 @@ describe("MyOrdersWorkspace UI & Instant Shipment Timeline (Scenarios 1–16)", 
     fireEvent.click(screen.getByTestId("order-card-CAV-SHIP-2"));
     const instantPanel = screen.getByTestId("order-details-panel");
     expect(instantPanel).toHaveTextContent("#CAV-SHIP-2");
-    expect(instantPanel).toHaveTextContent("In Transit Hoodie");
+    expect(instantPanel).toHaveTextContent("In Transit Heavyweight Tee");
     expect(instantPanel).toHaveTextContent("₹5,000");
     // Scenario 15: shows subtle non-blocking "Updating live status" while Order Summary stays visible!
     await waitFor(() => expect(instantPanel).toHaveTextContent(/updating live status/i));

@@ -366,7 +366,7 @@ export function ProductImageGallery({
                     src={resolvedSrc}
                     srcSet={retryNonce === 0 ? resolveProductSrcSet(src) : undefined}
                     sizes="(min-width: 1024px) 50vw, 100vw"
-                    alt={`CAVENHUSRT ${productName} in ${color} — view ${idx + 1}`}
+                    alt={`CAVENHURST ${productName} in ${color} — view ${idx + 1}`}
                     width={800}
                     height={1008}
                     loading={idx === 0 || isActive ? "eager" : "lazy"}

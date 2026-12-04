@@ -7,13 +7,12 @@ import { RouteLoadingSkeleton } from "@/components/ui/skeletons";
 import { resolveProductSrcSet, setLiveProducts, type Product } from "@/lib/products";
 import { buildSeoHead, websiteJsonLd } from "@/lib/seo";
 import { getStoreCatalogServerFn } from "@/server/catalog";
-import hero from "@/assets/hero-urban-motion.webp";
-import heroSm from "@/assets/hero-urban-motion-sm.webp";
 import teeCream from "@/assets/tee-cream.webp";
-import hoodie from "@/assets/hoodie-navy.webp";
+import teeBlack from "@/assets/tee-black.webp";
 import graphic from "@/assets/tee-graphic.webp";
 import fan from "@/assets/tee-fan-black.webp";
 import teeNavy from "@/assets/tee-navy.webp";
+import teeNavySm from "@/assets/tee-navy-sm.webp";
 import fabric from "@/assets/fabric-navy.webp";
 import fabricSm from "@/assets/fabric-navy-sm.webp";
 
@@ -30,9 +29,9 @@ export const Route = createFileRoute("/")({
   },
   head: () =>
     buildSeoHead({
-      title: "CAVENHUSRT — Urban Motion | Heavyweight Streetwear & Essentials",
+      title: "CAVENHURST — Men's T-Shirts Brand Crafted in India",
       description:
-        "Modern fits. Premium comfort. Designed for the city. Shop heavyweight oversized tees, brushed fleece hoodies, graphic prints, and fan edition drops from CAVENHUSRT across India.",
+        "Exclusively men's T-shirts in 200, 210, and 240 GSM combed cotton. Shop oversized tees, structured heavyweight cuts, graphic prints, and fan edition essentials across India.",
       path: "/",
       rawTitle: true,
       jsonLd: websiteJsonLd(),
@@ -42,9 +41,9 @@ export const Route = createFileRoute("/")({
 });
 
 const collections = [
-  { slug: "t-shirts", title: "T-Shirts", img: teeCream },
+  { slug: "t-shirts", title: "All T-Shirts", img: teeCream },
   { slug: "oversized", title: "Oversized", img: teeNavy },
-  { slug: "hoodies", title: "Hoodies", img: hoodie },
+  { slug: "heavyweight", title: "240 GSM", img: teeBlack },
   { slug: "graphic", title: "Graphics", img: graphic },
   { slug: "fan-edition", title: "Fan Edition", img: fan },
 ];
@@ -57,29 +56,32 @@ function Home() {
     <>
       <section className="relative overflow-hidden">
         <picture>
-          <source media="(max-width: 767px)" srcSet={heroSm} width={800} height={504} />
+          <source media="(max-width: 767px)" srcSet={fabricSm} width={800} height={504} />
           <img
-            src={hero}
-            alt="Model wearing the CAVENHUSRT Urban Motion hoodie"
+            src={fabric}
+            alt="CAVENHURST heavyweight combed cotton fabric weave in midnight navy"
             width={1600}
             height={1008}
             loading="eager"
             fetchPriority="high"
             decoding="async"
-            className="absolute inset-0 h-full w-full object-cover object-[70%_center]"
+            className="absolute inset-0 h-full w-full object-cover object-center"
           />
         </picture>
         <div className="absolute inset-0 bg-hero-gradient" />
         <div className="relative mx-auto flex h-[78vh] min-h-[560px] max-h-[760px] max-w-7xl flex-col justify-center px-4 py-20">
-          <p className="font-heading text-xs uppercase tracking-brand text-silver">CAVENHUSRT</p>
+          <p className="font-heading text-xs uppercase tracking-brand text-silver">
+            CAVENHURST · MEN&apos;S T-SHIRTS ONLY
+          </p>
           <h1 className="mt-4 font-heading text-6xl sm:text-8xl lg:text-9xl font-bold uppercase tracking-tight leading-[0.88]">
-            Urban
+            Engineered
             <br />
-            Motion
+            Tees
           </h1>
           <div className="mt-6 h-1 w-16 bg-electric" />
-          <p className="mt-6 max-w-sm font-sans text-base sm:text-lg font-medium text-silver">
-            Modern fits. Premium comfort. Designed for the city.
+          <p className="mt-6 max-w-md font-sans text-base sm:text-lg font-medium text-silver">
+            200, 210 &amp; 240 GSM combed cotton. Tailored strictly for men&apos;s silhouettes
+            across India.
           </p>
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">
             <Link
@@ -128,7 +130,7 @@ function Home() {
                 src={c.img}
                 srcSet={resolveProductSrcSet(c.img)}
                 sizes="(min-width: 1024px) 20vw, 50vw"
-                alt={`CAVENHUSRT ${c.title} apparel collection`}
+                alt={`CAVENHURST men's ${c.title} T-shirt collection`}
                 width={800}
                 height={1008}
                 loading="lazy"
@@ -221,25 +223,26 @@ function Home() {
       <section className="cv-auto bg-paper text-paper-foreground">
         <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 py-16 md:grid-cols-2">
           <img
-            src={hero}
-            srcSet={`${heroSm} 800w, ${hero} 1600w`}
+            src={teeNavy}
+            srcSet={`${teeNavySm} 800w, ${teeNavy} 1600w`}
             sizes="(min-width: 768px) 50vw, 100vw"
-            alt="CAVENHUSRT Urban Motion heavyweight streetwear campaign"
+            alt="Model wearing the CAVENHURST Midnight Navy chest-crested men's T-shirt"
             width={1600}
             height={1008}
             loading="lazy"
             decoding="async"
-            className="aspect-[16/10] w-full rounded-xl object-cover"
+            className="aspect-[16/10] w-full rounded-xl object-cover object-top"
           />
           <div>
             <p className="font-heading text-xs font-bold uppercase tracking-brand text-electric">
               OUR STORY
             </p>
             <h2 className="mt-3 font-heading text-3xl sm:text-5xl font-bold uppercase tracking-tight text-paper-foreground">
-              A Unisex Clothing Brand Rooted in Simplicity
+              Exclusively Men&apos;s T-Shirts Crafted Properly
             </h2>
             <p className="mt-4 font-sans text-sm sm:text-base font-medium text-paper-foreground/75 leading-relaxed">
-              We create modern, versatile and long-lasting wardrobe essentials for everyone.
+              We focus on one garment engineered with discipline — 200, 210, and 240 GSM combed
+              cotton men&apos;s T-shirts tailored for lasting structure across India.
             </p>
             <Link
               to="/about"

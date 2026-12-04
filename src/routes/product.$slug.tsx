@@ -1,5 +1,16 @@
 import { createFileRoute, Link, notFound, useNavigate } from "@tanstack/react-router";
-import { Check, ChevronRight, Heart, Minus, Plus, Truck, Star } from "lucide-react";
+import {
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Heart,
+  Link2,
+  Minus,
+  Plus,
+  Share2,
+  Star,
+  Truck,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { LoadingButton } from "@/components/ui/loading-button";
@@ -14,6 +25,7 @@ import { ProductCard } from "@/components/site/ProductCard";
 import { ProductImageGallery } from "@/components/site/ProductImageGallery";
 import { ProductSizeSelector } from "@/components/site/ProductSizeSelector";
 import {
+  formatMensTShirtCategoryLabel,
   getProductGalleryImages,
   getProductPriceIntegrity,
   getProductSizeStock,
@@ -29,12 +41,14 @@ import { discountPercent, formatINR } from "@/lib/pricing";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { toCustomerErrorMessage } from "@/lib/safe-error";
-import { breadcrumbJsonLd, buildSeoHead, productJsonLd } from "@/lib/seo";
+import { absoluteUrl, breadcrumbJsonLd, buildSeoHead, productJsonLd } from "@/lib/seo";
 import {
   getProductBySlugServerFn,
+  getProductReviewEligibilityServerFn,
   getProductReviewsServerFn,
   submitProductReviewServerFn,
   getStoreCatalogServerFn,
+  type ProductReviewEligibility,
 } from "@/server/catalog";
 import { checkPincodeServiceabilityFn } from "@/server/orders";
 import { useAuth } from "@/lib/auth";
@@ -46,6 +60,8 @@ export interface ProductReviewItem {
   title?: string | null;
   review_text: string;
   created_at?: string | null;
+  is_verified_purchase?: boolean;
+  helpful_votes?: number | null;
 }
 
 export const Route = createFileRoute("/product/$slug")({
@@ -82,11 +98,11 @@ export const Route = createFileRoute("/product/$slug")({
     loaderData?.product
       ? buildSeoHead({
           title: loaderData.product.name,
-          description: `${loaderData.product.description} ${loaderData.product.fabric} — ${loaderData.product.fit} fit by CAVENHUSRT.`,
+          description: `${loaderData.product.description} ${loaderData.product.fabric} — ${loaderData.product.fit} fit Men's T-shirt by CAVENHURST.`,
           path: `/product/${loaderData.product.slug}`,
           type: "product",
           image: resolveProductAsset(loaderData.product.images[0]) || loaderData.product.images[0],
-          imageAlt: `${loaderData.product.name} — CAVENHUSRT`,
+          imageAlt: `${loaderData.product.name} — CAVENHURST`,
           extraMeta: [
             ...(getProductPriceIntegrity(loaderData.product).valid
               ? [
@@ -107,7 +123,7 @@ export const Route = createFileRoute("/product/$slug")({
             breadcrumbJsonLd([
               { name: "Home", path: "/" },
               {
-                name: loaderData.product.category === "hoodies" ? "Hoodies" : "T-Shirts",
+                name: formatMensTShirtCategoryLabel(loaderData.product.category),
                 path: `/collections/${loaderData.product.category}`,
               },
               { name: loaderData.product.name, path: `/product/${loaderData.product.slug}` },
@@ -115,9 +131,10 @@ export const Route = createFileRoute("/product/$slug")({
           ],
         })
       : buildSeoHead({
-          title: "Product",
-          description: "Discover CAVENHUSRT premium everyday apparel.",
+          title: "Product Not Found",
+          description: "The requested CAVENHURST men's T-shirt could not be found.",
           path: "/shop",
+          noIndex: true,
         }),
   pendingComponent: () => <RouteLoadingSkeleton variant="product" />,
   component: ProductPage,
@@ -155,6 +172,9 @@ function ProductPageContent({
   const [reviewTitle, setReviewTitle] = useState("");
   const [reviewText, setReviewText] = useState("");
   const [submittingReview, setSubmittingReview] = useState(false);
+  const [reviewEligibility, setReviewEligibility] = useState<ProductReviewEligibility | null>(null);
+  const [loadingEligibility, setLoadingEligibility] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
 
   const [addedToBag, setAddedToBag] = useState(false);
   const [buyingNow, setBuyingNow] = useState(false);
@@ -166,6 +186,27 @@ function ProductPageContent({
       if (addedTimerRef.current) clearTimeout(addedTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    void (async () => {
+      try {
+        setLoadingEligibility(true);
+        const res = await getProductReviewEligibilityServerFn({
+          data: { authToken: sessionToken ?? undefined, productSlug: p.slug },
+        });
+        if (active && res) setReviewEligibility(res);
+      } catch {
+        if (active) setReviewEligibility(null);
+      } finally {
+        if (active) setLoadingEligibility(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [user, sessionToken, p.slug]);
 
   const priceIntegrity = getProductPriceIntegrity(p);
   const off = priceIntegrity.valid ? discountPercent(p.price, p.mrp) : 0;
@@ -182,6 +223,11 @@ function ProductPageContent({
       toast.error("Please sign in to submit a review.");
       return;
     }
+    const cleanName = reviewName.trim();
+    if (cleanName.length < 2) {
+      toast.error("Please enter your name before submitting.");
+      return;
+    }
     if (!reviewText.trim()) {
       toast.error("Please provide review text.");
       return;
@@ -192,16 +238,21 @@ function ProductPageContent({
         data: {
           authToken: sessionToken ?? undefined,
           productSlug: p.slug,
-          customerName: reviewName.trim() || "Verified Buyer",
+          customerName: cleanName,
           rating: reviewRating,
           title: reviewTitle.trim() || undefined,
           reviewText: reviewText.trim(),
         },
       });
-      toast.success("Thank you! Your review has been submitted for moderation.");
+      toast.success("Thank you! Your verified review has been submitted for moderation.");
       setReviewText("");
       setReviewTitle("");
       setShowReviewForm(false);
+      setReviewEligibility({
+        canReview: false,
+        reason: "already_reviewed",
+        existingReviewStatus: "pending",
+      });
     } catch (err: unknown) {
       toast.error(toCustomerErrorMessage(err, "generic", "Failed to submit review"));
     } finally {
@@ -351,10 +402,71 @@ function ProductPageContent({
         />
 
         <div className="min-w-0 font-sans">
-          <p className="font-heading text-xs uppercase tracking-brand text-electric">CAVENHUSRT</p>
+          <div className="flex items-center justify-between gap-3">
+            <p className="font-heading text-xs uppercase tracking-brand text-electric">
+              CAVENHURST
+            </p>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Copy product link"
+                onClick={() => {
+                  const shareUrl = absoluteUrl(`/product/${p.slug}`);
+                  if (typeof navigator !== "undefined" && navigator.clipboard) {
+                    void navigator.clipboard.writeText(shareUrl).then(() => {
+                      setLinkCopied(true);
+                      toast.success("Product link copied");
+                      setTimeout(() => setLinkCopied(false), 1800);
+                    });
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-[11px] font-semibold text-silver hover:border-foreground hover:text-foreground transition-colors"
+              >
+                <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                {linkCopied ? "Copied" : "Copy"}
+              </button>
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(`${p.name} — CAVENHURST ${absoluteUrl(`/product/${p.slug}`)}`)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Share ${p.name} on WhatsApp`}
+                onClick={(e) => {
+                  if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+                    e.preventDefault();
+                    void navigator
+                      .share({
+                        title: `${p.name} | CAVENHURST`,
+                        text: p.description,
+                        url: absoluteUrl(`/product/${p.slug}`),
+                      })
+                      .catch(() => {});
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-[11px] font-semibold text-silver hover:border-foreground hover:text-foreground transition-colors"
+              >
+                <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Share
+              </a>
+            </div>
+          </div>
           <h1 className="mt-2 font-heading text-3xl sm:text-5xl lg:text-6xl font-bold uppercase tracking-tight leading-none text-foreground">
             {p.name}
           </h1>
+          {reviewsList.length > 0 && (
+            <div className="mt-2.5 flex items-center gap-2 text-xs text-silver">
+              <span className="inline-flex items-center gap-1 font-bold text-foreground">
+                <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" aria-hidden="true" />
+                {(
+                  reviewsList.reduce((acc, r) => acc + (Number(r.rating) || 0), 0) /
+                  reviewsList.length
+                ).toFixed(1)}
+              </span>
+              <span>
+                ({reviewsList.length}{" "}
+                {reviewsList.length === 1 ? "verified review" : "verified reviews"})
+              </span>
+            </div>
+          )}
           <div className="mt-4 flex flex-wrap items-baseline gap-3">
             {priceIntegrity.valid ? (
               <>
@@ -585,7 +697,7 @@ function ProductPageContent({
               <AccordionContent className="text-muted-foreground">
                 Fit: {p.fit}
                 <br />
-                Category: {p.category.replace("-", " ")}
+                Category: {formatMensTShirtCategoryLabel(p.category)}
                 <br />
                 Made in India
               </AccordionContent>
@@ -615,19 +727,33 @@ function ProductPageContent({
               </AccordionTrigger>
               <AccordionContent className="space-y-4 pt-2 text-muted-foreground">
                 {reviewsList.length === 0 ? (
-                  <p className="text-xs">No reviews yet. Be the first to review this piece.</p>
+                  <p className="text-xs">
+                    No verified reviews yet. Genuine feedback appears after verified purchases are
+                    moderated.
+                  </p>
                 ) : (
                   <div className="space-y-3">
                     {reviewsList.map((r: ProductReviewItem) => (
                       <div
                         key={r.id}
-                        className="rounded-lg border border-border/50 bg-card/40 p-3 space-y-1"
+                        className="rounded-lg border border-border/50 bg-card/40 p-3 space-y-1.5"
                       >
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-foreground">{r.customer_name}</span>
-                          <div className="flex items-center text-gold">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-foreground">{r.customer_name}</span>
+                            {r.is_verified_purchase && (
+                              <span className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
+                                <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                                Verified Buyer
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            className="flex items-center text-gold"
+                            aria-label={`${r.rating || 5} out of 5 stars`}
+                          >
                             {Array.from({ length: r.rating || 5 }).map((_, i) => (
-                              <Star key={i} className="h-3 w-3 fill-current" />
+                              <Star key={i} className="h-3 w-3 fill-current" aria-hidden="true" />
                             ))}
                           </div>
                         </div>
@@ -641,15 +767,7 @@ function ProductPageContent({
                 )}
 
                 {!showReviewForm ? (
-                  user ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowReviewForm(true)}
-                      className="mt-2 text-xs font-semibold text-gold underline hover:opacity-80"
-                    >
-                      + Write a Review
-                    </button>
-                  ) : (
+                  !user ? (
                     <p className="mt-2 text-xs text-muted-foreground">
                       <Link
                         to="/login"
@@ -658,7 +776,34 @@ function ProductPageContent({
                       >
                         Sign in
                       </Link>{" "}
-                      to write a review.
+                      with your order account to submit a verified buyer review.
+                    </p>
+                  ) : loadingEligibility ? (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Checking your verified order history...
+                    </p>
+                  ) : reviewEligibility?.canReview ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowReviewForm(true)}
+                      className="mt-2 text-xs font-semibold text-gold underline hover:opacity-80"
+                    >
+                      + Write a Verified Review
+                      {reviewEligibility.eligibleOrderNumber
+                        ? ` (Order #${reviewEligibility.eligibleOrderNumber})`
+                        : ""}
+                    </button>
+                  ) : reviewEligibility?.reason === "already_reviewed" ? (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Thank you — your review for this order has{" "}
+                      {reviewEligibility.existingReviewStatus === "pending"
+                        ? "been received and is awaiting moderation."
+                        : "already been submitted."}
+                    </p>
+                  ) : (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Only customers who have completed payment or received this T-shirt can leave a
+                      verified review.
                     </p>
                   )
                 ) : (

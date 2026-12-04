@@ -127,12 +127,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return true;
         }
 
+        const cookieSecure =
+          typeof window !== "undefined" && window.location.protocol === "https:" ? "; Secure" : "";
         // 2. Fallback to stored customer session token if present
         const stored =
           typeof window !== "undefined" ? localStorage.getItem(GOOGLE_SESSION_STORAGE_KEY) : null;
         if (!stored) {
           if (typeof document !== "undefined") {
-            document.cookie = "cavenhusrt_logged_in=; Max-Age=0; path=/; SameSite=Lax";
+            document.cookie = `cavenhusrt_logged_in=; Max-Age=0; path=/; SameSite=Lax${cookieSecure}`;
           }
           return false;
         }
@@ -140,7 +142,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!parsed?.sessionToken || typeof parsed.sessionToken !== "string") {
           localStorage.removeItem(GOOGLE_SESSION_STORAGE_KEY);
           if (typeof document !== "undefined") {
-            document.cookie = "cavenhusrt_logged_in=; Max-Age=0; path=/; SameSite=Lax";
+            document.cookie = `cavenhusrt_logged_in=; Max-Age=0; path=/; SameSite=Lax${cookieSecure}`;
           }
           return false;
         }
@@ -156,7 +158,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         localStorage.removeItem(GOOGLE_SESSION_STORAGE_KEY);
         if (typeof document !== "undefined") {
-          document.cookie = "cavenhusrt_logged_in=; Max-Age=0; path=/; SameSite=Lax";
+          document.cookie = `cavenhusrt_logged_in=; Max-Age=0; path=/; SameSite=Lax${cookieSecure}`;
         }
       } catch {
         // Ignore storage / network errors and allow fallback
@@ -494,7 +496,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       localStorage.removeItem("cavenhusrt_admin_token");
       sessionStorage.removeItem("cavenhusrt_hc_probed");
       if (typeof document !== "undefined") {
-        document.cookie = "cavenhusrt_logged_in=; Max-Age=0; path=/; SameSite=Lax";
+        const cookieSecure =
+          typeof window !== "undefined" && window.location.protocol === "https:" ? "; Secure" : "";
+        document.cookie = `cavenhusrt_logged_in=; Max-Age=0; path=/; SameSite=Lax${cookieSecure}`;
       }
     } catch {
       /* ignore */

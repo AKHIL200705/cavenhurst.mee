@@ -6,7 +6,7 @@ import { breadcrumbJsonLd, buildSeoHead, collectionJsonLd } from "@/lib/seo";
 import { getStoreCatalogServerFn } from "@/server/catalog";
 
 const MENS_DESCRIPTION =
-  "Shop CAVENHUSRT men's & unisex streetwear collection — heavyweight boxy tees, brushed fleece hoodies, and everyday essentials across India.";
+  "Shop CAVENHURST men's T-shirts — 200, 210, and 240 GSM combed cotton oversized tees, regular-fit cuts, and graphic staples delivered across India.";
 
 export const Route = createFileRoute("/mens")({
   loader: async (): Promise<{ products: Product[]; error: boolean }> => {
@@ -25,7 +25,7 @@ export const Route = createFileRoute("/mens")({
       path: "/mens",
       jsonLd: [
         collectionJsonLd({
-          title: "Men's Collection | CAVENHUSRT",
+          title: "Men's T-Shirts | CAVENHURST",
           description: MENS_DESCRIPTION,
           path: "/mens",
           products: loaderData?.products || [],
@@ -46,7 +46,7 @@ function MensCollectionPage() {
   return (
     <CollectionView
       title="Men's Collection"
-      tagline="Unisex boxy cuts and heavyweight cotton staples tailored for everyday wear."
+      tagline="Men's oversized, heavyweight, and everyday combed cotton T-shirts tailored for modern silhouettes."
       products={products}
       loadError={error}
       onRetry={() => void router.invalidate()}

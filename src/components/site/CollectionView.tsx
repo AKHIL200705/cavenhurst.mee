@@ -77,7 +77,9 @@ export function CollectionView({
         !sizes.length ||
         candidateColors.some((col) => sizes.some((s) => getProductSizeStock(p, s, col) > 0));
       const matchesColor = !colors.length || p.colors.some((c) => colors.includes(c.name));
-      const matchesCat = !cats.length || cats.includes(p.category);
+      const matchesCat =
+        !cats.length ||
+        cats.some((cat) => p.category === cat || p.tags.includes(cat as Product["tags"][number]));
       const matchesStock =
         !onlyStock ||
         (colors.length > 0
@@ -105,9 +107,10 @@ export function CollectionView({
   const chips: [string, string][] = [
     ["t-shirts", "All T-Shirts"],
     ["oversized", "Oversized"],
+    ["heavyweight", "Heavyweight"],
     ["graphic", "Graphic"],
+    ["essentials", "Essentials"],
     ["fan-edition", "Fan Edition"],
-    ["hoodies", "Hoodies"],
   ];
 
   return (
@@ -127,7 +130,7 @@ export function CollectionView({
         />
         <div className="absolute inset-0 bg-hero-gradient" />
         <div className="relative mx-auto max-w-7xl px-4 py-16 sm:py-24">
-          <p className="font-heading text-xs uppercase tracking-brand text-silver">CAVENHUSRT</p>
+          <p className="font-heading text-xs uppercase tracking-brand text-silver">CAVENHURST</p>
           <h1 className="mt-3 font-heading text-5xl sm:text-7xl lg:text-8xl font-bold uppercase tracking-tight leading-none text-foreground">
             {title}
           </h1>
@@ -164,10 +167,17 @@ export function CollectionView({
                 Filter apparel by category, size, color, price range, and stock availability.
               </SheetDescription>
               <div className="mt-6 space-y-7 text-sm">
-                <FilterGroup title="Category">
-                  {["t-shirts", "hoodies"].map((c) => (
+                <FilterGroup title="Men's T-Shirt Styles">
+                  {[
+                    "t-shirts",
+                    "oversized",
+                    "heavyweight",
+                    "graphic",
+                    "essentials",
+                    "fan-edition",
+                  ].map((c) => (
                     <Pill key={c} on={cats.includes(c)} onClick={() => toggle(cats, setCats, c)}>
-                      {c.replace("-", " ")}
+                      {c === "t-shirts" ? "All T-Shirts" : c.replace("-", " ")}
                     </Pill>
                   ))}
                 </FilterGroup>

@@ -5,6 +5,7 @@ import {
   buildSeoHead,
   collectionJsonLd,
   faqJsonLd,
+  organizationJsonLd,
   productJsonLd,
   websiteJsonLd,
 } from "@/lib/seo";
@@ -14,19 +15,19 @@ describe("SEO utilities and Schema.org structured data", () => {
   it("builds canonical link, OpenGraph image, and robots directives for indexable pages", () => {
     const head = buildSeoHead({
       title: "Shop All",
-      description: "Shop all CAVENHUSRT apparel.",
+      description: "Shop all CAVENHURST men's T-shirts.",
       path: "/shop",
     });
 
-    expect(head.links).toEqual([{ rel: "canonical", href: "https://www.cavenhusrt.in/shop" }]);
+    expect(head.links).toEqual([{ rel: "canonical", href: "https://cavenhusrt.in/shop" }]);
     expect(head.meta).toEqual(
       expect.arrayContaining([
-        { title: "Shop All | CAVENHUSRT" },
-        { name: "description", content: "Shop all CAVENHUSRT apparel." },
+        { title: "Shop All | CAVENHURST" },
+        { name: "description", content: "Shop all CAVENHURST men's T-shirts." },
         { name: "robots", content: "index, follow, max-image-preview:large" },
-        { property: "og:url", content: "https://www.cavenhusrt.in/shop" },
-        { property: "og:image", content: "https://www.cavenhusrt.in/og-cover.jpg" },
-        { name: "twitter:image", content: "https://www.cavenhusrt.in/og-cover.jpg" },
+        { property: "og:url", content: "https://cavenhusrt.in/shop" },
+        { property: "og:image", content: "https://cavenhusrt.in/og-cover.jpg" },
+        { name: "twitter:image", content: "https://cavenhusrt.in/og-cover.jpg" },
       ]),
     );
   });
@@ -82,6 +83,14 @@ describe("SEO utilities and Schema.org structured data", () => {
       { name: "Shop All", path: "/shop" },
     ]);
     expect(bcSchema["@type"]).toBe("BreadcrumbList");
+
+    const orgSchema = organizationJsonLd("https://cavenhusrt.in", [
+      "https://instagram.com/cavenhurst",
+      "http://insecure.example.com",
+    ]);
+    expect(orgSchema["@type"]).toBe("OnlineStore");
+    expect(orgSchema["name"]).toBe("CAVENHURST");
+    expect(orgSchema["sameAs"]).toEqual(["https://instagram.com/cavenhurst"]);
 
     const webSchema = websiteJsonLd("https://cavenhusrt.in");
     expect(webSchema["@type"]).toBe("WebSite");

@@ -1,4 +1,4 @@
-import { COLLECTIONS, PRODUCTS } from "@/lib/products";
+import { COLLECTIONS, PRODUCTS, validateApprovedProductCategory } from "@/lib/products";
 import { absoluteUrl, getSiteUrl } from "@/lib/seo";
 import { getDb } from "@/server/db";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
@@ -28,13 +28,25 @@ async function fetchPublishedProductSlugs(): Promise<
     const sql = getDb();
     if (sql) {
       try {
-        const rows = await sql<{ slug: string; updated_at?: string | null }[]>`
-          SELECT slug, updated_at
+        const rows = await sql<
+          {
+            slug: string;
+            name: string;
+            category_slug: string | null;
+            description: string | null;
+            updated_at?: string | null;
+          }[]
+        >`
+          SELECT slug, name, category_slug, description, updated_at
           FROM public.products
           WHERE is_published = true
           ORDER BY rank ASC
         `;
-        if (rows && rows.length > 0) return rows;
+        if (rows && rows.length > 0) {
+          return rows.filter(
+            (r) => validateApprovedProductCategory(r.category_slug, r.name, r.description).valid,
+          );
+        }
       } catch {
         // Fallback to Supabase REST / static catalog
       }
@@ -43,11 +55,13 @@ async function fetchPublishedProductSlugs(): Promise<
     try {
       const { data, error } = await supabaseAdmin
         .from("products")
-        .select("slug, updated_at")
+        .select("slug, name, category_slug, description, updated_at")
         .eq("is_published", true)
         .order("rank", { ascending: true });
       if (!error && data && data.length > 0) {
-        return data;
+        return data.filter(
+          (r) => validateApprovedProductCategory(r.category_slug, r.name, r.description).valid,
+        );
       }
     } catch {
       // Fallback to static catalog

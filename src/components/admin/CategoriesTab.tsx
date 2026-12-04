@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Plus, Edit2, Trash2, RefreshCw, FolderTree, X, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { TableSkeletonRows } from "@/components/ui/skeletons";
+import { APPROVED_MENS_TSHIRT_CATEGORY_SLUGS } from "@/lib/products";
 import { saveAdminCategoryServerFn, deleteAdminCategoryServerFn } from "@/server/admin";
 
 export interface AdminCategoryItem {
@@ -90,7 +91,7 @@ export function CategoriesTab({ categories, loading, onRefresh, authToken }: Cat
             Product Categories
           </h2>
           <p className="text-xs text-muted-foreground font-sans">
-            Manage storefront classification taxonomies, slugs, and navigation categories.
+            Approved Men&apos;s T-Shirts Only classification taxonomies and slugs.
           </p>
         </div>
 
@@ -135,34 +136,38 @@ export function CategoriesTab({ categories, loading, onRefresh, authToken }: Cat
                   </td>
                 </tr>
               ) : (
-                categories.map((c) => (
-                  <tr key={c.id} className="hover:bg-accent/20 transition">
-                    <td className="p-3.5 font-semibold text-foreground flex items-center gap-2">
-                      <FolderTree className="h-3.5 w-3.5 text-primary" /> {c.name}
-                    </td>
-                    <td className="p-3.5 font-mono text-[11px] text-muted-foreground">{c.slug}</td>
-                    <td className="p-3.5 text-muted-foreground">{c.description || "—"}</td>
-                    <td className="p-3.5 text-right text-muted-foreground">
-                      {new Date(c.created_at).toLocaleDateString("en-IN")}
-                    </td>
-                    <td className="p-3.5 text-center">
-                      <div className="flex items-center justify-center gap-2">
-                        <button
-                          onClick={() => handleEdit(c)}
-                          className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-                        >
-                          <Edit2 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(c.id, c.name)}
-                          className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-white"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                categories
+                  .filter((c) => APPROVED_MENS_TSHIRT_CATEGORY_SLUGS.has(c.slug.toLowerCase()))
+                  .map((c) => (
+                    <tr key={c.id} className="hover:bg-accent/20 transition">
+                      <td className="p-3.5 font-semibold text-foreground flex items-center gap-2">
+                        <FolderTree className="h-3.5 w-3.5 text-primary" /> {c.name}
+                      </td>
+                      <td className="p-3.5 font-mono text-[11px] text-muted-foreground">
+                        {c.slug}
+                      </td>
+                      <td className="p-3.5 text-muted-foreground">{c.description || "—"}</td>
+                      <td className="p-3.5 text-right text-muted-foreground">
+                        {new Date(c.created_at).toLocaleDateString("en-IN")}
+                      </td>
+                      <td className="p-3.5 text-center">
+                        <div className="flex items-center justify-center gap-2">
+                          <button
+                            onClick={() => handleEdit(c)}
+                            className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                          >
+                            <Edit2 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDelete(c.id, c.name)}
+                            className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-white"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
               )}
             </tbody>
           </table>

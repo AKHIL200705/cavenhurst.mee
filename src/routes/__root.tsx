@@ -14,8 +14,8 @@ import { useAuth } from "@/lib/auth";
 
 import appCss from "../styles.css?url";
 import { CRITICAL_CSS } from "@/lib/critical-css";
-import hero from "@/assets/hero-urban-motion.webp";
-import heroSm from "@/assets/hero-urban-motion-sm.webp";
+import fabricHero from "@/assets/fabric-navy.webp";
+import fabricHeroSm from "@/assets/fabric-navy-sm.webp";
 import { StoreProvider } from "@/lib/store";
 import { AuthProvider } from "@/lib/auth";
 import { AnnouncementBar, Header } from "@/components/site/Header";
@@ -152,7 +152,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         ...(gscVerification
           ? [{ name: "google-site-verification", content: gscVerification }]
           : []),
-        { title: "CAVENHUSRT — Premium Apparel for Everyday Movement" },
+        { title: "CAVENHURST — Men's T-Shirts Brand Crafted in India" },
         { name: "description", content: DEFAULT_SITE_DESCRIPTION },
         { name: "robots", content: "index, follow, max-image-preview:large" },
         { property: "og:site_name", content: SITE_NAME },
@@ -194,14 +194,14 @@ function RootShell({ children }: { children: ReactNode }) {
             <link
               rel="preload"
               as="image"
-              href={heroSm}
+              href={fabricHeroSm}
               media="(max-width: 767px)"
               fetchPriority="high"
             />
             <link
               rel="preload"
               as="image"
-              href={hero}
+              href={fabricHero}
               media="(min-width: 768px)"
               fetchPriority="high"
             />

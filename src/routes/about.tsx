@@ -4,22 +4,26 @@ import { InfoPage, meta } from "@/components/site/InfoPage";
 export const Route = createFileRoute("/about")({
   head: () =>
     meta(
-      "About CAVENHUSRT",
-      "Discover CAVENHUSRT — a unisex Indian apparel brand rooted in heavyweight cottons, boxy fits, and everyday wear.",
+      "About CAVENHURST",
+      "Discover CAVENHURST — an Indian men's clothing brand crafted exclusively in 200, 210, and 240 GSM combed cotton men's T-shirts.",
       { path: "/about" },
     ),
   component: () => (
-    <InfoPage eyebrow="OUR STORY" title="Rooted in simplicity">
+    <InfoPage eyebrow="OUR STORY" title="Exclusively Men's T-Shirts">
       <p>
-        CAVENHUSRT is a premium Indian clothing brand creating modern, versatile and long-lasting
-        wardrobe essentials for everyone.
+        CAVENHURST is an Indian menswear brand dedicated exclusively to men&apos;s T-shirts — built
+        for clean proportion, breathable everyday comfort, and dependable repeat wear.
       </p>
       <p>
-        Every piece starts with fabric — heavyweight cottons, brushed fleece and considered finishes
-        — and ends with a fit designed for real movement through the city.
+        Rather than chasing disposable seasonal outerwear, every garment begins with combed cotton
+        jersey in curated 200, 210, and 240 GSM weights, tailored strictly around men&apos;s regular
+        and oversized silhouettes.
       </p>
       <h2>What we stand for</h2>
-      <p>Fewer, better pieces. Honest pricing. Clothing made to be worn on repeat.</p>
+      <p>
+        One garment perfected: honest INR pricing, verified quality checks before dispatch across
+        India, and customer support backed by real order accountability.
+      </p>
     </InfoPage>
   ),
 });

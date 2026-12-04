@@ -2,7 +2,11 @@ import { useState } from "react";
 import { X, Upload, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { saveAdminProductServerFn, uploadProductImageServerFn } from "@/server/admin";
-import { SIZES } from "@/lib/products";
+import {
+  APPROVED_MENS_TSHIRT_CATEGORY_OPTIONS,
+  SIZES,
+  validateApprovedProductCategory,
+} from "@/lib/products";
 import { MIN_SAFE_PRODUCT_PRICE_INR, validateCatalogProductPricing } from "@/lib/pricing";
 
 export interface AdminProductFormItem {
@@ -157,6 +161,17 @@ export function ProductDialog({ product, authToken, onClose, onSaved }: ProductD
       return;
     }
 
+    if (!product?.id || isPublished) {
+      const catValidation = validateApprovedProductCategory(categorySlug, name, description);
+      if (!catValidation.valid) {
+        toast.error(
+          catValidation.reason ||
+            "CAVENHURST sells exclusively Men's T-shirts. Prohibited items cannot be saved.",
+        );
+        return;
+      }
+    }
+
     const numericPrice = Number(price) || 0;
     const numericMrp = Number(mrp) || 0;
     const priceCheck = validateCatalogProductPricing({ price: numericPrice, mrp: numericMrp });
@@ -259,11 +274,11 @@ export function ProductDialog({ product, authToken, onClose, onSaved }: ProductD
                 onChange={(e) => setCategorySlug(e.target.value)}
                 className="w-full rounded-md border border-input bg-background px-3 py-2 outline-none focus:border-gold"
               >
-                <option value="t-shirts">T-Shirts</option>
-                <option value="hoodies">Hoodies</option>
-                <option value="oversized">Oversized</option>
-                <option value="graphic">Graphics</option>
-                <option value="fan-edition">Fan Edition</option>
+                {APPROVED_MENS_TSHIRT_CATEGORY_OPTIONS.map((opt) => (
+                  <option key={opt.slug} value={opt.slug}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
@@ -317,14 +332,16 @@ export function ProductDialog({ product, authToken, onClose, onSaved }: ProductD
               />
             </div>
             <div>
-              <label className="block font-semibold text-silver mb-1">Fabric GSM</label>
+              <label className="block font-semibold text-silver mb-1">
+                Fabric GSM (200 / 210 / 240)
+              </label>
               <input
                 type="number"
-                min={50}
-                max={1000}
+                min={160}
+                max={280}
                 value={gsm}
                 onChange={(e) => setGsm(e.target.value)}
-                placeholder="200 or 240"
+                placeholder="200, 210, or 240"
                 className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono outline-none"
               />
             </div>

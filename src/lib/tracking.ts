@@ -579,7 +579,7 @@ export function sanitizeCarrierUrl(url?: string | null): string | null {
   if (/shipmax/i.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    if (parsed.protocol !== "https:") {
       return null;
     }
     return trimmed;

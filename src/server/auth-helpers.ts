@@ -176,7 +176,13 @@ export function getGoogleClientSecret(): string {
 export function isWhitelistedAdminEmail(email?: string | null | undefined): boolean {
   if (!email) return false;
   const normalized = email.toLowerCase().trim();
-  if (DEFAULT_ADMIN_EMAILS.includes(normalized)) return true;
+
+  if (
+    process.env["ALLOW_BOOTSTRAP_ADMIN_EMAILS"] === "true" &&
+    DEFAULT_ADMIN_EMAILS.includes(normalized)
+  ) {
+    return true;
+  }
 
   const rawEnv = process.env["ADMIN_EMAILS"] || "";
   const envAdmins = rawEnv
@@ -460,7 +466,7 @@ export async function verifyGoogleIdToken(idToken: string): Promise<{
 }
 
 /**
- * Verifies a Google Access Token directly with Google's userinfo endpoint.
+ * Verifies a Google Access Token directly with Google's userinfo endpoint and tokeninfo audience check.
  */
 export async function verifyGoogleAccessToken(accessToken: string): Promise<{
   sub: string;
@@ -469,6 +475,33 @@ export async function verifyGoogleAccessToken(accessToken: string): Promise<{
   picture: string | null;
 }> {
   const cleanToken = accessToken.trim();
+  const configuredClientId = getGoogleClientId();
+
+  if (configuredClientId) {
+    const tokenInfoRes = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(cleanToken)}`,
+    );
+    if (!tokenInfoRes.ok) {
+      throw new Error(`Google token validation failed: ${tokenInfoRes.status}`);
+    }
+    const tokenInfo = (await tokenInfoRes.json()) as {
+      aud?: string | undefined;
+      azp?: string | undefined;
+      expires_in?: string | number | undefined;
+    };
+    const tokenAudience = tokenInfo.aud || tokenInfo.azp || "";
+    if (
+      tokenAudience &&
+      tokenAudience !== configuredClientId &&
+      tokenInfo.azp !== configuredClientId
+    ) {
+      throw new Error("Google access token client ID mismatch");
+    }
+    if (tokenInfo.expires_in !== undefined && Number(tokenInfo.expires_in) <= 0) {
+      throw new Error("Google access token has expired");
+    }
+  }
+
   const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
     headers: {
       Authorization: `Bearer ${cleanToken}`,
@@ -538,7 +571,7 @@ export async function verifyGoogleSessionOrToken(
   // 2. Try raw Google ID token
   try {
     const googleUser = await verifyGoogleIdToken(token);
-    const isAdmin = isWhitelistedAdminEmail(googleUser.email);
+    const isAdmin = await resolveIsActiveAdmin(googleUser.sub, googleUser.email);
     const now = Math.floor(Date.now() / 1000);
     return {
       sub: googleUser.sub,

@@ -97,7 +97,7 @@ export function AdminAuthGate({ onAuthenticated }: AdminAuthGateProps) {
       if (!serverAuth.success || !serverAuth.sessionToken) {
         await supabase.auth.signOut();
         setErrorMsg(
-          "Access Denied: This account does not possess CAVENHUSRT administrator privileges.",
+          "Access Denied: This account does not possess CAVENHURST administrator privileges.",
         );
         toast.error("Access denied: Not an administrator.");
         return;
@@ -126,7 +126,7 @@ export function AdminAuthGate({ onAuthenticated }: AdminAuthGateProps) {
             RESTRICTED ACCESS
           </span>
           <h1 className="mt-1 font-heading text-3xl font-bold uppercase tracking-tight text-foreground">
-            CAVENHUSRT Admin Portal
+            CAVENHURST Admin Portal
           </h1>
           <p className="mt-2 text-xs text-muted-foreground">
             Please authenticate with your verified staff or administrator credentials to access
