@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Header } from "@/components/site/Header";
+import { Header, AnnouncementBar } from "@/components/site/Header";
 import { ProductImageGallery } from "@/components/site/ProductImageGallery";
+import { FREE_SHIPPING_THRESHOLD, SHIPPING_FEE } from "@/lib/pricing";
 import { PRODUCTS, getProductGalleryImages, resolveProductAsset } from "@/lib/products";
 
 const navigateMock = vi.fn();
@@ -89,6 +90,13 @@ describe("Men's T-shirts catalog imagery & multi-view galleries", () => {
 });
 
 describe("Storefront header navigation and product gallery controls", () => {
+  it("displays the ₹1,699 free shipping threshold in the storefront announcement bar", () => {
+    expect(FREE_SHIPPING_THRESHOLD).toBe(1699);
+    expect(SHIPPING_FEE).toBe(99);
+    render(<AnnouncementBar />);
+    expect(screen.getByText(/free shipping on orders ₹1,699\+/i)).toBeInTheDocument();
+  });
+
   it("prevents desktop navigation items from wrapping awkwardly", () => {
     useAuthMock.mockReturnValue({ user: null, ready: true, sessionToken: null });
     render(<Header />);

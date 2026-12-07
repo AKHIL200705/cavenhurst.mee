@@ -19,7 +19,7 @@ const faqs: [string, string][] = [
   ],
   [
     "Is shipping free?",
-    "Yes, standard shipping across India is ₹0 (completely free) on all orders.",
+    "Standard shipping across India is ₹0 (free) on orders of ₹1,699 and above (after discounts), and ₹99 flat rate for orders below ₹1,699.",
   ],
   [
     "What is your return & refund policy?",

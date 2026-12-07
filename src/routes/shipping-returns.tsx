@@ -5,17 +5,18 @@ export const Route = createFileRoute("/shipping-returns")({
   head: () =>
     meta(
       "Shipping, Return & Refund Policy",
-      "CAVENHUSRT India shipping policy (free ₹0 shipping across India, 3–7 business days), 7-day return & exchange policy, and 5–7 day refund timeline.",
+      "CAVENHUSRT India shipping policy (free on orders ₹1,699+, ₹99 flat shipping below ₹1,699; 3–7 business days), 7-day return & exchange policy, and 5–7 day refund timeline.",
       { path: "/shipping-returns" },
     ),
   component: () => (
     <InfoPage eyebrow="SUPPORT" title="Shipping & Returns">
       <h2>Shipping across India</h2>
       <p>
-        CAVENHUSRT ships exclusively within India with ₹0 free standard shipping on all orders.
-        Parcels are packed and dispatched from our Indian fulfillment hub (PIN 521212) via
-        Shiprocket courier partners, typically arriving in 3–7 business days. Cash on Delivery (COD)
-        is available on serviceable Indian PIN codes.
+        CAVENHUSRT ships exclusively within India from our Indian fulfillment hub (PIN 521212) via
+        Shiprocket courier partners, with parcels typically arriving in 3–7 business days. Standard
+        shipping is ₹0 (free) on orders of ₹1,699 and above (after applicable discounts), and a flat
+        ₹99 fee for orders below ₹1,699. Cash on Delivery (COD) is available on serviceable Indian
+        PIN codes.
       </p>
       <h2>7-Day Returns &amp; Exchanges</h2>
       <p>

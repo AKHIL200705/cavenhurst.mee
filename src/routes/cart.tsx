@@ -16,7 +16,12 @@ import {
   setLiveProducts,
   type Size,
 } from "@/lib/products";
-import { formatINR } from "@/lib/pricing";
+import {
+  calculateOrderPricingPaise,
+  formatINR,
+  FREE_SHIPPING_THRESHOLD,
+  SHIPPING_FEE,
+} from "@/lib/pricing";
 import { Summary } from "@/components/site/Summary";
 import { useStore } from "@/lib/store";
 import { getStoreCatalogServerFn } from "@/server/catalog";
@@ -72,8 +77,17 @@ function Cart() {
       </div>
     );
 
+  const cartPricing = calculateOrderPricingPaise({
+    subtotalRupees: subtotal,
+    couponCode: coupon,
+    couponRule,
+  });
   const complimentaryShippingNotice =
-    "Complimentary shipping across India included on every order.";
+    cartPricing.shipping === 0
+      ? `Your order qualifies for free shipping across India (${formatINR(FREE_SHIPPING_THRESHOLD)}+).`
+      : `Standard India shipping is ${formatINR(SHIPPING_FEE)} below ${formatINR(FREE_SHIPPING_THRESHOLD)}. Add ${formatINR(
+          Math.max(1, FREE_SHIPPING_THRESHOLD - (cartPricing.subtotal - cartPricing.discount)),
+        )} more to unlock free shipping.`;
   const hasBlockingCartItem = cart.some((c) => {
     const p = getProduct(c.slug);
     const itemName = p?.name || c.name;

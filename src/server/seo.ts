@@ -247,7 +247,7 @@ export async function generateLlmsTxt(originOverride?: string): Promise<string> 
     `- **Official Website:** ${siteUrl}`,
     "- **Category:** Indian Men's T-Shirts Brand (Men's Wear Only — 200, 210 & 240 GSM Combed Cotton)",
     "- **Market & Currency:** India only (INR ₹)",
-    "- **Shipping & Returns:** Free ₹0 standard shipping across India (3–7 business days); Prepaid (UPI/Card) and COD available; 7-day returns & exchanges.",
+    "- **Shipping & Returns:** Free shipping across India on orders ₹1,699+ (₹99 below ₹1,699), 3–7 business days; Prepaid (UPI/Card) and COD available; 7-day returns & exchanges.",
     "- **Customer Support:** support@cavenhusrt.in",
     "",
     "## Storefront Pages",

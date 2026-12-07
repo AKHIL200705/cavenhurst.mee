@@ -240,7 +240,6 @@ function Checkout() {
         items: checkoutPricedItems,
         couponCode: activeCoupon,
         couponRule: activeCouponRule,
-        shippingFeeRupeesOverride: 0,
       }),
     [checkoutPricedItems, activeCoupon, activeCouponRule],
   );
@@ -1064,7 +1063,9 @@ function Checkout() {
                             : shippingInfo.estimatedDays
                               ? ` · Est. delivery in ${shippingInfo.estimatedDays} days`
                               : ""}
-                          {" · Free Shipping"}
+                          {checkoutPricing.shipping === 0
+                            ? " · Free Shipping"
+                            : ` · Shipping ${formatINR(checkoutPricing.shipping)}`}
                         </span>
                       </p>
                       {shippingInfo.couriers && shippingInfo.couriers.length > 1 && (
@@ -1092,7 +1093,10 @@ function Checkout() {
                           {shippingInfo.couriers.map((c) => (
                             <option key={c.courierCompanyId} value={c.courierCompanyId}>
                               {c.courierName}
-                              {c.etd ? ` (${c.etd})` : ""} — Free
+                              {c.etd ? ` (${c.etd})` : ""} —{" "}
+                              {checkoutPricing.shipping === 0
+                                ? "Free"
+                                : formatINR(checkoutPricing.shipping)}
                             </option>
                           ))}
                         </select>
@@ -1406,7 +1410,6 @@ function Checkout() {
             items={checkoutPricedItems}
             couponCodeOverride={activeCoupon}
             couponRuleOverride={activeCouponRule}
-            shippingFeeRupeesOverride={0}
             courierLabel={
               shippingInfo.providerStatus === "connected" && shippingInfo.courier
                 ? shippingInfo.courier

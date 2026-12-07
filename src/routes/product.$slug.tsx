@@ -533,8 +533,8 @@ function ProductPageContent({
                   Delivery &amp; Returns
                 </dt>
                 <dd className="mt-0.5 font-medium text-foreground">
-                  Free India shipping in 3–7 business days · 7-day returns &amp; exchanges on unworn
-                  items (
+                  Free India shipping on orders ₹1,699+ (₹99 below ₹1,699) in 3–7 business days ·
+                  7-day returns &amp; exchanges on unworn items (
                   <Link
                     to="/shipping-returns"
                     className="text-silver underline hover:text-foreground"

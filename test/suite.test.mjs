@@ -12,8 +12,8 @@ import {
 // ==============================================================================
 // 1. PRICING & ORDER TOTALS TESTS
 // ==============================================================================
-const FREE_SHIPPING_THRESHOLD = 1999;
-const SHIPPING_FEE = 0;
+const FREE_SHIPPING_THRESHOLD = 1699;
+const SHIPPING_FEE = 99;
 const COUPONS = {
   CAVEN10: { percent: 10, label: "10% off your order" },
 };
@@ -35,9 +35,9 @@ function formatINR(n) {
 }
 
 test("Pricing: Free shipping threshold", () => {
-  assert.equal(computeTotals(1999).shipping, 0, "Orders >= 1999 must ship free");
-  assert.equal(computeTotals(2499).shipping, 0, "Orders > 1999 must ship free");
-  assert.equal(computeTotals(1099).shipping, 0, "Orders < 1999 must also have ₹0 shipping");
+  assert.equal(computeTotals(1699).shipping, 0, "Orders >= 1699 must ship free");
+  assert.equal(computeTotals(2499).shipping, 0, "Orders > 1699 must ship free");
+  assert.equal(computeTotals(1099).shipping, 99, "Orders < 1699 must charge ₹99 shipping");
 });
 
 test("Pricing: Coupon discount application", () => {

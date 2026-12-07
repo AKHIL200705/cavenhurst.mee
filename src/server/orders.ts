@@ -524,9 +524,10 @@ export const placeOrderServerFn = createServerFn({ method: "POST" })
     }
 
     // 3. Server-side price calculation directly from Supabase database (integer paise)
-    // Checkout shipping price for customers is ₹0 (Free); courier rate stays in shipping metadata.
+    // Standard India shipping is free above ₹1,699 (after discounts) and ₹99 below ₹1,699;
+    // real courier cost remains recorded separately in shipping metadata.
     const { subtotal, discount, shippingFee, taxes, total, totalPaise, itemsWithDetails } =
-      await calculateOrderTotals(cart, coupon, 0);
+      await calculateOrderTotals(cart, coupon);
     if (itemsWithDetails.length === 0) {
       throw new Error("No valid products found in your order.");
     }

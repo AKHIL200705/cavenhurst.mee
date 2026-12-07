@@ -32,11 +32,11 @@ export const Route = createFileRoute("/about")({
       <h2>India Fulfillment &amp; Accountability</h2>
       <p>
         All orders ship across serviceable Indian PIN codes from our dispatch hub in Andhra Pradesh
-        (PIN 521212) via Shiprocket logistics partners, with free ₹0 shipping across India and
-        typical delivery in 3–7 business days. Checkout supports prepaid online payments via
-        Razorpay as well as Cash on Delivery, with inclusive tax pricing, 7-day returns and size
-        exchanges on unworn items with original tags, verified-buyer-only product reviews, and
-        dedicated customer care at{" "}
+        (PIN 521212) via Shiprocket logistics partners, with free shipping on orders of ₹1,699 and
+        above (₹99 below ₹1,699) and typical delivery in 3–7 business days. Checkout supports
+        prepaid online payments via Razorpay as well as Cash on Delivery, with inclusive tax
+        pricing, 7-day returns and size exchanges on unworn items with original tags,
+        verified-buyer-only product reviews, and dedicated customer care at{" "}
         <a href="mailto:support@cavenhusrt.in" className="underline text-foreground">
           support@cavenhusrt.in
         </a>{" "}

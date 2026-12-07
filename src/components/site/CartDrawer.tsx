@@ -8,7 +8,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { useStore } from "@/lib/store";
-import { formatINR } from "@/lib/pricing";
+import { formatINR, FREE_SHIPPING_THRESHOLD, SHIPPING_FEE } from "@/lib/pricing";
 import { getProduct, imageFor, resolveProductAsset } from "@/lib/products";
 
 export default function CartDrawer({
@@ -37,7 +37,8 @@ export default function CartDrawer({
             </span>
           </SheetTitle>
           <SheetDescription className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-            Complimentary shipping across India
+            Free shipping above {formatINR(FREE_SHIPPING_THRESHOLD)} · {formatINR(SHIPPING_FEE)}{" "}
+            below
           </SheetDescription>
         </SheetHeader>
 
@@ -152,8 +153,17 @@ export default function CartDrawer({
             <div className="border-t border-border bg-navy-deep/90 px-5 py-4 space-y-3">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Delivery</span>
-                <span className="font-semibold text-emerald-400">Free</span>
+                {subtotal >= FREE_SHIPPING_THRESHOLD ? (
+                  <span className="font-semibold text-emerald-400">Free</span>
+                ) : (
+                  <span className="font-semibold text-foreground">{formatINR(SHIPPING_FEE)}</span>
+                )}
               </div>
+              {subtotal > 0 && subtotal < FREE_SHIPPING_THRESHOLD && (
+                <p className="text-[11px] text-silver">
+                  Add {formatINR(FREE_SHIPPING_THRESHOLD - subtotal)} more for free shipping.
+                </p>
+              )}
               <div className="flex items-center justify-between text-sm font-bold text-foreground">
                 <span className="uppercase tracking-wider">Subtotal</span>
                 <span className="font-mono text-base">{formatINR(subtotal)}</span>
