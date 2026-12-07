@@ -1,4 +1,4 @@
-import { RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { resolveProductSrcSet } from "@/lib/products";
 import { cn } from "@/lib/utils";
@@ -304,6 +304,40 @@ export function ProductImageGallery({
           )}
           <span>{zoomActive ? "Reset Zoom" : "2× Zoom"}</span>
         </button>
+
+        {/* Previous / Next Image View Controls */}
+        {safeImages.length > 1 && !zoomActive && (
+          <>
+            <button
+              type="button"
+              data-testid="gallery-prev-button"
+              aria-label="Previous product image"
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                selectSlide(clampedIndex === 0 ? safeImages.length - 1 : clampedIndex - 1);
+              }}
+              className="store-motion absolute left-3 top-1/2 z-20 -translate-y-1/2 inline-flex h-9 w-9 items-center justify-center rounded-full border border-border/70 bg-background/85 text-foreground backdrop-blur-sm hover:border-foreground/70 cursor-pointer"
+            >
+              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-testid="gallery-next-button"
+              aria-label="Next product image"
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                selectSlide(clampedIndex === safeImages.length - 1 ? 0 : clampedIndex + 1);
+              }}
+              className="store-motion absolute right-3 top-1/2 z-20 -translate-y-1/2 inline-flex h-9 w-9 items-center justify-center rounded-full border border-border/70 bg-background/85 text-foreground backdrop-blur-sm hover:border-foreground/70 cursor-pointer"
+            >
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </>
+        )}
 
         {/* Horizontally Swipeable Slide Track */}
         <div

@@ -1,7 +1,5 @@
 import teeNavy from "@/assets/tee-navy.webp";
 import teeNavySm from "@/assets/tee-navy-sm.webp";
-import teeCream from "@/assets/tee-cream.webp";
-import teeCreamSm from "@/assets/tee-cream-sm.webp";
 import teeGraphic from "@/assets/tee-graphic.webp";
 import teeGraphicSm from "@/assets/tee-graphic-sm.webp";
 import { validateCatalogProductPricing } from "@/lib/pricing";
@@ -28,8 +26,8 @@ const PRODUCT_ASSET_BY_FILENAME: Record<string, string> = {
   "fabric-navy.webp": fabricNavy,
   "tee-black.jpg": teeBlack,
   "tee-black.webp": teeBlack,
-  "tee-cream.jpg": teeCream,
-  "tee-cream.webp": teeCream,
+  "tee-cream.jpg": teeWhite,
+  "tee-cream.webp": teeWhite,
   "tee-fan-black.jpg": fanBlack,
   "tee-fan-black.webp": fanBlack,
   "tee-fan-white.jpg": fanWhite,
@@ -51,7 +49,6 @@ const PRODUCT_ASSET_BY_FILENAME: Record<string, string> = {
 const SRCSET_BY_ASSET_URL: Record<string, string> = {
   [fabricNavy]: `${fabricNavySm} 800w, ${fabricNavy} 1600w`,
   [teeBlack]: `${teeBlackSm} 480w, ${teeBlack} 800w`,
-  [teeCream]: `${teeCreamSm} 480w, ${teeCream} 800w`,
   [fanBlack]: `${fanBlackSm} 480w, ${fanBlack} 800w`,
   [fanWhite]: `${fanWhiteSm} 480w, ${fanWhite} 800w`,
   [graphicNavy]: `${graphicNavySm} 480w, ${graphicNavy} 800w`,
@@ -392,7 +389,7 @@ export const PRODUCTS: Product[] = [
     mrp: 1099,
     colors: [C.navy, C.silver, C.white],
     stock: full,
-    images: [teeNavy],
+    images: [teeNavy, teeSilver, teeWhite, fabricNavy],
     description:
       "CAVENHUSRT signature men's heavyweight tee with a dropped shoulder and a boxy, relaxed silhouette.",
     fabric: "100% combed cotton, 240 GSM",
@@ -409,9 +406,9 @@ export const PRODUCTS: Product[] = [
     tags: ["essentials", "minimal"],
     price: 749,
     mrp: 999,
-    colors: [C.cream, C.silver, C.navy],
+    colors: [C.silver, C.navy, C.cream],
     stock: full,
-    images: [teeCream],
+    images: [teeSilver, teeNavy, teeWhite],
     description: "A soft, relaxed everyday CAVENHUSRT men's tee designed to be worn on repeat.",
     fabric: "100% combed cotton, 200 GSM",
     gsm: 200,
@@ -429,7 +426,7 @@ export const PRODUCTS: Product[] = [
     mrp: 1199,
     colors: [C.black, C.silver, C.navy],
     stock: full,
-    images: [teeGraphic],
+    images: [teeGraphic, graphicNavy, teeBlack, teeSilver],
     description:
       "Classical sculpture artwork screen-printed on a CAVENHUSRT men's heavyweight oversized base.",
     fabric: "100% cotton, 240 GSM, puff-print",
@@ -449,7 +446,7 @@ export const PRODUCTS: Product[] = [
     colors: [C.black, C.white],
     colorImages: { "Jet Black": fanBlack, "Pure White": fanWhite },
     stock: full,
-    images: [fanBlack],
+    images: [fanBlack, fanWhite, teeBlack],
     description:
       "CAVENHUSRT stadium-night men's fan edition tee with a bold No.18 crest in heavyweight 240 GSM.",
     fabric: "100% cotton, 240 GSM",
@@ -468,7 +465,7 @@ export const PRODUCTS: Product[] = [
     mrp: 1199,
     colors: [C.white, C.navy],
     stock: full,
-    images: [teeCream],
+    images: [teeWhite, teeNavy],
     description: "Clean regular-fit men's classic tee with the CAVENHUSRT wordmark.",
     fabric: "100% combed cotton, 220 GSM",
     gsm: 220,
@@ -486,7 +483,7 @@ export const PRODUCTS: Product[] = [
     mrp: 1299,
     colors: [C.navy, C.silver, C.white],
     stock: full,
-    images: [teeNavy],
+    images: [teeNavy, teeSilver, teeWhite],
     description:
       "CAVENHUSRT sport-inspired men's panelled tee with contrast piping along the sleeves.",
     fabric: "Cotton-poly blend, 230 GSM",
@@ -505,7 +502,7 @@ export const PRODUCTS: Product[] = [
     mrp: 1299,
     colors: [C.black, C.navy],
     stock: full,
-    images: [teeGraphic],
+    images: [teeGraphic, graphicNavy, teeBlack],
     description: "Abstract flowing-fabric print on a CAVENHUSRT men's heavyweight tee.",
     fabric: "100% cotton, 240 GSM",
     gsm: 240,
@@ -524,7 +521,7 @@ export const PRODUCTS: Product[] = [
     colors: [C.white, C.black],
     colorImages: { "Jet Black": fanBlack, "Pure White": fanWhite },
     stock: full,
-    images: [fanWhite],
+    images: [fanWhite, fanBlack, teeWhite],
     description: "CAVENHUSRT men's matchday crest tee for the stands and the streets.",
     fabric: "100% cotton, 220 GSM",
     gsm: 220,
@@ -542,7 +539,7 @@ export const PRODUCTS: Product[] = [
     mrp: 999,
     colors: [C.sky, C.white],
     stock: full,
-    images: [teeCream],
+    images: [teeSky, teeWhite],
     description: "Everyday CAVENHUSRT men's basic tee in a soft sky tone.",
     fabric: "100% combed cotton, 200 GSM",
     gsm: 200,
@@ -656,7 +653,7 @@ export const COLOR_PHOTOS: Record<string, Record<string, string>> = {
     "Midnight Navy": teeNavy,
     "Silver Grey": teeSilver,
     "Pure White": teeWhite,
-    Cream: teeCream,
+    Cream: teeWhite,
     "Jet Black": teeBlack,
     "Sky Blue": teeSky,
   },

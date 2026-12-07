@@ -105,29 +105,32 @@ export function Header() {
           )}
           <nav
             aria-label="Primary navigation"
-            className="hidden lg:flex items-center gap-7 text-xs font-bold uppercase tracking-[0.18em] text-silver font-sans"
+            className="hidden lg:flex shrink-0 items-center gap-5 xl:gap-7 text-xs font-bold uppercase tracking-[0.14em] xl:tracking-[0.18em] text-silver font-sans"
           >
-            <Link to="/shop" className="nav-link-underline hover:text-foreground transition-colors">
+            <Link
+              to="/shop"
+              className="nav-link-underline whitespace-nowrap shrink-0 hover:text-foreground transition-colors"
+            >
               Shop All
             </Link>
             <Link
               to="/collections/$slug"
               params={{ slug: "t-shirts" }}
-              className="nav-link-underline hover:text-foreground transition-colors"
+              className="nav-link-underline whitespace-nowrap shrink-0 hover:text-foreground transition-colors"
             >
               All Tees
             </Link>
             <Link
               to="/collections/$slug"
               params={{ slug: "oversized" }}
-              className="nav-link-underline hover:text-foreground transition-colors"
+              className="nav-link-underline whitespace-nowrap shrink-0 hover:text-foreground transition-colors"
             >
               Oversized
             </Link>
             <Link
               to="/collections/$slug"
               params={{ slug: "heavyweight" }}
-              className="nav-link-underline hover:text-foreground transition-colors"
+              className="nav-link-underline whitespace-nowrap shrink-0 hover:text-foreground transition-colors"
             >
               240 GSM
             </Link>
@@ -149,7 +152,7 @@ export function Header() {
               }}
               aria-expanded={megaOpen}
               aria-haspopup="true"
-              className="nav-link-underline inline-flex items-center gap-1 uppercase hover:text-foreground transition-colors cursor-pointer"
+              className="nav-link-underline inline-flex whitespace-nowrap shrink-0 items-center gap-1 uppercase hover:text-foreground transition-colors cursor-pointer"
             >
               <span>Edits</span>
               <ChevronDown

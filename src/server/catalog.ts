@@ -62,6 +62,10 @@ function normalizeColorStock(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** Retired legacy assets (woman model / hoodie) filtered out from synced product galleries. */
+const RETIRED_LEGACY_ASSET_RE =
+  /(?:^|\/)(?:hero-urban-motion|tee-cream)\.(?:jpe?g|webp|png)(?:$|\?)/i;
+
 /**
  * Maps database product row to the frontend Product type.
  */
@@ -87,11 +91,21 @@ function mapDbProductToFrontend(row: DbProductRow): Product {
 
   const category = (row.category_slug as Product["category"]) || "t-shirts";
   const staticFallback = PRODUCTS.find((item) => item.slug === row.slug);
-  const rawImages =
-    Array.isArray(row.images) && row.images.length > 0 ? row.images : staticFallback?.images || [];
-  const resolvedImages = rawImages
+  const rawDbImages = Array.isArray(row.images) ? row.images : [];
+  const cleanedDbImages = rawDbImages.filter(
+    (img): img is string =>
+      typeof img === "string" && img.trim().length > 0 && !RETIRED_LEGACY_ASSET_RE.test(img.trim()),
+  );
+  const hasExternalDbImages = cleanedDbImages.some((img) => /^https?:\/\//i.test(img.trim()));
+  const resolvedDbImages = cleanedDbImages
     .map((img) => resolveProductAsset(img))
     .filter((img): img is string => Boolean(img));
+  const staticImages = (staticFallback?.images || []).filter((img): img is string => Boolean(img));
+  const resolvedImages = hasExternalDbImages
+    ? resolvedDbImages
+    : resolvedDbImages.length > 0
+      ? Array.from(new Set([...resolvedDbImages, ...staticImages]))
+      : staticImages;
 
   const colorMap =
     staticFallback?.colorImages ??
@@ -154,7 +168,7 @@ let _cachedCatalog: { data: Product[]; expiresAt: number } | null = null;
 let _inflightCatalog: Promise<Product[]> | null = null;
 let _cacheEpoch = 0;
 const CATALOG_CACHE_TTL_MS = 60_000; // 60 seconds in-memory per-instance hot cache
-const REDIS_CATALOG_KEY = "cavenhusrt:catalog:published:v5";
+const REDIS_CATALOG_KEY = "cavenhusrt:catalog:published:v6";
 const REDIS_CATALOG_TTL_SEC = 300; // 5 minutes shared cross-instance cache
 
 async function readCatalogFromRedis(): Promise<Product[] | null> {

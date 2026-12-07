@@ -342,7 +342,7 @@ export function CollectionView({
                   setColors([]);
                   setCats([]);
                   setOnlyStock(false);
-                  setPrice([0, 5000]);
+                  setPrice([0, maxCatalogPrice]);
                 }}
                 className="rounded-md bg-primary px-5 py-2.5 text-xs font-bold uppercase tracking-[0.14em] text-primary-foreground hover:opacity-90 transition-opacity"
               >

@@ -4,9 +4,12 @@ import {
   CheckCircle2,
   ChevronRight,
   Heart,
+  Layers,
   Link2,
   Minus,
   Plus,
+  RefreshCw,
+  Ruler,
   Share2,
   Star,
   Truck,
@@ -498,6 +501,52 @@ function ProductPageContent({
           )}
           <p className="mt-5 text-sm sm:text-base text-silver leading-relaxed">{p.description}</p>
 
+          <dl
+            data-testid="pdp-quick-specs"
+            className="mt-5 grid grid-cols-1 gap-2.5 rounded-xl border border-border/80 bg-card/50 p-3.5 text-xs sm:grid-cols-2"
+          >
+            <div className="flex items-start gap-2.5">
+              <Layers className="mt-0.5 h-4 w-4 shrink-0 text-electric" aria-hidden="true" />
+              <div>
+                <dt className="font-bold uppercase tracking-wider text-muted-foreground">
+                  Fabric &amp; Weight
+                </dt>
+                <dd className="mt-0.5 font-medium text-foreground">{p.fabric}</dd>
+              </div>
+            </div>
+            <div className="flex items-start gap-2.5">
+              <Ruler className="mt-0.5 h-4 w-4 shrink-0 text-electric" aria-hidden="true" />
+              <div>
+                <dt className="font-bold uppercase tracking-wider text-muted-foreground">
+                  Fit &amp; Sizing
+                </dt>
+                <dd className="mt-0.5 font-medium text-foreground">
+                  {p.fit} Fit · {formatMensTShirtCategoryLabel(p.category)} (
+                  {getProductSizes(p).join(", ")})
+                </dd>
+              </div>
+            </div>
+            <div className="flex items-start gap-2.5 sm:col-span-2">
+              <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 text-electric" aria-hidden="true" />
+              <div>
+                <dt className="font-bold uppercase tracking-wider text-muted-foreground">
+                  Delivery &amp; Returns
+                </dt>
+                <dd className="mt-0.5 font-medium text-foreground">
+                  Free India shipping in 3–7 business days · 7-day returns &amp; exchanges on unworn
+                  items (
+                  <Link
+                    to="/shipping-returns"
+                    className="text-silver underline hover:text-foreground"
+                  >
+                    Shipping &amp; Returns
+                  </Link>
+                  )
+                </dd>
+              </div>
+            </div>
+          </dl>
+
           <div className="mt-6">
             <p className="text-xs uppercase font-bold tracking-wider text-muted-foreground">
               Color: <span className="text-foreground font-extrabold">{color}</span>
@@ -666,6 +715,10 @@ function ProductPageContent({
             >
               <Truck className="h-4 w-4" aria-hidden="true" /> Check delivery
             </label>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Enter a 6-digit Indian PIN code to check serviceable courier estimates before placing
+              your order.
+            </p>
             <div className="mt-3 flex gap-2">
               <input
                 id="pdp-pin-input"
