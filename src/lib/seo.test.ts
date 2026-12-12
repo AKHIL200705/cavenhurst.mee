@@ -91,6 +91,7 @@ describe("SEO utilities and Schema.org structured data", () => {
     expect(orgSchema["@type"]).toBe("OnlineStore");
     expect(orgSchema["name"]).toBe("CAVENHUSRT");
     expect(orgSchema["alternateName"]).toBe("CAVENHURST");
+    expect(orgSchema["founder"]).toEqual({ "@type": "Person", name: "Abbireddi Akhil Sai" });
     expect(orgSchema["url"]).toBe("https://cavenhusrt.in");
     expect(orgSchema["sameAs"]).toEqual(["https://instagram.com/cavenhusrt"]);
 
@@ -119,6 +120,7 @@ describe("SEO utilities and Schema.org structured data", () => {
     expect(llms).toContain("# CAVENHUSRT");
     expect(llms).toContain("https://cavenhusrt.in");
     expect(llms).toContain("alternate search spelling: CAVENHURST");
+    expect(llms).toContain("Abbireddi Akhil Sai");
     expect(llms).toContain("Signature Oversized Tee");
     expect(llms).not.toMatch(/hoodie/i);
   });

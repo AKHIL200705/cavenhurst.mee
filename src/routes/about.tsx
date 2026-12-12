@@ -5,18 +5,25 @@ export const Route = createFileRoute("/about")({
   head: () =>
     meta(
       "About CAVENHUSRT",
-      "Discover CAVENHUSRT (cavenhusrt.in) — an Indian men's clothing brand crafted exclusively in 200, 210, and 240 GSM combed cotton men's T-shirts.",
+      "Discover CAVENHUSRT (cavenhusrt.in), founded by Abbireddi Akhil Sai — an Indian men's clothing brand crafted exclusively in 200, 210, and 240 GSM combed cotton men's T-shirts.",
       { path: "/about" },
     ),
   component: () => (
     <InfoPage eyebrow="OUR STORY" title="About CAVENHUSRT — Exclusively Men's T-Shirts">
       <p>
-        CAVENHUSRT (official website:{" "}
+        Founded by Abbireddi Akhil Sai, CAVENHUSRT (official website:{" "}
         <a href="https://cavenhusrt.in" className="underline text-foreground">
           cavenhusrt.in
         </a>
         ) is an Indian menswear brand dedicated exclusively to men&apos;s T-shirts — engineered for
         balanced proportions, breathable comfort, and repeat daily wear.
+      </p>
+
+      <h2>Founder</h2>
+      <p>
+        <strong className="text-foreground">Abbireddi Akhil Sai</strong> — Founder of CAVENHUSRT,
+        focused on building one everyday menswear staple with clear fabric specifications, honest
+        INR pricing, and direct customer accountability.
       </p>
 
       <h2>Fabrics &amp; Proportions</h2>

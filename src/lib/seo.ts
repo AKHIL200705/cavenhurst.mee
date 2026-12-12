@@ -164,6 +164,10 @@ export function organizationJsonLd(originOverride?: string, sameAs?: string[]): 
     logo: absoluteUrl("/favicon.png", originOverride),
     image: absoluteUrl(DEFAULT_OG_IMAGE_PATH, originOverride),
     description: DEFAULT_SITE_DESCRIPTION,
+    founder: {
+      "@type": "Person",
+      name: "Abbireddi Akhil Sai",
+    },
     email: "support@cavenhusrt.in",
     areaServed: "IN",
     address: {

@@ -244,6 +244,7 @@ export async function generateLlmsTxt(originOverride?: string): Promise<string> 
     `> ${DEFAULT_SITE_DESCRIPTION}`,
     "",
     `- **Official Brand Name:** ${SITE_NAME} (alternate search spelling: CAVENHURST)`,
+    `- **Founder:** Abbireddi Akhil Sai`,
     `- **Official Website:** ${siteUrl}`,
     "- **Category:** Indian Men's T-Shirts Brand (Men's Wear Only — 200, 210 & 240 GSM Combed Cotton)",
     "- **Market & Currency:** India only (INR ₹)",

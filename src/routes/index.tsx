@@ -354,8 +354,9 @@ function Home() {
               CAVENHUSRT — Exclusively Men&apos;s T-Shirts
             </h2>
             <p className="mt-4 font-sans text-sm sm:text-base font-medium text-paper-foreground/75 leading-relaxed">
-              CAVENHUSRT focuses on one garment engineered with discipline — 200, 210, and 240 GSM
-              combed cotton men&apos;s T-shirts tailored for lasting structure across India.
+              Founded by Abbireddi Akhil Sai, CAVENHUSRT focuses on one garment engineered with
+              discipline — 200, 210, and 240 GSM combed cotton men&apos;s T-shirts tailored for
+              lasting structure across India.
             </p>
             <Link
               to="/about"
